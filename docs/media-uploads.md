@@ -339,9 +339,10 @@ inherited output-path settings and confines filesystem writes using macOS
 cannot be established and rejects symlink runtime roots. It starts only RustFS.
 
 `auto/debug.sh` configures chat for this local endpoint/bucket and matching dev
-credentials (`cr` / `pass`) automatically, but does **not** start or stop RustFS.
+credentials (`crm` / `dev-pass`) automatically.
 Set `RUSTFS_ACCESS_KEY` and `RUSTFS_SECRET_KEY` before launching both scripts to
-override those credentials consistently. For a loopback
+override those credentials consistently. RustFS requires at least 3 bytes for
+the access key and 8 bytes for the secret key. For a loopback
 HTTP endpoint with path-style addressing, debug runs `chat --setup-local-s3` to
 create the private bucket if missing and apply browser CORS on every start. This
 setup command exits before opening chat data and refuses remote endpoints.
@@ -370,8 +371,8 @@ stdin, and run the frontend normally (room members can upload immediately):
 rtk proxy env CHAT_DATA="$PWD/tmp/media-chat" \
   CHAT_S3_ENDPOINT=http://127.0.0.1:19000 \
   CHAT_S3_BUCKET=commonroom-draft \
-  CHAT_S3_ACCESS_KEY=cr \
-  CHAT_S3_SECRET_KEY=pass \
+  CHAT_S3_ACCESS_KEY=crm \
+  CHAT_S3_SECRET_KEY=dev-pass \
   cargo run --locked
 ```
 

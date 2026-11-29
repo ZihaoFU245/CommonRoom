@@ -293,8 +293,8 @@ setTimeout(()=>process.exit(1),3000).unref();
                 CHAT_S3_BUCKET: "commonroom-draft",
                 CHAT_S3_REGION: "us-east-1",
                 CHAT_S3_PATH_STYLE: "true",
-                CHAT_S3_ACCESS_KEY: "cr",
-                CHAT_S3_SECRET_KEY: "pass",
+                CHAT_S3_ACCESS_KEY: "crm",
+                CHAT_S3_SECRET_KEY: "dev-pass",
               },
       });
       if (!withS3) {

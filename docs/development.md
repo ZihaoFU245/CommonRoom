@@ -382,7 +382,7 @@ permissions. The tool starts in the workspace and leaves filesystem, environment
 and network policy to the deployment. See [SimpleBot](../simpleBot/README.md#optional-shell-and-binary-execution).
 
 `auto/debug.sh --with-s3` uses local RustFS at `127.0.0.1:19000`, bucket
-`commonroom-draft`, and `cr` / `pass` development credentials. `RUSTFS_ACCESS_KEY`,
-`RUSTFS_SECRET_KEY` and `CHAT_S3_BUCKET` can override those defaults. Start the
-service separately with `auto/start-s3.sh` or another local S3 launcher; do not
-run a second instance on the same ports.
+`commonroom-draft`, and `crm` / `dev-pass` development credentials.
+`RUSTFS_ACCESS_KEY`, `RUSTFS_SECRET_KEY` and `CHAT_S3_BUCKET` can override those
+defaults. Start the service separately with `auto/start-s3.sh` or another local
+S3 launcher. Run only one instance on those ports.

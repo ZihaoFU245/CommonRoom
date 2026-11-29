@@ -142,8 +142,8 @@ if [ "$with_s3" = true ]; then
     fi
     export CHAT_S3_BUCKET="${CHAT_S3_BUCKET:-commonroom-draft}"
     export CHAT_S3_REGION=us-east-1
-    export CHAT_S3_ACCESS_KEY="${RUSTFS_ACCESS_KEY:-cr}"
-    export CHAT_S3_SECRET_KEY="${RUSTFS_SECRET_KEY:-pass}"
+    export CHAT_S3_ACCESS_KEY="${RUSTFS_ACCESS_KEY:-crm}"
+    export CHAT_S3_SECRET_KEY="${RUSTFS_SECRET_KEY:-dev-pass}"
     unset CHAT_S3_SESSION_TOKEN
     CHAT_DEBUG_ORIGIN="$ui_origin" ./target/debug/chat --setup-local-s3 </dev/null
 else
