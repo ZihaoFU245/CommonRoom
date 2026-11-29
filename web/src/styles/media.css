@@ -227,7 +227,7 @@
   grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 2px;
 }
-.library-picker .emoji-grid button {
+.emoji-grid button {
   display: grid;
   place-items: center;
   min-width: 0;

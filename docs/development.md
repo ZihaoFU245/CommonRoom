@@ -252,6 +252,22 @@ Pinch zoom leaves these dimensions unchanged.
 The conversation list is the home screen on narrow viewports and short touch
 viewports in landscape. A room link opens its conversation directly, and the
 header back button returns to the list.
+Select the conversation title area to open its info page. Rooms show member
+rows and role badges when the member list is available. Select a member’s row to
+open Contact info, then use Back to room info to return to the member list.
+Use Message in Contact info or the member row’s chevron to open a private chat,
+including with your own account. Select the @username in Contact info to copy it.
+The pen icon renames
+the room when permitted. Select a private peer’s photo to enlarge it. Info also
+provides Settings rows for pinning and for opening the conversation’s Notifications
+and Appearance pages where available. A contact can be pinned once it has an
+entry in the chat list. In Notifications, use the header reset
+button and confirm to restore the conversation's global defaults. In Appearance,
+use the pen to edit your room display name or name color, then use the checkmark
+to save. The Appearance header reset restores your global defaults for those
+settings. Room members can confirm Exit group after
+transferring ownership if they own the room. Browser Back and Forward restore the
+chat, info page, and settings subpages.
 Rooms and private chats share one list. Chats with unread messages appear
 first below any pinned chats, ordered by their latest message sequence.
 The remaining rooms and private chats share one alphabetical order by displayed name.
@@ -282,7 +298,8 @@ Touch users can hold a message to open its commands, reactions, and Copy
 message. Messages with interactive content also have a dedicated action button.
 Tapping a conversation leaves the composer unfocused on hybrid devices.
 Use `focusControl` for scripted focus. It keeps text entry manual on narrow
-viewports and touch devices, including touch interactions on hybrids. Dialogs
+viewports and touch devices, including touch interactions on hybrids. The room
+title's pen icon explicitly starts text entry and focuses the name field. Dialogs
 can still focus their container or a button. ESLint enforces the shared helper
 for scripted focus and disallows field `autoFocus` in web components.
 The same input policy makes mobile Return insert a newline. The Send button

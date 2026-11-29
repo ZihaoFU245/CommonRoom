@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
+import type { RefObject } from "preact";
 import { useSyncExternalStore } from "preact/compat";
 import { api } from "../../api/client.ts";
 import { errorMessage } from "../../api/protocol.ts";
@@ -6,8 +7,8 @@ import { promiseWithResolvers } from "../../api/promiseWithResolvers.ts";
 import { requestAbort } from "../../api/requestAbort.ts";
 import { registerMediaWorker } from "../../features/conversation/mediaController.ts";
 import {
-  saveAccountPreferences,
-  savedPreferences,
+  queueAccountPreferenceSave,
+  optimisticPreferences,
   subscribePreferences,
 } from "../../features/preferences/account.ts";
 import {
@@ -17,6 +18,7 @@ import {
   type NotificationScopes,
 } from "../../features/preferences/notificationDefaults.ts";
 import { ScopePicker } from "./ScopePicker.tsx";
+import { ResetDefaultsDialog } from "../ResetDefaultsDialog.tsx";
 
 interface PushState {
   key: Uint8Array<ArrayBuffer> | null;
@@ -68,26 +70,36 @@ function matchesKey(
 
 const emptyPreferences = {};
 const globalScope = { id: null, label: "Global", direct: false };
+type NotificationScope = ReturnType<typeof notificationScopes>[number];
 
-function NotificationDefaults({ context }: { context: NotificationScopes }) {
-  const preferences = useSyncExternalStore(subscribePreferences, () =>
-    savedPreferences(context.preferences ?? emptyPreferences),
+export function NotificationDefaults({
+  context,
+  fixedScope,
+  resetDialog,
+}: {
+  context: NotificationScopes;
+  fixedScope?: NotificationScope;
+  resetDialog?: RefObject<HTMLDialogElement>;
+}) {
+  const effective = useSyncExternalStore(subscribePreferences, () =>
+    optimisticPreferences(context.preferences ?? emptyPreferences),
   );
   const [selected, selectScope] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const writing = useRef(false);
   const [error, setError] = useState("");
-  const scopes = [globalScope, ...notificationScopes(context)];
-  const scope = scopes.find(({ id }) => id === selected) ?? globalScope;
-  const customScope =
-    scope.id !== null && preferences[`notification.${scope.id}`] !== undefined;
-  const customGlobal = preferences[globalNotificationFilter] !== undefined;
+  const scopes = fixedScope
+    ? []
+    : [globalScope, ...notificationScopes(context)];
+  const scope =
+    fixedScope ?? scopes.find(({ id }) => id === selected) ?? globalScope;
+  const customKey = `notification.${scope.id}`;
+  const customScope = scope.id !== null && effective[customKey] != null;
+  const customGlobal = effective[globalNotificationFilter] != null;
   const overrides =
     scope.id === null
       ? []
       : notificationDefaultOptions
           .map(({ key }) => `${key}.${scope.id}`)
-          .filter((key) => preferences[key] !== undefined);
+          .filter((key) => effective[key] != null);
   const options = notificationDefaultOptions.filter(
     ({ key }) =>
       scope.id === null ||
@@ -96,92 +108,105 @@ function NotificationDefaults({ context }: { context: NotificationScopes }) {
         : key !== "notification_default_direct"),
   );
 
-  async function save(values: Record<string, string | null>) {
-    if (writing.current) return;
-    writing.current = true;
-    setSaving(true);
+  function save(values: Record<string, string | null>) {
     setError("");
-    try {
-      await saveAccountPreferences(() => api.preferences(values, false));
-    } finally {
-      writing.current = false;
-      setSaving(false);
-    }
+    queueAccountPreferenceSave(values, api.preferences).catch(
+      (cause: unknown) => setError(errorMessage(cause)),
+    );
+  }
+
+  function reset(keys: string[]) {
+    if (keys.length) save(Object.fromEntries(keys.map((key) => [key, null])));
   }
 
   return (
     <>
-      <h3>Notification filters</h3>
-      <div class="name-color-setting name-color-scope">
-        <span id="notification-scope-label">Scope</span>
-        <ScopePicker
-          id="notification-scope"
-          label="Notification scope"
-          labelId="notification-scope-label"
-          scopes={scopes}
-          selected={scope}
-          saving={false}
-          onChoose={(id) => {
-            setError("");
-            selectScope(id);
-          }}
-        />
-      </div>
-      <p class="account-summary">
-        {customScope || customGlobal ? (
-          <>
-            A custom {customScope ? "conversation" : "global"} filter applies.
-            Clear it with{" "}
-            <code>
-              /notifications filter default{" "}
-              {customScope ? scope.label : "global"}
-            </code>{" "}
-            to use these defaults.
-          </>
-        ) : scope.id === null ? (
-          "Global defaults apply to conversations that inherit them."
-        ) : overrides.length ? (
-          "Changed options apply to this conversation. Other options follow Global."
-        ) : (
-          "This conversation follows Global until you change an option."
-        )}
-      </p>
+      {!fixedScope && (
+        <>
+          <h3>Notification filters</h3>
+          <div class="name-color-setting name-color-scope">
+            <span id="notification-scope-label">Scope</span>
+            <ScopePicker
+              id="notification-scope"
+              label="Notification scope"
+              labelId="notification-scope-label"
+              scopes={scopes}
+              selected={scope}
+              saving={false}
+              onChoose={(id) => {
+                setError("");
+                selectScope(id);
+              }}
+            />
+          </div>
+        </>
+      )}
+      {(!fixedScope || customScope || customGlobal) && (
+        <p class="account-summary">
+          {customScope || customGlobal ? (
+            <>
+              A custom {customScope ? "conversation" : "global"} filter applies.
+              Clear it with{" "}
+              <code>
+                /notifications filter default{" "}
+                {customScope ? (fixedScope ? "here" : scope.label) : "global"}
+              </code>{" "}
+              to use these defaults.
+            </>
+          ) : scope.id === null ? (
+            "Global defaults apply to conversations that inherit them."
+          ) : overrides.length ? (
+            "Changed options apply to this conversation. Other options follow Global."
+          ) : (
+            "This conversation follows Global until you change an option."
+          )}
+        </p>
+      )}
       {options.map(({ key, label }) => {
         const setting = scope.id === null ? key : `${key}.${scope.id}`;
-        const checked = (preferences[setting] ?? preferences[key]) !== "false";
-        const id = `settings-${key}`;
+        const checked = (effective[setting] ?? effective[key]) !== "false";
+        const id = `${fixedScope ? "conversation" : "settings"}-${key}`;
         return (
-          <label class="security-choice notification-choice" for={id} key={key}>
+          <label
+            class={
+              fixedScope
+                ? "conversation-notification-row"
+                : "security-choice notification-choice"
+            }
+            for={id}
+            key={key}
+          >
+            {fixedScope && <span>{label}</span>}
             <input
               id={id}
               type="checkbox"
               checked={checked}
-              disabled={saving || customScope || customGlobal}
+              disabled={customScope || customGlobal}
               onChange={(event) => {
-                const next = event.currentTarget.checked;
-                event.currentTarget.checked = checked;
-                save({ [setting]: String(next) }).catch((cause: unknown) =>
-                  setError(errorMessage(cause)),
-                );
+                save({ [setting]: String(event.currentTarget.checked) });
               }}
             />
-            <span>{label}</span>
+            {!fixedScope && <span>{label}</span>}
           </label>
         );
       })}
-      {overrides.length > 0 && (
+      {!fixedScope && overrides.length > 0 && (
         <button
           type="button"
           class="displayname-record-remove notification-restore"
-          disabled={saving}
-          onClick={() => {
-            save(Object.fromEntries(overrides.map((key) => [key, null]))).catch(
-              (cause: unknown) => setError(errorMessage(cause)),
-            );
-          }}
+          onClick={() => reset(overrides)}
         >
           Use global defaults
         </button>
+      )}
+      {resetDialog && (
+        <ResetDefaultsDialog
+          dialog={resetDialog}
+          description="This conversation will follow your global notification settings."
+          onConfirm={() =>
+            reset(customScope ? [...overrides, customKey] : overrides)
+          }
+        />
       )}
       {error && (
         <p class="account-error" role="alert">

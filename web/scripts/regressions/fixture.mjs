@@ -661,7 +661,11 @@ await test("user cards expand from the clicked profile position", async () => {
           },
           onMessage() {},
         },
-        h(UserCardTrigger, { name: "bob" }, "Bob"),
+        h(
+          "div",
+          { style: { position: "fixed", left: "40px", top: "45vh" } },
+          h(UserCardTrigger, { name: "bob" }, "Bob"),
+        ),
       ),
       tests,
     );
@@ -678,6 +682,13 @@ await test("user cards expand from the clicked profile position", async () => {
     );
     await until(() => document.querySelector(".user-card"));
     const card = document.querySelector(".user-card");
+    check(
+      Math.abs(parseFloat(card.style.left) - point.x) < 1 &&
+        parseFloat(card.style.top) + card.offsetHeight <= anchor.top - 7,
+      "card aligns with the click and opens above the trigger",
+    );
+    if (typeof card.showPopover === "function")
+      check(card.matches(":popover-open"), "card opens in the top layer");
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
       check(openings.length === 1, "opening has one animation");
       const { frames, options } = openings[0];
@@ -881,6 +892,7 @@ await test("user cards keep their trigger uncovered near the bottom edge", async
 await test("user cards label self, show presence and copy usernames", async () => {
   const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
   let copied;
+  let recipient;
   let fail = false;
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
@@ -902,7 +914,9 @@ await test("user cards label self, show presence and copy usernames", async () =
             avatars: {},
             user_groups: { alice: ["admin"], bob: ["user"] },
           },
-          onMessage() {},
+          onMessage(name) {
+            recipient = name;
+          },
         },
         [
           h(UserCardTrigger, { name: "alice", label: "Alice" }, "Alice"),
@@ -919,7 +933,6 @@ await test("user cards label self, show presence and copy usernames", async () =
       card.querySelector(".user-card-self")?.textContent === "You",
       "own card is labeled You",
     );
-    check(!card.querySelector(".primary"), "own card hides Message");
     check(
       card.querySelector(".user-card-presence")?.getAttribute("aria-label") ===
         "Online",
@@ -930,14 +943,9 @@ await test("user cards label self, show presence and copy usernames", async () =
       () => card.querySelector(".user-card-username").textContent === "Copied",
     );
     check(copied === "@alice", "copy includes the username prefix");
-    document.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        key: "Escape",
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
+    card.querySelector(".primary").click();
     await until(() => !document.querySelector(".user-card"));
+    check(recipient === "alice", "own card opens a chat with the current user");
     peer.click();
     await until(() => document.querySelector(".user-card"));
     card = document.querySelector(".user-card");
@@ -1407,7 +1415,7 @@ await test("the profile bell enables and mutes live private message alerts", asy
         .map((row) => row.children[1]?.textContent);
     const defaults = [
       "Direct mentions",
-      "Room-wide mentions",
+      "@all mentions",
       "Replies to you",
       "Incoming DMs",
     ];
@@ -3666,12 +3674,18 @@ await test("chat colors update for newly disclosed live and paged authors and re
   localStorage.setItem("commonroom-name-colors", "off");
   localStorage.setItem("commonroom-message-bars", "off");
   let preferenceState = {
-    values: {},
+    values: {
+      name_colors: "false",
+      message_bars: "false",
+      name_borders: "false",
+    },
     sync: { instance: "preferences", revision: 0 },
   };
-  await connectPreferences("browser-color-test", async (patch) => {
+  await connectPreferences("browser-color-test", async (patch, initialize) => {
     preferenceState = {
-      values: { ...preferenceState.values, ...patch },
+      values: initialize
+        ? { ...patch, ...preferenceState.values }
+        : { ...preferenceState.values, ...patch },
       sync: {
         instance: "preferences",
         revision: preferenceState.sync.revision + 1,
@@ -7571,6 +7585,763 @@ await test("mobile chat swipes and menus update unread state", async () => {
     api.read = read;
     history.replaceState(null, "", url);
     localStorage.removeItem(storageKey);
+  }
+});
+
+await test("conversation info follows history and saves the selected scope", async () => {
+  const url = location.href;
+  const Socket = window.WebSocket;
+  let socket;
+  const frames = [];
+  window.WebSocket = class {
+    static OPEN = 1;
+    static CLOSED = 3;
+    readyState = 1;
+    constructor() {
+      socket = this;
+      queueMicrotask(() => this.receive(snapshot));
+    }
+    send(raw) {
+      frames.push(JSON.parse(raw));
+    }
+    receive(frame) {
+      this.onmessage({ data: JSON.stringify(frame) });
+    }
+    close() {
+      this.readyState = 3;
+    }
+  };
+  const roomId = "dfb14565-9e2d-4ab1-9986-bc4579716850";
+  const dmId = "afc83bb5-269e-4889-9b34-82eeac7128ae";
+  const state = {
+    ...empty,
+    preferences: {
+      notification_default_replies: "true",
+      name_colors: "true",
+    },
+    online: ["bob"],
+    groups: ["admin"],
+    private_permissions: ["w:message.create"],
+    display_names: { alice: "Alice everywhere", bob: "Bobby" },
+    colors: { alice: "violet" },
+    private_peers: ["bob"],
+    private_access: {
+      "@direct:bob": { id: dmId, permissions: [], commands: [] },
+    },
+    rooms: [
+      {
+        id: roomId,
+        name: "alpha",
+        owner: "alice",
+        display_names: { bob: "Room Bob" },
+        permissions: [
+          "r:member.list",
+          "x:room.rename",
+          "w:account.color.own",
+          "w:account.displayname.own",
+        ],
+        commands: [
+          {
+            name: "/room",
+            usage: "/room rename #name new-name",
+            description: "Manage rooms",
+            section: "rooms",
+            admin: false,
+            console: false,
+          },
+        ],
+        members: ["bob", "alice"],
+        messages: [],
+        is_member: true,
+      },
+    ],
+  };
+  let snapshot = state;
+  const patches = [];
+  let nextNotificationWrite;
+  let values = state.preferences;
+  const save = async (patch, initialize) => {
+    if (!initialize) patches.push(patch);
+    const pending = nextNotificationWrite;
+    nextNotificationWrite = undefined;
+    if (pending) await pending;
+    values = Object.fromEntries(
+      Object.entries(
+        initialize ? { ...patch, ...values } : { ...values, ...patch },
+      ).filter(([, value]) => value !== null),
+    );
+    return { values, sync: { instance: "info", revision: patches.length } };
+  };
+  await connectPreferences("conversation-info-fixture", save);
+  api.preferences = save;
+  const originalSetDisplayName = api.setDisplayName;
+  const originalColor = api.color;
+  const displayNames = [];
+  const nameColors = [];
+  api.setDisplayName = async (name, room) => {
+    displayNames.push([name, room]);
+    return { ok: true };
+  };
+  api.color = async (color, room) => {
+    nameColors.push([color, room]);
+    return { ok: true };
+  };
+  const pane = () => tests.querySelector(".conversation-info");
+  const trigger = () => tests.querySelector(".conversation-info-trigger");
+  const replies = () =>
+    pane().querySelector("#conversation-notification_default_replies");
+  const row = (label) =>
+    [...pane().querySelectorAll(".conversation-settings-row")].find(
+      (button) => button.textContent.trim() === label,
+    );
+  const overview = () =>
+    pane()?.querySelector("h1")?.textContent === "Room info";
+  const contactInfo = () =>
+    pane()?.querySelector("h1")?.textContent === "Contact info";
+  const memberContact = (name) =>
+    pane().querySelector(
+      `.conversation-member-contact[data-contact="${name}"]`,
+    );
+  const exitDialog = () =>
+    pane().querySelector("dialog.conversation-exit-confirmation");
+
+  const mount = () =>
+    render(
+      h(Chat, {
+        initial: snapshot,
+        onLogout() {},
+        appearance: {
+          theme: "light",
+          setTheme() {},
+          seeds: defaultSeeds,
+          setSeeds() {},
+        },
+      }),
+      tests,
+    );
+  try {
+    history.replaceState(null, "", "#room=alpha&tab=files");
+    mount();
+    const composer = tests.querySelector(".composer textarea");
+    const navigationToggle = tests.querySelector(".navigation-toggle");
+    const centerY = (element) => {
+      const bounds = element.getBoundingClientRect();
+      return bounds.top + bounds.height / 2;
+    };
+    const chatHeaderCenter = centerY(
+      tests.querySelector(".chat-header .room-title"),
+    );
+    const onHeaderCenter = (element) =>
+      Math.abs(centerY(element) - chatHeaderCenter) < 0.1;
+    if (navigationToggle)
+      check(
+        onHeaderCenter(navigationToggle),
+        "the navigation toggle shares the chat header center line",
+      );
+    trigger().click();
+    await until(
+      () => pane() && document.activeElement === pane().querySelector("h1"),
+    );
+    const infoClose = pane().querySelector(
+      'button[aria-label="Close room info"]',
+    );
+    check(
+      onHeaderCenter(infoClose) &&
+        onHeaderCenter(pane().querySelector("h1")) &&
+        (!navigationToggle || onHeaderCenter(navigationToggle)),
+      `opening Room info keeps the controls on the chat header center line (${chatHeaderCenter}, ${centerY(infoClose)}, ${centerY(pane().querySelector("h1"))}, ${navigationToggle ? centerY(navigationToggle) : "mobile"})`,
+    );
+    check(
+      tests.querySelector("main.conversation").inert,
+      "covered chat is inert",
+    );
+    check(
+      pane().textContent.includes("Group · 2 members") &&
+        pane().textContent.includes("Owner"),
+      "room details come from the snapshot",
+    );
+    check(
+      pane().querySelector(".conversation-info-group h3").textContent ===
+        "Members" &&
+        pane().querySelector(".conversation-info-members strong")
+          .textContent === "You" &&
+        [
+          ...pane().querySelectorAll(
+            ".conversation-info-members li:first-child .conversation-member-tag",
+          ),
+        ]
+          .map((tag) => tag.textContent)
+          .join(",") === "Member,Owner,Admin",
+      "Members comes first and stacks roles on the current user",
+    );
+    const roomPadding = parseFloat(
+      getComputedStyle(pane().querySelector(".conversation-info-hero"))
+        .paddingBlockStart,
+    );
+    memberContact("bob").click();
+    await until(contactInfo);
+    check(
+      pane().querySelector("h2")?.textContent === "Bobby" &&
+        pane().textContent.includes("@bob · Online") &&
+        !document.querySelector(".user-card") &&
+        document.activeElement === pane().querySelector("h1"),
+      "a member row opens Contact info with the global display name and focuses its heading",
+    );
+    const contactHero = pane().querySelector(".conversation-info-hero");
+    check(
+      parseFloat(getComputedStyle(contactHero).paddingBlockStart) ===
+        roomPadding && roomPadding <= 28,
+      "Room info and Contact info share the compact top padding",
+    );
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    let copied;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        async writeText(value) {
+          copied = value;
+        },
+      },
+    });
+    try {
+      const username = contactHero.querySelector(
+        ".conversation-contact-username",
+      );
+      username.click();
+      await until(
+        () =>
+          contactHero.querySelector('[role="status"]').textContent === "Copied",
+      );
+      check(copied === "@bob", "the username button copies the @handle");
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else delete navigator.clipboard;
+    }
+    const message = contactHero.querySelector("button.conversation-message");
+    const center = (element) => {
+      const bounds = element.getBoundingClientRect();
+      return bounds.left + bounds.width / 2;
+    };
+    check(
+      message.textContent.trim() === "Message" &&
+        Math.abs(center(message) - center(contactHero)) < 1 &&
+        message
+          .querySelector(".conversation-message-pill")
+          .getBoundingClientRect().height <
+          4 * parseFloat(getComputedStyle(document.documentElement).fontSize),
+      "Contact info centers the compact Message button",
+    );
+    message.click();
+    await until(
+      () => !pane() && location.hash.includes("room=%40direct%3Abob"),
+    );
+    history.back();
+    await until(contactInfo, () => `after Back from Message: ${location.hash}`);
+    row("Notifications").click();
+    await until(replies);
+    pane().querySelector('button[aria-label="Back to info"]').click();
+    await until(contactInfo);
+    pane().querySelector('button[aria-label="Back to room info"]').click();
+    await until(overview);
+    check(
+      document.activeElement === memberContact("bob"),
+      "Back to room info restores focus to the member row",
+    );
+    history.forward();
+    await until(contactInfo);
+    history.back();
+    await until(overview);
+    memberContact("alice").click();
+    await until(contactInfo);
+    check(
+      pane().querySelector("h2")?.textContent === "Alice everywhere" &&
+        !row("Notifications") &&
+        !row("Pin in chats"),
+      "your own contact opens without requiring an existing direct chat",
+    );
+    history.back();
+    await until(overview);
+    const memberActions =
+      memberContact("alice").parentElement.querySelector(".chat-row-more");
+    memberActions.focus();
+    memberActions.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+    );
+    const memberMenu = () =>
+      document.querySelector('[aria-label="Member actions"]');
+    await until(() => memberMenu()?.contains(document.activeElement));
+    check(
+      memberMenu().querySelectorAll("button").length === 1 &&
+        memberMenu().querySelector("button").textContent === "Message" &&
+        !document.querySelector(".user-card"),
+      "the chevron opens a Message-only menu instead of the profile",
+    );
+    memberMenu().querySelector("button").click();
+    await until(
+      () => !pane() && location.hash.includes("room=%40direct%3Aalice"),
+    );
+    composer.value = "A note to myself";
+    composer.dispatchEvent(new Event("input", { bubbles: true }));
+    await until(() => !tests.querySelector(".composer .send-button").disabled);
+    tests.querySelector(".composer .send-button").click();
+    const selfSend = () =>
+      frames.find(({ text }) => text === "/tell alice A note to myself");
+    await until(selfSend);
+    check(
+      selfSend().room === "@direct:alice",
+      "self-messaging uses the normal DM submission",
+    );
+    socket.receive({
+      kind: "notice",
+      id: selfSend().id,
+      text: "Message sent.",
+    });
+    history.back();
+    await until(pane);
+    const pin = row("Pin in chats");
+    const pinned = pin.getAttribute("aria-pressed") === "true";
+    pin.click();
+    await until(() => pin.getAttribute("aria-pressed") === String(!pinned));
+    check(
+      !!pin.querySelector(".picker-icon") === !pinned,
+      "pin row displays a check when pinned",
+    );
+    pin.click();
+    await until(() => pin.getAttribute("aria-pressed") === String(pinned));
+    row("Exit group").click();
+    await until(() => exitDialog().open);
+    check(
+      exitDialog().textContent.includes("Transfer ownership") &&
+        !exitDialog().querySelector('button[value="exit"]'),
+      "owners must transfer ownership before exiting",
+    );
+    exitDialog().querySelector('button[value="cancel"]').click();
+    await until(() => !exitDialog().open);
+    row("Appearance").click();
+    await until(
+      () => pane()?.querySelector("h1")?.textContent === "Appearance",
+    );
+    check(
+      onHeaderCenter(
+        pane().querySelector('button[aria-label="Reset to global defaults"]'),
+      ),
+      "the settings header action shares the same center line",
+    );
+    const button = (label) =>
+      pane().querySelector(`button[aria-label="${label}"]:not([inert] *)`);
+    const editName = () => button("Edit display name");
+    const editColor = () => button("Edit name color");
+    const colorPicker = () =>
+      pane().querySelector(".name-color-picker:not([inert])");
+    await until(editColor);
+    check(
+      editName().parentElement.textContent.includes("Alice everywhere") &&
+        editColor().querySelector(".name-color-swatch").dataset.nameColor ===
+          "violet" &&
+        !colorPicker(),
+      "the two Appearance rows show the effective name and color before editing",
+    );
+    const nameLabel = () =>
+      pane().querySelector(
+        ".conversation-appearance-name .conversation-appearance-label",
+      );
+    const originalNameLabel = nameLabel();
+    const nameLabelTop = originalNameLabel.getBoundingClientRect().top;
+    editColor().focus();
+    check(
+      getComputedStyle(editColor()).outlineStyle === "none",
+      "the Name color control has no focus outline",
+    );
+    if (!matchMedia(mobileLayout).matches)
+      check(
+        editColor().matches(":focus-visible") &&
+          getComputedStyle(
+            editColor().querySelector(".conversation-appearance-action"),
+          ).backgroundColor !== "rgba(0, 0, 0, 0)",
+        "the Name color action visibly indicates keyboard focus",
+      );
+    editName().click();
+    const nameField = () =>
+      pane().querySelector('input[aria-label="Display name"]:not([inert] *)');
+    await until(() => nameField() && document.activeElement === nameField());
+    const nameInput = nameField();
+    check(
+      nameInput.value === "Alice everywhere",
+      "the pen starts editing the displayed name",
+    );
+    check(
+      nameLabel() === originalNameLabel &&
+        nameLabel().getBoundingClientRect().top === nameLabelTop,
+      "the Display name label stays in place as the editor opens",
+    );
+    const nameInputStyle = getComputedStyle(nameInput);
+    check(
+      nameInputStyle.borderTopWidth === "0px" &&
+        nameInputStyle.outlineStyle === "none",
+      "the focused display-name input has no border or outline",
+    );
+    nameInput.value = "Alice in Alpha";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    nameInput.setSelectionRange(nameInput.value.length, nameInput.value.length);
+    button("Choose emoji").click();
+    const nameEmoji = () =>
+      pane().querySelector(".conversation-room-emoji .emoji-grid button");
+    await until(nameEmoji);
+    const newDisplayName = "Alice in Alpha" + nameEmoji().textContent;
+    nameEmoji().click();
+    await until(() => nameInput.value === newDisplayName);
+    button("Save display name").click();
+    await until(() => pane().textContent.includes("Display name saved."));
+    check(
+      displayNames[0]?.[0] === newDisplayName &&
+        displayNames[0]?.[1] === roomId &&
+        document.activeElement === editName(),
+      "the check saves the display name in this room and restores focus",
+    );
+
+    editColor().click();
+    await until(colorPicker);
+    check(
+      !!button("Save name color"),
+      "the pen opens the color picker and becomes a check",
+    );
+    colorPicker().querySelector('button[aria-label="Teal"]').click();
+    await until(
+      () =>
+        colorPicker()
+          .querySelector('button[aria-label="Teal"]')
+          .getAttribute("aria-pressed") === "true",
+    );
+    check(nameColors.length === 0, "choosing a swatch previews without saving");
+    const chosenSwatch = colorPicker().querySelector(
+      'button[aria-pressed="true"]',
+    );
+    check(
+      getComputedStyle(chosenSwatch).outlineStyle === "solid",
+      "the selected swatch uses the original outline",
+    );
+    button("Save name color").click();
+    await until(() => nameColors.length === 1 && editColor() && !colorPicker());
+    const colorStatus = pane().querySelector(
+      ".conversation-appearance-color small[role=status]",
+    );
+    check(
+      nameColors[0]?.[0] === "teal" &&
+        nameColors[0]?.[1] === roomId &&
+        document.activeElement === editColor() &&
+        colorStatus?.previousElementSibling?.textContent === "Name color" &&
+        colorStatus.textContent === "Name color saved.",
+      "saving restores focus and shows confirmation under the Name color label",
+    );
+    socket.receive({
+      ...state,
+      rooms: [
+        {
+          ...state.rooms[0],
+          colors: { alice: "teal" },
+          display_names: { alice: newDisplayName },
+        },
+      ],
+    });
+    await until(
+      () =>
+        editName().parentElement.textContent.includes(newDisplayName) &&
+        editColor().querySelector(".name-color-swatch").dataset.nameColor ===
+          "teal",
+    );
+    const resetAppearance = button("Reset to global defaults");
+    const appearanceDialog = () => pane().querySelector("dialog[open]");
+    resetAppearance.click();
+    await until(appearanceDialog);
+    appearanceDialog().querySelector('button[value="cancel"]').click();
+    await until(() => !appearanceDialog());
+    check(
+      displayNames.length === 1 && nameColors.length === 1,
+      "cancelling the Appearance reset leaves both room overrides intact",
+    );
+    resetAppearance.click();
+    await until(appearanceDialog);
+    appearanceDialog().querySelector('button[value="reset"]').click();
+    await until(() =>
+      pane().textContent.includes("Appearance reset to global defaults."),
+    );
+    check(
+      displayNames.length === 2 &&
+        displayNames[1][0] === null &&
+        displayNames[1][1] === roomId &&
+        nameColors.length === 2 &&
+        nameColors[1][0] === null &&
+        nameColors[1][1] === roomId,
+      "Appearance reset clears both room overrides",
+    );
+    socket.receive(state);
+    await until(
+      () =>
+        editName().parentElement.textContent.includes("Alice everywhere") &&
+        editColor().querySelector(".name-color-swatch").dataset.nameColor ===
+          "violet",
+    );
+    history.back();
+    await until(overview);
+    check(
+      document.activeElement === row("Appearance"),
+      "Back restores the Appearance row focus",
+    );
+    row("Notifications").click();
+    await until(replies);
+    check(
+      new URLSearchParams(location.hash.slice(1)).get("info") ===
+        "notifications",
+      "settings page is in browser history",
+    );
+    check(replies().checked, "room initially inherits global defaults");
+    const notificationRows = [
+      ...pane().querySelectorAll("label.conversation-notification-row"),
+    ];
+    check(
+      !pane().querySelector(".conversation-settings-page .account-summary") &&
+        notificationRows.some(
+          (label) => label.textContent === "@all mentions",
+        ) &&
+        notificationRows.some(
+          (label) =>
+            label.textContent === "Exclude bot messages except replies to you",
+        ) &&
+        notificationRows.every((label) => {
+          const text = label.querySelector("span").getBoundingClientRect();
+          const input = label
+            .querySelector('input[type="checkbox"]')
+            .getBoundingClientRect();
+          return text.right <= input.left;
+        }),
+      "notification settings show only labeled rows with right-aligned checkboxes",
+    );
+    const repliesCheckbox = replies();
+    const mentionsCheckbox = pane().querySelector(
+      "#conversation-notification_default_mentions_all",
+    );
+    const firstWrite = deferred();
+    nextNotificationWrite = firstWrite.promise;
+    repliesCheckbox.closest("label").querySelector("span").click();
+    await until(() => patches.length === 1);
+    check(
+      replies() === repliesCheckbox &&
+        !repliesCheckbox.checked &&
+        !repliesCheckbox.disabled &&
+        !mentionsCheckbox.disabled,
+      "the checkbox updates in place and the row stays enabled during a save",
+    );
+    mentionsCheckbox.click();
+    check(
+      !mentionsCheckbox.checked && patches.length === 1,
+      "the next checkbox updates while the earlier write is pending",
+    );
+    firstWrite.resolve();
+    await until(() => patches.length === 2);
+    const key = `notification_default_replies.${roomId}`;
+    const mentionsKey = `notification_default_mentions_all.${roomId}`;
+    check(
+      patches[0][key] === "false" && patches[1][mentionsKey] === "false",
+      "only the changed room preferences are sent, in click order",
+    );
+    check(
+      !pane().querySelector(".notification-restore"),
+      "the inline reset is gone",
+    );
+    const reset = button("Reset to global defaults");
+    reset.click();
+    const resetDialog = () => pane().querySelector("dialog[open]");
+    await until(resetDialog);
+    resetDialog().querySelector('button[value="cancel"]').click();
+    await until(() => !resetDialog());
+    check(
+      patches.length === 2 && !replies().checked,
+      "cancelling leaves overrides intact",
+    );
+    reset.click();
+    await until(resetDialog);
+    resetDialog().querySelector('button[value="reset"]').click();
+    await until(
+      () =>
+        patches.length === 3 && replies().checked && mentionsCheckbox.checked,
+    );
+    check(
+      patches[2][key] === null && patches[2][mentionsKey] === null,
+      "confirming reset restores global defaults for this conversation",
+    );
+    const pendingWrite = deferred();
+    nextNotificationWrite = pendingWrite.promise;
+    replies().click();
+    await until(() => patches.length === 4);
+    pane().querySelector('button[aria-label="Back to info"]').click();
+    await until(overview);
+    row("Notifications").click();
+    await until(replies);
+    check(
+      !replies().checked,
+      "reopening Notifications preserves the pending checkbox value",
+    );
+    button("Reset to global defaults").click();
+    await until(resetDialog);
+    resetDialog().querySelector('button[value="reset"]').click();
+    await until(() => !resetDialog() && replies().checked);
+    pendingWrite.resolve();
+    await until(() => patches.length === 5 && values[key] === undefined);
+    check(
+      patches[4][key] === null && replies().checked,
+      "the reset follows and clears the pending save",
+    );
+    pane().querySelector('button[aria-label="Back to info"]').click();
+    await until(overview);
+    history.back();
+    await until(() => !pane() && document.activeElement === trigger());
+    check(
+      tests.querySelector(".composer textarea") === composer &&
+        location.hash === "#room=alpha&tab=files",
+      "Back preserves the composer and the original route",
+    );
+    history.forward();
+    await until(() => pane());
+    const hero = pane().querySelector(".conversation-info-hero");
+    const editRoom = hero.querySelector('button[aria-label="Edit room name"]');
+    const penSize = () =>
+      parseFloat(getComputedStyle(editRoom, "::before").width);
+    const defaultPenSize = penSize();
+    hero.style.setProperty("--conversation-title-size", "30px");
+    const scaledPenSize = penSize();
+    check(
+      scaledPenSize > defaultPenSize && Math.abs(scaledPenSize - 32.4) < 0.05,
+      "the pen scales to 108% of the room title font size",
+    );
+    editRoom.click();
+    const roomNameField = () =>
+      pane().querySelector('input[aria-label="Room name"]');
+    await until(roomNameField);
+    const rename = roomNameField();
+    const renameIcons = hero.querySelectorAll(
+      ".conversation-room-name-field .picker-icon",
+    );
+    check(
+      renameIcons.length === 2 &&
+        [...renameIcons].every(
+          (icon) => parseFloat(getComputedStyle(icon).width) === scaledPenSize,
+        ),
+      "the emoji and save icons scale with the room title too",
+    );
+    hero.style.removeProperty("--conversation-title-size");
+    check(
+      rename.value === "alpha" && document.activeElement === rename,
+      "Edit focuses the current room name",
+    );
+    rename.setSelectionRange(rename.value.length, rename.value.length);
+    pane().querySelector('button[aria-label="Choose emoji"]').click();
+    const firstEmoji = () =>
+      pane().querySelector(".conversation-room-emoji .emoji-grid button");
+    await until(firstEmoji);
+    const emoji = firstEmoji();
+    const renamed = "alpha" + emoji.textContent;
+    emoji.click();
+    await until(() => rename.value === renamed);
+    pane().querySelector('button[aria-label="Save room name"]').click();
+    await until(
+      () =>
+        frames.some((frame) => frame.text === `/room rename #alpha ${renamed}`),
+      () =>
+        JSON.stringify({
+          frames,
+          error: pane().querySelector('[role="alert"]')?.textContent,
+        }),
+    );
+    const request = frames.find(
+      (frame) => frame.text === `/room rename #alpha ${renamed}`,
+    );
+    check(
+      request.room === "alpha",
+      "rename uses the selected room's command scope",
+    );
+    socket.receive({ kind: "notice", id: request.id, text: "Room renamed." });
+    socket.receive({ ...state, rooms: [{ ...state.rooms[0], name: renamed }] });
+    await until(
+      () => pane()?.querySelector("h2")?.textContent === `#${renamed}`,
+    );
+    pane().querySelector("header button").click();
+    await until(() => !pane());
+    check(
+      new URLSearchParams(location.hash.slice(1)).get("room") === renamed,
+      "closing info preserves the renamed room route",
+    );
+    render(null, tests);
+    history.replaceState(null, "", "#room=%40direct%3Abob&info=1");
+    mount();
+    await until(contactInfo);
+    check(
+      pane().querySelector("h2")?.textContent === "Bobby" &&
+        pane().textContent.includes("@bob · Online"),
+      "direct link shows the peer profile",
+    );
+    check(!row("Appearance") && !row("Exit group"), "DM omits room-only rows");
+    row("Notifications").click();
+    await until(replies);
+    check(
+      replies().checked,
+      "DM keeps its own applicable notification settings",
+    );
+    pane().querySelector('button[aria-label="Back to info"]').click();
+    await until(contactInfo);
+    check(
+      !pane().textContent.includes("Members"),
+      "DM shows no room member list",
+    );
+    pane().querySelector("header button").click();
+    await until(() => !pane());
+    check(
+      location.hash === "#room=%40direct%3Abob",
+      "the direct-link back button keeps the DM selected",
+    );
+    render(null, tests);
+    history.replaceState(null, "", "#room=alpha&info=1");
+    snapshot = { ...state, rooms: [{ ...state.rooms[0], owner: "bob" }] };
+    mount();
+    await until(overview);
+    await until(() => tests.querySelector(".connection.online"));
+    const leaveFrame = () => frames.find(({ text }) => text === "/room leave");
+    row("Exit group").click();
+    await until(
+      () =>
+        exitDialog().querySelector('button[value="exit"]') && exitDialog().open,
+    );
+    exitDialog().querySelector('button[value="cancel"]').click();
+    await until(() => !exitDialog().open && exitDialog().returnValue === "");
+    check(!leaveFrame(), "cancelling does not leave the group");
+    row("Exit group").click();
+    exitDialog().querySelector('button[value="exit"]').click();
+    await until(leaveFrame, () =>
+      JSON.stringify({
+        open: exitDialog().open,
+        result: exitDialog().returnValue,
+        error: pane().querySelector('[role="alert"]')?.textContent,
+      }),
+    );
+    check(
+      leaveFrame().room === "alpha",
+      "confirming leaves the selected group",
+    );
+    socket.receive({
+      kind: "notice",
+      id: leaveFrame().id,
+      text: "Left #alpha.",
+    });
+    socket.receive({ ...state, rooms: [] });
+    await until(
+      () => !pane() && !new URLSearchParams(location.hash.slice(1)).has("info"),
+    );
+  } finally {
+    render(null, tests);
+    window.WebSocket = Socket;
+    api.setDisplayName = originalSetDisplayName;
+    api.color = originalColor;
+    history.replaceState(null, "", url);
+    disconnectPreferences();
   }
 });
 

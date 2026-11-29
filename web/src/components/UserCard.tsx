@@ -8,39 +8,7 @@ import type { Snapshot } from "../api/protocol.ts";
 import { UserCardContext } from "./UserCardTrigger.tsx";
 import { Avatar } from "./Avatar.tsx";
 
-function CopyUsername({ name }: { name: string }) {
-  const [feedback, setFeedback] = useState("");
-  useEffect(() => {
-    if (!feedback) return;
-    const timer = window.setTimeout(() => setFeedback(""), 1600);
-    return () => window.clearTimeout(timer);
-  }, [feedback]);
-  return (
-    <>
-      <button
-        type="button"
-        class="user-card-username"
-        aria-label={`Copy @${name}`}
-        title="Copy username"
-        onClick={() => {
-          if (!navigator.clipboard?.writeText) {
-            setFeedback("Copy unavailable");
-            return;
-          }
-          navigator.clipboard.writeText(`@${name}`).then(
-            () => setFeedback("Copied"),
-            () => setFeedback("Couldn’t copy"),
-          );
-        }}
-      >
-        {feedback || `@${name}`}
-      </button>
-      <span class="visually-hidden" role="status">
-        {feedback}
-      </span>
-    </>
-  );
-}
+import { CopyUsername } from "./CopyUsername.tsx";
 
 export function UserCards({
   state,
@@ -84,16 +52,24 @@ export function UserCards({
   useLayoutEffect(() => {
     if (!target || !card.current) return;
     const element = card.current;
+    if (
+      typeof element.showPopover === "function" &&
+      !element.matches(":popover-open")
+    ) {
+      element.setAttribute("popover", "manual");
+      element.showPopover();
+    }
     const reposition = () => {
       const anchor = target.anchor.getBoundingClientRect();
-      const below = anchor.bottom + 8;
       const above = anchor.top - element.offsetHeight - 8;
-      const preferredTop =
-        below + element.offsetHeight <= window.innerHeight - 12 ? below : above;
+      const preferredTop = above >= 12 ? above : anchor.bottom + 8;
       const next = {
         left: Math.max(
           12,
-          Math.min(anchor.left, window.innerWidth - element.offsetWidth - 12),
+          Math.min(
+            target.origin.x,
+            window.innerWidth - element.offsetWidth - 12,
+          ),
         ),
         top: Math.max(
           12,
@@ -231,7 +207,11 @@ export function UserCards({
                   <small class="user-card-self">You</small>
                 )}
               </div>
-              <CopyUsername key={target.name} name={target.name} />
+              <CopyUsername
+                key={target.name}
+                name={target.name}
+                className="user-card-username"
+              />
               <small>
                 Groups:{" "}
                 {state.user_groups?.[target.name]?.join(", ") ||
@@ -240,18 +220,16 @@ export function UserCards({
                     : "Group unavailable")}
               </small>
             </div>
-            {target.name !== state.username && (
-              <button
-                type="button"
-                class="primary"
-                onClick={() => {
-                  setTarget(null);
-                  onMessage(target.name);
-                }}
-              >
-                Message
-              </button>
-            )}
+            <button
+              type="button"
+              class="primary"
+              onClick={() => {
+                setTarget(null);
+                onMessage(target.name);
+              }}
+            >
+              Message
+            </button>
           </div>,
           document.body,
         )}

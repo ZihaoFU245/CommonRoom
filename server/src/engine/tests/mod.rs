@@ -302,6 +302,20 @@ fn private_contacts_come_only_from_the_users_retained_messages() {
     assert_eq!(e.snapshot("bob").unwrap().private_peers, vec!["alice"]);
 }
 #[test]
+fn private_messages_to_self_use_the_senders_own_conversation() {
+    let mut e = engine();
+    e.execute(Some("bob"), Some("@direct:bob"), "/tell bob reminder")
+        .unwrap();
+    let snapshot = e.snapshot("bob").unwrap();
+    assert_eq!(snapshot.private_peers, vec!["bob"]);
+    let history = e.history("bob", "@direct:bob").unwrap();
+    assert_eq!(history.messages.len(), 1);
+    assert_eq!(history.messages[0].from, "bob");
+    assert_eq!(history.messages[0].to.as_deref(), Some("bob"));
+    assert!(e.snapshot("alice").unwrap().direct.is_empty());
+}
+
+#[test]
 fn private_rings_are_independent_and_read_positions_persist() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("chat.sqlite");

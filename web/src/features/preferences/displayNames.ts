@@ -1,4 +1,19 @@
-import type { Message, MessageDisplayNames } from "../../api/protocol.ts";
+import type { Message, MessageDisplayNames, Room } from "../../api/protocol.ts";
+
+export function configuredName(
+  names: Record<string, string> | undefined,
+  username: string,
+) {
+  return names && Object.hasOwn(names, username) ? names[username] : undefined;
+}
+
+export function canSetRoomDisplayName(room: Room) {
+  return (
+    !room.name.startsWith("@") &&
+    (room.permissions.includes("w:account.displayname.own") ||
+      room.permissions.includes("w:account.displayname.any"))
+  );
+}
 
 export function resolveDisplayNames(
   base: Record<string, string>,

@@ -114,7 +114,9 @@
 }
 .user-card {
   position: fixed;
+  inset: auto;
   z-index: 1000;
+  margin: 0;
   display: flex;
   align-items: center;
   gap: 12px;

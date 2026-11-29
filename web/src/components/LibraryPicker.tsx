@@ -6,7 +6,6 @@ import {
 import { metric } from "../api/clientMetricSchema.ts";
 import { focusControl } from "../features/preferences/inputFocus.ts";
 import type { RefObject } from "preact";
-import { memo } from "preact/compat";
 import { useEvent } from "../hooks/useEvent.ts";
 import {
   useEffect,
@@ -34,6 +33,7 @@ import { controlMotion } from "../features/preferences/motion.ts";
 import { useSettingsMotion } from "../hooks/useSettingsMotion.ts";
 import { useLibraryMotion } from "../hooks/useLibraryMotion.ts";
 import { useLibraryReorder } from "../hooks/useLibraryReorder.ts";
+import { EmojiGrid } from "./EmojiGrid.tsx";
 import { PickerIcon } from "./PickerIcon.tsx";
 
 // Panel changes fade without resizing or moving the independent preview layout.
@@ -51,34 +51,6 @@ const panelMotion: AutoAnimationPlugin = (element, action) => {
 
 const smileys = matchingEmoji(1, "", []);
 
-const EmojiGrid = memo(function EmojiGrid({
-  items,
-  label,
-  disabled,
-  select,
-}: {
-  items: ReturnType<typeof matchingEmoji>;
-  label: string;
-  disabled: boolean;
-  select: (emoji: string) => void;
-}) {
-  return (
-    <div class="emoji-grid" role="group" aria-label={label}>
-      {items.map(([, emoji, name]) => (
-        <button
-          type="button"
-          key={emoji}
-          title={name}
-          aria-label={name}
-          disabled={disabled}
-          onClick={() => select(emoji)}
-        >
-          {emoji}
-        </button>
-      ))}
-    </div>
-  );
-});
 export function LibraryPicker({
   canSelect,
   canEmoji = true,

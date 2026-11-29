@@ -56,7 +56,10 @@ export function trackFocusInput() {
 /** Programmatic focus keeps touch and compact text entry opt-in. */
 export function focusControl(
   element: HTMLElement | null | undefined,
-  options?: FocusOptions,
+  {
+    allowTextEntry = false,
+    ...options
+  }: FocusOptions & { allowTextEntry?: boolean } = {},
 ) {
   if (!element) return false;
   const editable =
@@ -65,7 +68,7 @@ export function focusControl(
     (element instanceof HTMLInputElement &&
       !element.readOnly &&
       textInputTypes.has(element.type));
-  if (editable && prefersManualTextInput()) return false;
+  if (editable && !allowTextEntry && prefersManualTextInput()) return false;
   element.focus(options);
   return true;
 }

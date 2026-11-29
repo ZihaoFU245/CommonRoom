@@ -1,0 +1,701 @@
+import {
+  useContext,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "preact/hooks";
+import { lazy, Suspense } from "preact/compat";
+import type { RefObject } from "preact";
+import appearanceIcon from "../assets/info-appearance.svg";
+import exitIcon from "../assets/info-exit.svg";
+import notificationsIcon from "../assets/info-notifications.svg";
+import cameraAdd from "../assets/camera-add.svg";
+import messageIcon from "../assets/pen-new-square-svgrepo-com.svg";
+import { api } from "../api/client.ts";
+import type { Acknowledgement, Room, Snapshot } from "../api/protocol.ts";
+import {
+  canSetRoomDisplayName,
+  configuredName,
+} from "../features/preferences/displayNames.ts";
+import {
+  canSetRoomNameColor,
+  type NameColor,
+} from "../features/preferences/nameColors.ts";
+import { focusControl } from "../features/preferences/inputFocus.ts";
+import { saveErrorMessage } from "../features/preferences/saveFeedback.ts";
+import { useChatRowMenu } from "../hooks/useChatRowMenu.ts";
+import { MessageActionMenu } from "./MessageActionMenu.tsx";
+import { ChatActionIcon } from "./ChatSwipeRow.tsx";
+import { PickerIcon } from "./PickerIcon.tsx";
+import { Avatar } from "./Avatar.tsx";
+import { ConversationAvatar } from "./ConversationAvatar.tsx";
+import { CopyUsername } from "./CopyUsername.tsx";
+import { RoomTitleEditor } from "./RoomTitleEditor.tsx";
+import { EditableName } from "./EditableName.tsx";
+import { Chevron } from "./settings/ScopePicker.tsx";
+import { DisplayName } from "./DisplayName.tsx";
+import { DisplayNamesContext } from "./DisplayNamesContext.ts";
+import { NotificationDefaults } from "./settings/NotificationSettings.tsx";
+import { ResetDefaultsDialog } from "./ResetDefaultsDialog.tsx";
+
+const NameColorSettings = lazy(() =>
+  import("./settings/NameColorSettings.tsx").then((module) => ({
+    default: module.NameColorSettings,
+  })),
+);
+
+function RoomDisplayName({
+  room,
+  state,
+  onSave,
+}: {
+  room: Room;
+  state: Snapshot;
+  onSave: (value: string | null) => Promise<void>;
+}) {
+  const current = configuredName(room.display_names, state.username);
+  const fallback =
+    configuredName(state.display_names, state.username) ?? state.username;
+  return (
+    <EditableName
+      value={current ?? fallback}
+      onSave={async (draft) => {
+        const value = draft.trim() || null;
+        if (value === (current ?? null) || (!current && value === fallback))
+          return;
+        await onSave(value);
+      }}
+    />
+  );
+}
+
+function ConversationMembers({
+  room,
+  state,
+  direct,
+  onMessage,
+  onContact,
+}: {
+  room: Room;
+  state: Snapshot;
+  direct: boolean;
+  onMessage: (name: string) => void;
+  onContact: (name: string) => void;
+}) {
+  const names = useContext(DisplayNamesContext);
+  const actions = useChatRowMenu(false, true);
+  const menuId = useId();
+  const members = [
+    ...room.members.filter((name) => name === state.username),
+    ...room.members.filter((name) => name !== state.username),
+  ];
+  const target = actions.menu;
+  const menuMember =
+    target && members.includes(target.view) ? target.view : undefined;
+
+  return (
+    <section class="conversation-info-group">
+      <h3>{direct ? "Participants" : "Members"}</h3>
+      {members.length > 0 && (
+        <ul class="conversation-info-members">
+          {members.map((name) => {
+            const self = name === state.username;
+            const label = configuredName(names, name) ?? name;
+            const groups = self ? state.groups : state.user_groups?.[name];
+            const open = menuMember === name;
+            return (
+              <li
+                key={name}
+                class="conversation-member-row"
+                data-menu-open={open ? "" : undefined}
+              >
+                <button
+                  type="button"
+                  class="conversation-member-contact"
+                  data-contact={name}
+                  aria-label={
+                    self
+                      ? "View your contact info"
+                      : `View ${label}’s contact info`
+                  }
+                  onClick={() => onContact(name)}
+                >
+                  <span class="conversation-member-avatar" aria-hidden="true">
+                    <span>{Array.from(label)[0]?.toUpperCase()}</span>
+                    <Avatar url={state.avatars?.[name]} name={name} />
+                  </span>
+                  <strong>{self ? "You" : label}</strong>
+                  <span class="conversation-member-details">
+                    <span class="conversation-member-tags">
+                      <span class="conversation-member-tag">Member</span>
+                      {room.owner === name && (
+                        <span class="conversation-member-tag owner">Owner</span>
+                      )}
+                      {groups?.some(
+                        (group) => group === "admin" || group === "su",
+                      ) && (
+                        <span class="conversation-member-tag admin">Admin</span>
+                      )}
+                    </span>
+                    <span class="conversation-member-handle">@{name}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="chat-row-more"
+                  aria-label={`Actions for ${self ? "you" : label}`}
+                  aria-haspopup="menu"
+                  aria-expanded={open}
+                  aria-controls={open ? menuId : undefined}
+                  onClick={(event) =>
+                    actions.openFromButton(
+                      name,
+                      event.currentTarget,
+                      !event.detail,
+                    )
+                  }
+                  onKeyDown={(event) => {
+                    if (event.key !== "ArrowDown") return;
+                    event.preventDefault();
+                    actions.openFromButton(name, event.currentTarget, true);
+                  }}
+                >
+                  <Chevron />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {target && menuMember && (
+        <MessageActionMenu
+          id={menuId}
+          label="Member actions"
+          className="chat-action-menu"
+          position={target.position}
+          trigger={actions.trigger}
+          onClose={actions.close}
+          actions={[
+            {
+              label: "Message",
+              accessibleLabel: "Message",
+              disabled: false,
+              run: () => onMessage(menuMember),
+            },
+          ]}
+        />
+      )}
+    </section>
+  );
+}
+
+export type ConversationInfoPage = "notifications" | "appearance";
+
+function SettingsIcon({ src }: { src: string }) {
+  return (
+    <span
+      class="conversation-settings-icon"
+      aria-hidden="true"
+      style={{ maskImage: `url("${src}")` }}
+    />
+  );
+}
+
+function ExitGroup({
+  room,
+  username,
+  onCommand,
+  onExit,
+}: {
+  room: Room;
+  username: string;
+  onCommand: (text: string, room: string) => Promise<Acknowledgement>;
+  onExit: (roomId: string) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const descriptionId = useId();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const command = room.commands.some(({ name }) => name === "/room")
+    ? "/room leave"
+    : room.commands.some(({ name }) => name === "/leave")
+      ? "/leave"
+      : undefined;
+  const blocked =
+    room.owner === username
+      ? "Transfer ownership before exiting this group."
+      : !command
+        ? "You don’t have permission to exit this group."
+        : "";
+
+  async function exit() {
+    if (!command || blocked || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      const result = await onCommand(command, room.name);
+      if (result.kind === "error") throw new Error(result.text);
+      onExit(room.id);
+    } catch (cause) {
+      setError(saveErrorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div class="conversation-settings-exit">
+      <button
+        class="conversation-settings-row conversation-settings-danger"
+        type="button"
+        aria-haspopup="dialog"
+        disabled={saving}
+        onClick={() => {
+          setError("");
+          dialog.current?.showModal();
+        }}
+      >
+        <SettingsIcon src={exitIcon} />
+        <span>Exit group</span>
+      </button>
+      <dialog
+        ref={dialog}
+        class="delete-confirmation conversation-exit-confirmation"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
+        onClose={(event) => {
+          const confirmed = event.currentTarget.returnValue === "exit";
+          event.currentTarget.returnValue = "";
+          if (confirmed)
+            exit().catch((cause: unknown) => setError(saveErrorMessage(cause)));
+        }}
+      >
+        <h2 id={titleId}>Exit group?</h2>
+        <p id={descriptionId}>
+          {blocked ||
+            `You’ll leave #${room.name} and lose the access granted by your membership.`}
+        </p>
+        <form method="dialog" class="delete-confirmation-actions">
+          <button type="submit" value="cancel" autoFocus>
+            {blocked ? "Close" : "Cancel"}
+          </button>
+          {!blocked && (
+            <button type="submit" value="exit" class="confirm-exit">
+              Exit group
+            </button>
+          )}
+        </form>
+      </dialog>
+      {error && (
+        <p class="account-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function ConversationInfo({
+  heading,
+  state,
+  selected,
+  room,
+  peer,
+  pinned,
+  showNameColors,
+  onPin,
+  page,
+  onOpenPage,
+  onBack,
+  onBackToRoom,
+  onExit,
+  onClose,
+  onMessage,
+  onContact,
+  onCommand,
+  onNameColorChange,
+}: {
+  heading: RefObject<HTMLHeadingElement>;
+  state: Snapshot;
+  selected: string;
+  room: Room | undefined;
+  peer: string | null;
+  pinned: boolean;
+  showNameColors: boolean;
+  onPin: (() => void) | undefined;
+  page: ConversationInfoPage | undefined;
+  onOpenPage: (page: ConversationInfoPage) => void;
+  onBack: () => void;
+  onBackToRoom: (() => void) | undefined;
+  onExit: (roomId: string) => void;
+  onClose: () => void;
+  onMessage: (name: string) => void;
+  onContact: (name: string) => void;
+  onCommand: (text: string, room: string) => Promise<Acknowledgement>;
+  onNameColorChange: (
+    color: NameColor | null,
+    room: string | null,
+  ) => Promise<void>;
+}) {
+  const names = useContext(DisplayNamesContext);
+  const direct = peer !== null || selected.startsWith("@private:");
+  const roomChat = room && !direct;
+  const title = peer
+    ? Object.hasOwn(names, peer)
+      ? (names[peer] ?? peer)
+      : peer
+    : direct
+      ? "Private conversation"
+      : `#${selected}`;
+  const id = room?.id ?? state.private_access[selected]?.id;
+  const canListMembers = room?.permissions.includes("r:member.list");
+  const canSetName = roomChat && canSetRoomDisplayName(room);
+  const canSetColor = roomChat && showNameColors && canSetRoomNameColor(room);
+
+  const canNotify = Boolean(id && (roomChat || peer));
+  const canAppearance = Boolean(canSetName || canSetColor);
+  const canExit =
+    roomChat && (room.is_member ?? room.members.includes(state.username));
+  const activePage =
+    page === "notifications" && canNotify
+      ? page
+      : page === "appearance" && canAppearance
+        ? page
+        : undefined;
+  const notificationsRow = useRef<HTMLButtonElement>(null);
+  const notificationReset = useRef<HTMLDialogElement>(null);
+  const appearanceReset = useRef<HTMLDialogElement>(null);
+  const [appearanceWrites, setAppearanceWrites] = useState(0);
+  const [resettingAppearance, setResettingAppearance] = useState(false);
+  const [appearanceVersion, setAppearanceVersion] = useState(0);
+  const [appearanceFeedback, setAppearanceFeedback] = useState("");
+  const [appearanceError, setAppearanceError] = useState("");
+  const appearanceBusy = appearanceWrites > 0 || resettingAppearance;
+  const appearanceRow = useRef<HTMLButtonElement>(null);
+  const overview = useRef<HTMLDivElement>(null);
+  const roomScrollTop = useRef(0);
+  const contact = onBackToRoom ? peer : null;
+  const lastContact = useRef<string | null>(null);
+  const lastPage = useRef<ConversationInfoPage>();
+  useLayoutEffect(() => {
+    const previous = lastPage.current;
+    lastPage.current = activePage;
+    if (activePage) focusControl(heading.current, { preventScroll: true });
+    else if (previous)
+      focusControl(
+        (previous === "notifications" ? notificationsRow : appearanceRow)
+          .current,
+        { preventScroll: true },
+      );
+  }, [activePage, heading]);
+  useLayoutEffect(() => {
+    const previous = lastContact.current;
+    lastContact.current = contact;
+    const scroll = overview.current;
+    if (contact) {
+      if (scroll) scroll.scrollTop = 0;
+      focusControl(heading.current, { preventScroll: true });
+    } else if (previous && scroll) {
+      const member = scroll.querySelector<HTMLButtonElement>(
+        `.conversation-member-contact[data-contact="${CSS.escape(previous)}"]`,
+      );
+      scroll.scrollTop = roomScrollTop.current;
+      focusControl(member ?? heading.current, { preventScroll: true });
+    }
+  }, [contact, heading]);
+
+  async function saveAppearance(save: () => Promise<unknown>) {
+    setAppearanceError("");
+    setAppearanceFeedback("");
+    setAppearanceWrites((count) => count + 1);
+    try {
+      await save();
+    } finally {
+      setAppearanceWrites((count) => count - 1);
+    }
+  }
+
+  async function resetAppearance() {
+    if (!room || !canAppearance || appearanceBusy) return;
+    setResettingAppearance(true);
+    setAppearanceError("");
+    setAppearanceFeedback("");
+    const roomId = room.id;
+    const changes: [string, () => Promise<unknown>][] = [];
+    if (canSetName)
+      changes.push(["Display name", () => api.setDisplayName(null, roomId)]);
+    if (canSetColor)
+      changes.push(["Name color", () => onNameColorChange(null, roomId)]);
+    try {
+      const results = await Promise.all(
+        changes.map(async ([label, reset]) => {
+          try {
+            await reset();
+            return "";
+          } catch (cause) {
+            return `${label}: ${saveErrorMessage(cause)}`;
+          }
+        }),
+      );
+      if (results.some((failure) => !failure))
+        setAppearanceVersion((version) => version + 1);
+      const failures = results.filter(Boolean);
+      if (failures.length) setAppearanceError(failures.join(" "));
+      else setAppearanceFeedback("Appearance reset to global defaults.");
+    } finally {
+      setResettingAppearance(false);
+    }
+  }
+
+  return (
+    <section
+      class="conversation conversation-info"
+      aria-labelledby="conversation-info-heading"
+    >
+      <header class="conversation-info-header">
+        <button
+          type="button"
+          aria-label={
+            activePage
+              ? "Back to info"
+              : onBackToRoom
+                ? "Back to room info"
+                : direct
+                  ? "Close contact info"
+                  : "Close room info"
+          }
+          onClick={activePage ? onBack : (onBackToRoom ?? onClose)}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d={
+                activePage || onBackToRoom
+                  ? "m14 6-6 6 6 6"
+                  : "m6 6 12 12M18 6 6 18"
+              }
+            />
+          </svg>
+        </button>
+        <h1 id="conversation-info-heading" ref={heading} tabIndex={-1}>
+          {activePage === "notifications"
+            ? "Notifications"
+            : activePage === "appearance"
+              ? "Appearance"
+              : direct
+                ? "Contact info"
+                : "Room info"}
+        </h1>
+        {activePage && (
+          <button
+            type="button"
+            class="conversation-settings-reset"
+            aria-label="Reset to global defaults"
+            aria-haspopup="dialog"
+            aria-disabled={activePage === "appearance" && appearanceBusy}
+            onClick={() => {
+              if (activePage === "notifications")
+                notificationReset.current?.showModal();
+              else if (!appearanceBusy) appearanceReset.current?.showModal();
+            }}
+          >
+            <PickerIcon name="refresh" />
+          </button>
+        )}
+      </header>
+      <div
+        class="conversation-info-scroll"
+        ref={overview}
+        hidden={Boolean(activePage)}
+      >
+        <div class="conversation-info-content">
+          <div class="conversation-info-hero">
+            {peer ? (
+              <ConversationAvatar
+                name={peer}
+                label={title}
+                url={state.avatars?.[peer]}
+              />
+            ) : (
+              <div class="conversation-info-avatar" aria-hidden="true">
+                {roomChat ? (
+                  <span
+                    class="conversation-room-camera"
+                    style={{ maskImage: `url("${cameraAdd}")` }}
+                  />
+                ) : (
+                  <span>{Array.from(title)[0]?.toUpperCase()}</span>
+                )}
+              </div>
+            )}
+            {roomChat ? (
+              <RoomTitleEditor room={room} onCommand={onCommand} />
+            ) : (
+              <h2>{peer ? <DisplayName name={peer} interactive /> : title}</h2>
+            )}
+            {roomChat && canListMembers && (
+              <p>
+                Group · {room.members.length}{" "}
+                {room.members.length === 1 ? "member" : "members"}
+              </p>
+            )}
+            {peer && (
+              <>
+                <p>
+                  <CopyUsername
+                    key={peer}
+                    name={peer}
+                    className="conversation-contact-username"
+                  />
+                  {" · "}
+                  {state.online.includes(peer) ? "Online" : "Offline"}
+                </p>
+                <button
+                  class="conversation-message"
+                  type="button"
+                  onClick={() => onMessage(peer)}
+                >
+                  <span class="conversation-message-pill">
+                    <SettingsIcon src={messageIcon} />
+                  </span>
+                  Message
+                </button>
+              </>
+            )}
+          </div>
+
+          {room && canListMembers && (
+            <ConversationMembers
+              room={room}
+              state={state}
+              direct={direct}
+              onMessage={onMessage}
+              onContact={(name) => {
+                roomScrollTop.current = overview.current?.scrollTop ?? 0;
+                onContact(name);
+              }}
+            />
+          )}
+
+          {(onPin || canNotify || canAppearance || canExit) && (
+            <section class="conversation-info-group">
+              <h3>Settings</h3>
+              <div class="conversation-settings-rows">
+                {onPin && (
+                  <button
+                    class="conversation-settings-row"
+                    type="button"
+                    aria-pressed={pinned}
+                    onClick={onPin}
+                  >
+                    <ChatActionIcon kind="pin" />
+                    <span>Pin in chats</span>
+                    {pinned && <PickerIcon name="check" />}
+                  </button>
+                )}
+                {canNotify && (
+                  <button
+                    class="conversation-settings-row"
+                    type="button"
+                    ref={notificationsRow}
+                    onClick={() => onOpenPage("notifications")}
+                  >
+                    <SettingsIcon src={notificationsIcon} />
+                    <span>Notifications</span>
+                    <Chevron />
+                  </button>
+                )}
+                {canAppearance && (
+                  <button
+                    class="conversation-settings-row"
+                    type="button"
+                    ref={appearanceRow}
+                    onClick={() => onOpenPage("appearance")}
+                  >
+                    <SettingsIcon src={appearanceIcon} />
+                    <span>Appearance</span>
+                    <Chevron />
+                  </button>
+                )}
+              </div>
+              {canExit && (
+                <ExitGroup
+                  room={room}
+                  username={state.username}
+                  onCommand={onCommand}
+                  onExit={onExit}
+                />
+              )}
+            </section>
+          )}
+        </div>
+      </div>
+      {activePage && (
+        <div class="conversation-info-scroll" key={activePage}>
+          <div class="conversation-info-content conversation-settings-page">
+            {activePage === "notifications" && id && (
+              <NotificationDefaults
+                key={id}
+                context={state}
+                resetDialog={notificationReset}
+                fixedScope={{
+                  id,
+                  label: direct ? selected : `#${selected}`,
+                  direct,
+                }}
+              />
+            )}
+            {activePage === "appearance" && room && (
+              <>
+                <div key={appearanceVersion} inert={resettingAppearance}>
+                  {canSetName && (
+                    <RoomDisplayName
+                      room={room}
+                      state={state}
+                      onSave={(value) =>
+                        saveAppearance(() => api.setDisplayName(value, room.id))
+                      }
+                    />
+                  )}
+                  {canSetColor && (
+                    <Suspense
+                      fallback={
+                        <p class="account-summary">Loading name colors…</p>
+                      }
+                    >
+                      <NameColorSettings
+                        state={state}
+                        roomId={room.id}
+                        onNameColorChange={(color, id) =>
+                          saveAppearance(() => onNameColorChange(color, id))
+                        }
+                      />
+                    </Suspense>
+                  )}
+                </div>
+                <ResetDefaultsDialog
+                  dialog={appearanceReset}
+                  description="This room will use your global appearance settings for the options shown here."
+                  onConfirm={() => {
+                    resetAppearance().catch((cause: unknown) =>
+                      setAppearanceError(saveErrorMessage(cause)),
+                    );
+                  }}
+                />
+                <p class="account-feedback" role="status">
+                  {appearanceFeedback}
+                </p>
+                {appearanceError && (
+                  <p class="account-error" role="alert">
+                    {appearanceError}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

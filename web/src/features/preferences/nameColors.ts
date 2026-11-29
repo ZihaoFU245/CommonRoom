@@ -1,4 +1,12 @@
-import type { Message, MessageColors } from "../../api/protocol.ts";
+import type { Message, MessageColors, Room } from "../../api/protocol.ts";
+
+export function canSetRoomNameColor(room: Room) {
+  return (
+    !room.name.startsWith("@") &&
+    (room.permissions.includes("w:account.color.own") ||
+      room.permissions.includes("w:account.color.any"))
+  );
+}
 
 /** Must match the server's accepted names; style.css maps each to a shade per theme. */
 export const nameColors = [

@@ -28,6 +28,7 @@ export function PickerIcon({ name }: { name: string }) {
     symbol: "M12 21 3.5 12.5a5.5 5.5 0 0 1 8.5-7 5.5 5.5 0 0 1 8.5 7L12 21Z",
     flag: "M5 21V3c5-3 9 3 14 0v11c-5 3-9-3-14 0",
     search: "m16 16 5 5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
+    check: "m5 12 4 4L19 6",
     close: "m6 6 12 12M18 6 6 18",
     manage: "M4 7h16M4 17h16M9 4v6m6 4v6",
     upload: "M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5",

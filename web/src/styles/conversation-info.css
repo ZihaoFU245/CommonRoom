@@ -1,0 +1,643 @@
+.room-title:has(.conversation-info-trigger) {
+  position: relative;
+}
+.conversation-info-trigger {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  padding: 0;
+  border-radius: 4px;
+}
+.conversation-info {
+  z-index: 1;
+}
+@media (min-width: 701px) and (prefers-reduced-motion: no-preference) {
+  .conversation-info {
+    animation: conversation-info-enter var(--control-motion-duration)
+      var(--control-motion-easing);
+  }
+}
+@keyframes conversation-info-enter {
+  from {
+    opacity: 0;
+  }
+}
+.conversation-info-header {
+  padding-inline: max(68px, env(safe-area-inset-left))
+    max(16px, env(safe-area-inset-right));
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.navigation-open .conversation-info-header {
+  padding-inline-start: max(16px, env(safe-area-inset-left));
+}
+.conversation-info-header h1 {
+  margin: 0;
+  font-size: 1.14rem;
+}
+.conversation-info-header button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  inline-size: 44px;
+  block-size: 44px;
+  border-radius: 8px;
+}
+.conversation-info-header button:hover,
+.conversation-info-header button:active {
+  background: var(--wash);
+}
+.conversation-settings-reset {
+  margin-inline-start: auto;
+}
+.conversation-settings-reset[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.5;
+}
+.conversation-info-header svg {
+  inline-size: 18px;
+  block-size: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.conversation-info-scroll {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 max(20px, env(safe-area-inset-right))
+    max(24px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+}
+.conversation-info-content {
+  max-width: 720px;
+  margin-inline: auto;
+}
+.conversation-info-hero {
+  --conversation-title-size: 1.65rem;
+
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding-block: clamp(16px, 3vh, 28px) 20px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.conversation-info-avatar {
+  inline-size: 96px;
+  block-size: 96px;
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--wash);
+  border: 1px solid var(--line);
+  font-size: 2.5rem;
+}
+.conversation-info-peer-avatar {
+  inline-size: 108px;
+  block-size: 108px;
+  border: 0;
+  overflow: visible;
+}
+.conversation-info-peer-avatar > button {
+  position: absolute;
+  inset: 0;
+  display: none;
+  padding: 0;
+  border-radius: inherit;
+}
+.conversation-info-peer-avatar > button:has(.user-avatar:not([hidden])) {
+  display: block;
+}
+.conversation-info-peer-avatar .user-avatar.large {
+  inline-size: 100%;
+  block-size: 100%;
+}
+.conversation-info-peer-avatar:has(.user-avatar:not([hidden])) {
+  background: transparent;
+}
+.conversation-info-peer-avatar:has(.user-avatar:not([hidden])) > span {
+  visibility: hidden;
+}
+.conversation-avatar-dialog {
+  position: fixed;
+  inset: 0;
+  inline-size: min(512px, 84vw, 80dvh);
+  max-inline-size: none;
+  max-block-size: none;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: transparent;
+}
+.conversation-avatar-dialog::backdrop {
+  background: rgb(0 0 0 / 76%);
+}
+.conversation-avatar-dialog img {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+}
+.conversation-avatar-dialog button {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 72%);
+  color: white;
+}
+.conversation-avatar-dialog button:focus-visible {
+  outline-color: white;
+}
+.conversation-room-camera {
+  inline-size: 42px;
+  block-size: 42px;
+  background: var(--accent);
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+}
+@media (forced-colors: active) {
+  .conversation-room-camera {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+.conversation-room-title {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+.conversation-room-name {
+  display: grid;
+  grid-template-columns: minmax(44px, 1fr) minmax(0, auto) minmax(44px, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-block-size: 44px;
+}
+.conversation-room-name h2 {
+  grid-column: 2;
+}
+.conversation-room-name > button {
+  display: grid;
+  justify-self: end;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--accent);
+  font-size: var(--conversation-title-size);
+}
+.conversation-pen::before {
+  content: "";
+  display: block;
+  background: currentColor;
+  mask: url("../assets/pen-line.svg") no-repeat center / contain;
+  forced-color-adjust: none;
+}
+.conversation-pen::before,
+.conversation-room-name-field button > .picker-icon {
+  inline-size: var(--conversation-edit-icon-size, 1.08em);
+  block-size: var(--conversation-edit-icon-size, 1.08em);
+}
+.conversation-room-name-field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  text-align: start;
+  font-size: var(--conversation-title-size);
+  font-weight: 700;
+}
+.conversation-room-name-field > input {
+  flex: 1;
+  min-inline-size: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.conversation-room-name-field button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+  border-radius: 8px;
+}
+.conversation-room-name-field button[type="submit"] {
+  color: var(--accent);
+}
+.conversation-room-name > button:hover,
+.conversation-room-name-field button:hover:not(:disabled),
+.conversation-room-emoji .emoji-grid button:hover {
+  background: var(--wash);
+}
+.conversation-room-emoji {
+  max-block-size: 232px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin-block: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.conversation-room-emoji > input {
+  inline-size: 100%;
+  margin-block-end: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--field);
+}
+.conversation-room-emoji > input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.conversation-room-emoji .emoji-grid {
+  grid-template-columns: repeat(auto-fill, minmax(38px, 1fr));
+}
+.conversation-info-hero h2 {
+  margin: 4px 0 0;
+  font-size: var(--conversation-title-size);
+}
+.conversation-info-hero p {
+  margin: 0;
+  color: var(--muted);
+}
+.conversation-contact-username {
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+  overflow-wrap: anywhere;
+}
+.conversation-message {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  margin-block-start: 8px;
+  padding: 0;
+  border-radius: 8px;
+  font-size: 0.9rem;
+}
+.conversation-message-pill {
+  display: grid;
+  place-items: center;
+  min-inline-size: 4.2rem;
+  min-block-size: 3rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--wash);
+}
+.conversation-message-pill > .conversation-settings-icon {
+  inline-size: 20px;
+  block-size: 20px;
+}
+.conversation-message:is(:hover, :active) .conversation-message-pill {
+  background: var(--line);
+}
+@media (forced-colors: active) {
+  .conversation-message-pill {
+    border-color: ButtonText;
+  }
+}
+.conversation-info-group {
+  border-top: 1px solid var(--line);
+  padding-block: 18px;
+  overflow-wrap: anywhere;
+}
+.conversation-info-hero + .conversation-info-group {
+  border-top: 0;
+}
+.conversation-info-group h3 {
+  margin: 0 0 12px;
+  font-size: 1rem;
+}
+.conversation-info-group input:focus-visible {
+  outline: 2px solid var(--ink);
+}
+.conversation-appearance-name,
+.conversation-appearance-color {
+  padding: 8px;
+}
+.conversation-appearance-name + .conversation-appearance-color {
+  border-block-start: 1px solid var(--line);
+}
+.conversation-appearance-color > .name-color-control {
+  width: 100%;
+}
+.conversation-appearance-color .name-color-picker {
+  max-inline-size: 230px;
+}
+.conversation-appearance-value,
+.conversation-appearance-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 52px;
+}
+.conversation-appearance-name-text {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.conversation-appearance-name .conversation-appearance-value {
+  min-block-size: 44px;
+}
+.conversation-appearance-label {
+  font-weight: 650;
+}
+.conversation-appearance-color-status {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.conversation-appearance-color-status:not(:empty) {
+  display: block;
+  margin-block-start: 4px;
+}
+.conversation-appearance-field {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.conversation-appearance-field > input {
+  min-inline-size: 0;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--field);
+}
+.conversation-appearance-field > input:focus-visible {
+  background: var(--wash);
+}
+.conversation-appearance-action {
+  --conversation-edit-icon-size: 20px;
+
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+  border-radius: 8px;
+}
+.conversation-appearance-action > .picker-icon {
+  inline-size: var(--conversation-edit-icon-size);
+  block-size: var(--conversation-edit-icon-size);
+}
+.conversation-appearance-action.conversation-pen,
+.conversation-appearance-action[type="submit"],
+.conversation-appearance-color-action {
+  color: var(--accent);
+}
+button.conversation-appearance-action:hover:enabled,
+.conversation-appearance-color-action:hover .conversation-appearance-action {
+  background: var(--wash);
+}
+.conversation-appearance-color-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  padding-inline-start: 8px;
+  border-radius: 8px;
+}
+.conversation-appearance-color-action:focus-visible {
+  outline: none;
+}
+.conversation-appearance-color-action:focus-visible
+  .conversation-appearance-action {
+  background: var(--ink);
+  color: var(--paper);
+}
+@media (forced-colors: active) {
+  .conversation-appearance-color-action:focus-visible
+    .conversation-appearance-action {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}
+.conversation-notification-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-block-size: 52px;
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+.conversation-notification-row + .conversation-notification-row {
+  border-block-start: 1px solid var(--line);
+}
+.conversation-notification-row:has(input:enabled) {
+  cursor: pointer;
+}
+.conversation-notification-row:has(input:enabled):hover {
+  background: var(--wash);
+}
+.conversation-notification-row input {
+  inline-size: 1em;
+  block-size: 1em;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+.conversation-settings-rows {
+  display: grid;
+  gap: 4px;
+}
+.conversation-settings-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  inline-size: 100%;
+  min-block-size: 52px;
+  padding: 8px;
+  border-radius: 10px;
+  text-align: start;
+  font-weight: 600;
+}
+.conversation-settings-row:is(:hover, :focus-visible, :active) {
+  background: var(--wash);
+}
+.conversation-settings-row > .name-color-chevron {
+  rotate: -90deg;
+  color: var(--muted);
+}
+.conversation-settings-row:dir(rtl) > .name-color-chevron {
+  rotate: 90deg;
+}
+.conversation-settings-row > .picker-icon {
+  inline-size: 20px;
+  block-size: 20px;
+  color: var(--accent);
+}
+.conversation-settings-row > .chat-action-icon,
+.conversation-settings-icon {
+  inline-size: 24px;
+  block-size: 24px;
+}
+.conversation-settings-icon {
+  display: block;
+  background: currentColor;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  forced-color-adjust: none;
+}
+.conversation-settings-exit {
+  margin-block-start: 14px;
+  padding-block-start: 14px;
+  border-block-start: 1px solid var(--line);
+}
+.conversation-settings-danger {
+  color: var(--danger);
+}
+.conversation-settings-danger:is(:hover, :focus-visible, :active):enabled {
+  background: color-mix(in srgb, var(--danger) 14%, var(--paper));
+}
+.conversation-settings-page {
+  padding-block-start: 24px;
+}
+.conversation-settings-page
+  input:focus-visible:not(.conversation-appearance-field > input) {
+  outline: 2px solid var(--ink);
+}
+.conversation-exit-confirmation,
+.conversation-exit-confirmation::backdrop {
+  overscroll-behavior: contain;
+}
+.conversation-exit-confirmation::backdrop {
+  overflow: hidden;
+}
+.conversation-exit-confirmation .confirm-exit {
+  background: color-mix(in srgb, var(--danger) 14%, var(--paper));
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.conversation-info-members {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.conversation-member-row {
+  --chat-trailing-size: 32px;
+  --chat-trailing-inset: 8px;
+
+  position: relative;
+}
+.conversation-member-row > .conversation-member-contact {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 62px;
+  padding: 6px 8px;
+  padding-inline-end: calc(
+    var(--chat-trailing-inset) + var(--chat-menu-space, 0px)
+  );
+  border-radius: 10px;
+  text-align: start;
+}
+.conversation-member-row:is(:focus-within, [data-menu-open])
+  > .conversation-member-contact {
+  background: var(--wash);
+}
+@media (hover: hover) and (pointer: fine) {
+  :where(html:not([data-touch-input]))
+    .conversation-member-row:hover
+    > .conversation-member-contact {
+    background: var(--wash);
+  }
+}
+@media (hover: none), (pointer: coarse) {
+  .conversation-member-row {
+    --chat-menu-opacity: 1;
+    --chat-menu-offset: 0px;
+    --chat-menu-space: var(--chat-trailing-size);
+    --chat-menu-pointer: auto;
+  }
+  .conversation-member-row > .chat-row-more {
+    block-size: 44px;
+  }
+}
+.conversation-info-members strong {
+  font-size: 1.08rem;
+}
+.conversation-member-avatar {
+  display: grid;
+  place-items: center;
+  inline-size: 42px;
+  block-size: 42px;
+  border-radius: 50%;
+  background: var(--wash);
+  color: var(--accent);
+  font-weight: 650;
+}
+.conversation-member-avatar > * {
+  grid-area: 1 / 1;
+}
+.conversation-member-avatar > .user-avatar {
+  inline-size: 100%;
+  block-size: 100%;
+}
+.conversation-member-avatar:has(.user-avatar:not([hidden])) > span {
+  visibility: hidden;
+}
+.conversation-member-details {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+}
+.conversation-member-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.conversation-member-tag {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: light-dark(#eae9e8, #343438);
+  color: light-dark(#3c3c42, #e0e0e5);
+  font-size: 0.79rem;
+  font-weight: 600;
+}
+.conversation-member-tag.owner {
+  background: light-dark(#dbe5ff, #283c69);
+  color: light-dark(#234794, #d2e0ff);
+}
+.conversation-member-tag.admin {
+  background: light-dark(#d6f3dc, #173f2c);
+  color: light-dark(#165c38, #c3f1d4);
+}
+.conversation-member-handle {
+  color: var(--muted);
+  font-size: 0.79rem;
+}
+@media (max-width: 410px) {
+  .conversation-member-row > .conversation-member-contact {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.15fr);
+  }
+}
+@media (max-width: 700px),
+  (hover: none) and (pointer: coarse) and (max-height: 500px) {
+  .conversation-info-header {
+    padding-inline-start: max(8px, env(safe-area-inset-left));
+  }
+}

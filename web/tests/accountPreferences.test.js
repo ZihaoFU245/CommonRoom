@@ -9,6 +9,8 @@ import {
   preferenceError,
   receivePreferences,
   subscribePreferences,
+  queueAccountPreferenceSave,
+  optimisticPreferences,
 } from "../src/features/preferences/account.ts";
 
 function fixture(t) {
@@ -156,6 +158,65 @@ test("failed writes remain pending for retry; logout isolates in-flight completi
   disconnectPreferences();
   await connectPreferences("bob", cloud());
   assert.equal(preferenceValue("theme", ""), "system");
+});
+
+test("queued writes from a prior account never start after switching accounts", async (t) => {
+  fixture(t);
+  const transport = cloud();
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const writes = [];
+  await connectPreferences("alice", async (patch, initialize) => {
+    if (!initialize) {
+      writes.push(patch);
+      started.resolve();
+      await release.promise;
+    }
+    return transport(patch, initialize);
+  });
+  const first = queueAccountPreferenceSave({ theme: "dark" }, transport);
+  const second = queueAccountPreferenceSave({ latex: "false" }, transport);
+
+  await started.promise;
+  await connectPreferences("bob", cloud());
+  release.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(writes, [{ theme: "dark" }]);
+  assert.equal(preferenceValue("theme", ""), "system");
+});
+
+test("unsent preference patches coalesce and stay visible during an in-flight write", async (t) => {
+  fixture(t);
+  const transport = cloud();
+  const release = Promise.withResolvers();
+  const writes = [];
+  await connectPreferences("alice", async (patch, initialize) => {
+    if (!initialize) {
+      writes.push(patch);
+      await release.promise;
+    }
+    return transport(patch, initialize);
+  });
+  const key = "notification_default_replies.room1";
+  const saves = [
+    queueAccountPreferenceSave({ [key]: "false" }, transport),
+    queueAccountPreferenceSave({ [key]: "true" }, transport),
+    queueAccountPreferenceSave({ [key]: null }, transport),
+    queueAccountPreferenceSave(
+      { notification_default_replies: "false" },
+      transport,
+    ),
+  ];
+  assert.deepEqual(writes, [{ [key]: "false" }]);
+  assert.equal(optimisticPreferences({})[key], undefined);
+  assert.equal(optimisticPreferences({}).notification_default_replies, "false");
+  release.resolve();
+  await Promise.all(saves);
+  assert.deepEqual(writes, [
+    { [key]: "false" },
+    { [key]: null, notification_default_replies: "false" },
+  ]);
+  assert.equal(preferenceValue(key, "inherited"), "inherited");
 });
 
 test("blocked local storage still seeds defaults and receives server updates", async (t) => {

@@ -43,7 +43,7 @@ export function useSettingsMenu() {
     const anchor = container.current?.getBoundingClientRect();
     if (panel && anchor) {
       const bounds = container.current
-        ?.closest(".settings-content")
+        ?.closest(".settings-content, .conversation-info-scroll")
         ?.getBoundingClientRect();
       const below =
         Math.min(bounds?.bottom ?? window.innerHeight, window.innerHeight) -

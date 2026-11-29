@@ -9,7 +9,7 @@ export const globalNotificationFilter = "notification.global";
 
 export const defaultMatchers = [
   { key: "notification_default_mentions_me", label: "Direct mentions" },
-  { key: "notification_default_mentions_all", label: "Room-wide mentions" },
+  { key: "notification_default_mentions_all", label: "@all mentions" },
   { key: "notification_default_replies", label: "Replies to you" },
   { key: "notification_default_direct", label: "Incoming DMs" },
 ] as const;
@@ -18,7 +18,7 @@ export const notificationDefaultOptions = [
   ...defaultMatchers,
   {
     key: "notification_exclude_bots",
-    label: "Exclude unthreaded bot messages",
+    label: "Exclude bot messages except replies to you",
   },
   {
     key: "notification_exclude_bot_mentions",

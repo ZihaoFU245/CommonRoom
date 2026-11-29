@@ -4,6 +4,8 @@ import { Avatar } from "./Avatar.tsx";
 import type { RefObject } from "preact";
 export function ChatHeader({
   heading,
+  infoButton,
+  onInfo,
   onBack,
   direct,
   peer,
@@ -14,6 +16,8 @@ export function ChatHeader({
   status,
 }: {
   heading: RefObject<HTMLHeadingElement>;
+  infoButton: RefObject<HTMLButtonElement>;
+  onInfo: (() => void) | undefined;
   onBack: (() => void) | undefined;
   direct: boolean;
   peer: string | null;
@@ -49,7 +53,13 @@ export function ChatHeader({
           <span>{direct ? "↗" : "#"}</span>
         ) : null}
         <h1 ref={heading} tabIndex={-1}>
-          {direct ? (
+          {onInfo ? (
+            peer ? (
+              <DisplayName name={peer} />
+            ) : (
+              selected
+            )
+          ) : direct ? (
             peer ? (
               <DisplayName name={peer} interactive />
             ) : (
@@ -59,6 +69,15 @@ export function ChatHeader({
             selected || "No conversation selected"
           )}
         </h1>
+        {onInfo && (
+          <button
+            type="button"
+            ref={infoButton}
+            class="conversation-info-trigger"
+            aria-label="Conversation info"
+            onClick={onInfo}
+          />
+        )}
       </div>
       <div class="header-actions">
         <OnlineUsers

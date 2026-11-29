@@ -45,6 +45,10 @@ import {
 } from "../features/conversation/console.ts";
 import { DeleteConfirmation } from "./DeleteConfirmation.tsx";
 import { Sidebar } from "./Sidebar.tsx";
+import {
+  ConversationInfo,
+  type ConversationInfoPage,
+} from "./ConversationInfo.tsx";
 import { ChatHeader } from "./ChatHeader.tsx";
 import { OutgoingPane } from "./OutgoingPane.tsx";
 import { Settings } from "./Settings.tsx";
@@ -72,6 +76,14 @@ import {
   type NameColor,
 } from "../features/preferences/nameColors.ts";
 import { NameColorContext } from "./NameColorContext.ts";
+
+function conversationInfoPage(
+  value: string | null,
+): ConversationInfoPage | undefined {
+  return value === "notifications" || value === "appearance"
+    ? value
+    : undefined;
+}
 
 export function Chat({
   initial,
@@ -131,6 +143,21 @@ export function Chat({
       ? requested
       : (initial.rooms[0]?.name ?? (peers[0] ? `@direct:${peers[0]}` : ""));
   });
+  const [infoView, setInfoView] = useState(() => {
+    const params = new URLSearchParams(location.hash.slice(1));
+    const info = params.get("info");
+    return info === "1" || conversationInfoPage(info)
+      ? params.get("room")
+      : null;
+  });
+  const [infoPage, setInfoPage] = useState(() =>
+    conversationInfoPage(
+      new URLSearchParams(location.hash.slice(1)).get("info"),
+    ),
+  );
+  const [infoContact, setInfoContact] = useState(() =>
+    new URLSearchParams(location.hash.slice(1)).get("contact"),
+  );
   const [draftPeers, setDraftPeers] = useState<string[]>([]);
   const initialSelection = useRef(selected);
   const selectedRef = useRef(selected);
@@ -146,6 +173,8 @@ export function Chat({
   const menuButton = useRef<HTMLButtonElement>(null);
   const listHeading = useRef<HTMLHeadingElement>(null);
   const conversationHeading = useRef<HTMLHeadingElement>(null);
+  const infoHeading = useRef<HTMLHeadingElement>(null);
+  const infoButton = useRef<HTMLButtonElement>(null);
   const previousMobilePage = useRef({ narrow, mobileHome, selected });
   useLayoutEffect(() => {
     const previous = previousMobilePage.current;
@@ -221,7 +250,12 @@ export function Chat({
             Object.keys(data.private_access).find(
               (key) => data.private_access[key]?.id === oldId,
             ) ?? data.rooms.find((room) => room.id === oldId)?.name;
-          if (renamedView) setSelected(renamedView);
+          if (renamedView) {
+            setSelected(renamedView);
+            setInfoView((openView) =>
+              openView === view ? renamedView : openView,
+            );
+          }
         }
         if (
           desiredRoom.current &&
@@ -239,10 +273,10 @@ export function Chat({
           NotificationClass: window.Notification,
           worker: navigator.serviceWorker?.ready,
           background: document.hidden || !document.hasFocus(),
-          selected: selectedRef.current,
+          selected: infoOpen ? "" : selectedRef.current,
           open: (view) => {
             window.focus();
-            if (narrow) choose(view, { focusComposer: false });
+            if (narrow || infoOpen) choose(view, { focusComposer: false });
             else setSelected(view);
           },
         }),
@@ -273,8 +307,9 @@ export function Chat({
     return request;
   });
   useEffect(() => {
-    if (!conversationListOpen) clearChatUnread(selected);
-  }, [selected, conversationListOpen, clearChatUnread]);
+    if (!conversationListOpen && infoView !== selected)
+      clearChatUnread(selected);
+  }, [selected, conversationListOpen, clearChatUnread, infoView]);
   const [showBotStatus, setShowBotStatus] = useBotStatus(
     state.account_access.id,
     state.bot_status_preference === true,
@@ -296,6 +331,26 @@ export function Chat({
   );
   const direct = selected === "@direct" || selected.startsWith("@direct:");
   const peer = selected.startsWith("@direct:") ? selected.slice(8) : null;
+  const hasConversation = Boolean(room || (peer && peers.includes(peer)));
+  const infoOpen =
+    hasConversation && infoView === selected && !conversationListOpen;
+  const contact =
+    room?.permissions.includes("r:member.list") &&
+    infoContact &&
+    room.members.includes(infoContact)
+      ? infoContact
+      : null;
+  const infoSelected = contact ? `@direct:${contact}` : selected;
+  const wasInfoOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (infoOpen !== wasInfoOpen.current) {
+      if (!conversationListOpen)
+        focusControl((infoOpen ? infoHeading : infoButton).current, {
+          preventScroll: true,
+        });
+      wasInfoOpen.current = infoOpen;
+    }
+  }, [infoOpen, conversationListOpen]);
   const tail = useMemo(
     () =>
       direct
@@ -409,7 +464,7 @@ export function Chat({
   const displaySelection = useRef<{ name: string; started: number }>();
   const displayStart = useRef<number>();
   const conversationDisplayed =
-    !conversationListOpen && (Boolean(room) || direct);
+    !conversationListOpen && !infoOpen && (Boolean(room) || direct);
   useLayoutEffect(() => {
     if (!conversationDisplayed) return;
     const pending = displaySelection.current;
@@ -480,7 +535,7 @@ export function Chat({
     messages,
     historyReady,
     output,
-    settingsOpen,
+    settingsOpen: settingsOpen || infoOpen,
     conversationListOpen,
     status,
     loadSequence,
@@ -570,24 +625,42 @@ export function Chat({
   const defaultView =
     state.rooms[0]?.name ?? (peers[0] ? `@direct:${peers[0]}` : "");
   useEffect(() => {
-    if ((peer && !peers.includes(peer)) || (!direct && !room))
+    if ((peer && !peers.includes(peer)) || (!direct && !room)) {
+      setInfoView(null);
       setSelected(defaultView);
+    }
   }, [defaultView, room, peers, peer, direct, selected]);
-  useEffect(() => {
+  // Sync the selected route during the commit so a pending effect cannot
+  // overwrite a history entry the browser has just restored.
+  useLayoutEffect(() => {
     const params = new URLSearchParams(location.hash.slice(1));
     if (
       params.get("room") === selected ||
       (!params.has("room") && (narrow || selected === initialSelection.current))
     )
       return;
+    if (!infoOpen) {
+      params.delete("info");
+      params.delete("contact");
+    }
     if (selected) params.set("room", selected);
     else params.delete("room");
+    const infoRoom = (
+      history.state as {
+        commonroomInfoRoom?: { id: string; route: string | null };
+      } | null
+    )?.commonroomInfoRoom;
     history.replaceState(
-      history.state,
+      infoRoom && infoRoom.id === room?.id
+        ? {
+            ...history.state,
+            commonroomInfoRoom: { ...infoRoom, route: selected },
+          }
+        : history.state,
       "",
       params.size ? `#${params}` : location.pathname + location.search,
     );
-  }, [selected, narrow]);
+  }, [selected, narrow, infoOpen, room?.id]);
   const traversedHash = useRef<string>();
   const historyTimer = useRef<number>();
   function goBack(steps: number, fallback: () => void) {
@@ -603,6 +676,137 @@ export function Chat({
     }, 500);
     history.go(-steps);
   }
+  function openConversationInfo() {
+    const params = new URLSearchParams(location.hash.slice(1));
+    if (room) {
+      history.replaceState(
+        {
+          ...history.state,
+          commonroomInfoRoom: { id: room.id, route: params.get("room") },
+        },
+        "",
+      );
+    }
+    params.set("room", selected);
+    params.set("info", "1");
+    params.delete("contact");
+    history.pushState(
+      {
+        ...history.state,
+        commonroomFromConversation: true,
+        commonroomFromInfo: false,
+        commonroomFromRoomInfo: false,
+        commonroomInfoRoom: room ? { id: room.id, route: selected } : null,
+      },
+      "",
+      `#${params}`,
+    );
+    setInfoPage(undefined);
+    setInfoContact(null);
+    setInfoView(selected);
+  }
+  function openMemberContact(name: string) {
+    const params = new URLSearchParams(location.hash.slice(1));
+    params.set("contact", name);
+    history.pushState(
+      { ...history.state, commonroomFromRoomInfo: true },
+      "",
+      `#${params}`,
+    );
+    setInfoContact(name);
+  }
+  function backToRoomInfo() {
+    const fallback = () => {
+      const params = new URLSearchParams(location.hash.slice(1));
+      params.delete("contact");
+      history.replaceState(
+        { ...history.state, commonroomFromRoomInfo: false },
+        "",
+        `#${params}`,
+      );
+      setInfoContact(null);
+    };
+    const entry = history.state as { commonroomFromRoomInfo?: boolean } | null;
+    if (entry?.commonroomFromRoomInfo) goBack(1, fallback);
+    else fallback();
+  }
+  function openConversationInfoPage(page: ConversationInfoPage) {
+    const params = new URLSearchParams(location.hash.slice(1));
+    params.set("info", page);
+    history.pushState(
+      { ...history.state, commonroomFromInfo: true },
+      "",
+      `#${params}`,
+    );
+    setInfoPage(page);
+  }
+  function backFromConversationInfoPage() {
+    const fallback = () => {
+      const params = new URLSearchParams(location.hash.slice(1));
+      params.set("info", "1");
+      history.replaceState(
+        { ...history.state, commonroomFromInfo: false },
+        "",
+        `#${params}`,
+      );
+      setInfoPage(undefined);
+    };
+    const entry = history.state as { commonroomFromInfo?: boolean } | null;
+    if (entry?.commonroomFromInfo) goBack(1, fallback);
+    else fallback();
+  }
+  const finishConversationExit = useEvent((roomId: string) => {
+    if (!infoOpen || room?.id !== roomId) return;
+    const params = new URLSearchParams(location.hash.slice(1));
+    params.delete("info");
+    params.delete("contact");
+    const next = narrow
+      ? ""
+      : (state.rooms.find(({ id }) => id !== roomId)?.name ??
+        (peers[0] ? `@direct:${peers[0]}` : selected));
+    if (next) params.set("room", next);
+    else params.delete("room");
+    history.replaceState(
+      {
+        ...history.state,
+        commonroomFromList: false,
+        commonroomFromConversation: false,
+        commonroomFromInfo: false,
+        commonroomInfoRoom: null,
+      },
+      "",
+      params.size ? `#${params}` : location.pathname + location.search,
+    );
+    setInfoView(null);
+    setInfoPage(undefined);
+    setInfoContact(null);
+    if (narrow) setMobileHome(true);
+    else setSelected(next);
+  });
+  function closeConversationInfo() {
+    const fallback = () => {
+      const params = new URLSearchParams(location.hash.slice(1));
+      params.delete("info");
+      params.delete("contact");
+      history.replaceState(
+        { ...history.state, commonroomFromConversation: false },
+        "",
+        `#${params}`,
+      );
+      setInfoView(null);
+      setInfoPage(undefined);
+      setInfoContact(null);
+    };
+    const entry: unknown = history.state;
+    if (
+      entry &&
+      typeof entry === "object" &&
+      "commonroomFromConversation" in entry &&
+      entry.commonroomFromConversation === true
+    ) {
+      goBack(1, fallback);
+    } else fallback();
+  }
   const restoreSelection = useEvent((event: Event) => {
     const appTraversal = historyTimer.current !== undefined;
     window.clearTimeout(historyTimer.current);
@@ -614,6 +818,26 @@ export function Chat({
     if (duplicate) return;
     const params = new URLSearchParams(hash.slice(1));
     let room = params.get("room");
+    const infoRoom = (
+      history.state as {
+        commonroomInfoRoom?: { id: string; route: string | null };
+      } | null
+    )?.commonroomInfoRoom;
+    if (event.type === "popstate" && infoRoom && infoRoom.route === room) {
+      const current = state.rooms.find(({ id }) => id === infoRoom.id)?.name;
+      if (current && current !== (room ?? initialSelection.current)) {
+        room = current;
+        params.set("room", current);
+        history.replaceState(
+          {
+            ...history.state,
+            commonroomInfoRoom: { ...infoRoom, route: current },
+          },
+          "",
+          `#${params}`,
+        );
+      }
+    }
     if (room === "@command") {
       room = defaultView || null;
       if (room) params.set("room", room);
@@ -627,16 +851,18 @@ export function Chat({
     const nextSettings = settingsScreen(params);
     const home = !room;
     const requested = room || initialSelection.current;
+    const hasRequested =
+      state.rooms.some((room) => room.name === requested) ||
+      (requested.startsWith("@direct:") && peers.includes(requested.slice(8)));
     const restore = () => {
       setSettings(nextSettings);
       setMobileHome(home);
-      if (narrow && home) return;
-      if (
-        requested &&
-        (state.rooms.some((room) => room.name === requested) ||
-          (requested.startsWith("@direct:") &&
-            peers.includes(requested.slice(8))))
-      ) {
+      const info = params.get("info");
+      const page = conversationInfoPage(info);
+      setInfoView(room && hasRequested && (info === "1" || page) ? room : null);
+      setInfoPage(page);
+      setInfoContact(info === "1" || page ? params.get("contact") : null);
+      if ((!narrow || !home) && hasRequested && requested !== selected) {
         rememberPosition();
         setSelected(requested);
       }
@@ -687,22 +913,30 @@ export function Chat({
     { focusComposer = true }: { focusComposer?: boolean } = {},
   ) {
     clearChatUnread(name);
-    if (name !== selected || conversationListOpen) {
+    if (name !== selected || conversationListOpen || infoOpen) {
       const started = clientMetricClock();
       if (started !== undefined) displaySelection.current = { name, started };
     }
     const select = () => {
-      if (name !== selected || conversationListOpen) {
+      if (name !== selected || conversationListOpen || infoOpen) {
         const params = new URLSearchParams(location.hash.slice(1));
         params.set("room", name);
+        params.delete("info");
+        params.delete("contact");
         history.pushState(
-          { ...history.state, commonroomFromList: conversationListOpen },
+          {
+            ...history.state,
+            commonroomFromList: conversationListOpen,
+            commonroomFromConversation: false,
+          },
           "",
           `#${params.toString()}`,
         );
       }
       rememberPosition();
       setMobileHome(false);
+      setInfoView(null);
+      setInfoContact(null);
       setSelected(name);
     };
     animateNavigation(
@@ -711,7 +945,10 @@ export function Chat({
         : undefined,
       select,
     );
-    if (focusComposer) focusControl(input.current);
+    if (focusComposer) {
+      if (infoOpen) requestAnimationFrame(() => focusControl(input.current));
+      else focusControl(input.current);
+    }
   }
   function backToConversations() {
     const entry: unknown = history.state;
@@ -797,6 +1034,10 @@ export function Chat({
   }
   async function changeNameColor(color: NameColor | null, room: string | null) {
     await api.color(color, room);
+  }
+  function openDirectChat(name: string) {
+    setDraftPeers((peers) => (peers.includes(name) ? peers : [...peers, name]));
+    choose(`@direct:${name}`);
   }
   const view = (
     <div
@@ -888,9 +1129,11 @@ export function Chat({
           />
         )}
         <DisplayNamesContext.Provider value={viewDisplayNames}>
-          <main class="conversation" inert={conversationListOpen}>
+          <main class="conversation" inert={conversationListOpen || infoOpen}>
             <ChatHeader
               heading={conversationHeading}
+              infoButton={infoButton}
+              onInfo={hasConversation ? openConversationInfo : undefined}
               onBack={narrow ? backToConversations : undefined}
               direct={direct}
               peer={peer}
@@ -1002,20 +1245,51 @@ export function Chat({
           </main>
         </DisplayNamesContext.Provider>
       </div>
+      {infoOpen && (
+        <DisplayNamesContext.Provider
+          value={
+            contact || peer ? (state.display_names ?? {}) : viewDisplayNames
+          }
+        >
+          <ConversationInfo
+            key={room?.id ?? state.private_access[selected]?.id ?? selected}
+            heading={infoHeading}
+            state={state}
+            selected={infoSelected}
+            room={contact ? undefined : room}
+            peer={contact ?? peer}
+            pinned={chatListPreferences.pinPosition(infoSelected) !== undefined}
+            showNameColors={showNameColors}
+            onPin={
+              !contact || peers.includes(contact)
+                ? () =>
+                    chatListPreferences.change(
+                      "pinned",
+                      infoSelected,
+                      chatListPreferences.pinPosition(infoSelected) ===
+                        undefined,
+                    )
+                : undefined
+            }
+            onMessage={openDirectChat}
+            onContact={openMemberContact}
+            onBackToRoom={contact ? backToRoomInfo : undefined}
+            page={room && infoContact && !contact ? undefined : infoPage}
+            onOpenPage={openConversationInfoPage}
+            onBack={backFromConversationInfoPage}
+            onClose={closeConversationInfo}
+            onExit={finishConversationExit}
+            onCommand={commands.accountCommand}
+            onNameColorChange={changeNameColor}
+          />
+        </DisplayNamesContext.Provider>
+      )}
     </div>
   );
   return (
     <NameColorContext.Provider value={colors.current}>
       <DisplayNamesContext.Provider value={state.display_names ?? {}}>
-        <UserCards
-          state={state}
-          onMessage={(name) => {
-            setDraftPeers((peers) =>
-              peers.includes(name) ? peers : [...peers, name],
-            );
-            choose(`@direct:${name}`);
-          }}
-        >
+        <UserCards state={state} onMessage={openDirectChat}>
           {view}
         </UserCards>
       </DisplayNamesContext.Provider>

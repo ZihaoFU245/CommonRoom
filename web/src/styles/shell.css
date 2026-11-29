@@ -246,7 +246,6 @@
 }
 .navigation-toggle {
   position: absolute;
-  top: 16px;
   left: 24px;
   z-index: 101;
   color: var(--ink);
@@ -440,7 +439,8 @@
 .chat-row-more:focus-visible {
   outline-color: var(--ink);
 }
-.navigation-open .chat-list-row:is([data-menu-open], :has(:focus-visible)) {
+.navigation-open .chat-list-row:is([data-menu-open], :has(:focus-visible)),
+.conversation-member-row:is([data-menu-open], :has(:focus-visible)) {
   --chat-menu-opacity: 1;
   --chat-menu-offset: 0px;
   --chat-menu-space: var(--chat-trailing-size);
@@ -452,7 +452,8 @@
       opacity var(--control-motion-duration) var(--control-motion-easing),
       translate var(--control-motion-duration) var(--control-motion-easing);
   }
-  .navigation-open .room-link {
+  .navigation-open .room-link,
+  .conversation-member-row > .conversation-member-contact {
     transition: padding-inline-end var(--control-motion-duration)
       var(--control-motion-easing);
   }
@@ -560,7 +561,8 @@
   visibility: hidden;
 }
 @media (hover: hover) and (pointer: fine) {
-  :where(html:not([data-touch-input])) .navigation-open .chat-list-row:hover {
+  :where(html:not([data-touch-input])) .navigation-open .chat-list-row:hover,
+  :where(html:not([data-touch-input])) .conversation-member-row:hover {
     --chat-menu-opacity: 1;
     --chat-menu-offset: 0px;
     --chat-menu-space: var(--chat-trailing-size);

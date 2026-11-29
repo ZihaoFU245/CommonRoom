@@ -17,13 +17,16 @@ export function useCommandRequests(socket: RefObject<WebSocket | null>) {
       sendFrame(connection, frame);
     }, setPending);
   const lifecycle = lifecycleRef.current;
-  function accountCommand(text: string): Promise<Acknowledgement> {
+  function accountCommand(
+    text: string,
+    room?: string,
+  ): Promise<Acknowledgement> {
     if (lifecycle.pending)
       return Promise.reject(new Error("Another command is pending."));
     return new Promise((resolve) => {
       lifecycle.submit({
-        command: { text, room: "", key: null, action: true },
-        frame: { room: null, text },
+        command: { text, room: room ?? "", key: null, action: true },
+        frame: { room: room ?? null, text },
         complete: resolve,
       });
     });

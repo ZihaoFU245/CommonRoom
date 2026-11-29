@@ -6,14 +6,11 @@ import { controlMotion } from "../../features/preferences/motion.ts";
 import autoAnimate from "@formkit/auto-animate";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { saveErrorMessage } from "../../features/preferences/saveFeedback.ts";
+import {
+  canSetRoomDisplayName,
+  configuredName,
+} from "../../features/preferences/displayNames.ts";
 import type { SettingsProps } from "./types.ts";
-
-function configuredName(
-  names: Record<string, string> | undefined,
-  username: string,
-) {
-  return names && Object.hasOwn(names, username) ? names[username] : undefined;
-}
 
 export function AccountEditor({
   state,
@@ -43,12 +40,7 @@ export function AccountEditor({
     id: string | null;
     label: string;
   }>({ id: null, label: "Everywhere" });
-  const displayNameRooms = state.rooms.filter(
-    (room) =>
-      !room.name.startsWith("@") &&
-      (room.permissions.includes("w:account.displayname.own") ||
-        room.permissions.includes("w:account.displayname.any")),
-  );
+  const displayNameRooms = state.rooms.filter(canSetRoomDisplayName);
   const displayNameRoom = state.rooms.find(
     (room) => room.id === displayNameScope.id,
   );
@@ -81,9 +73,7 @@ export function AccountEditor({
               id: room.id,
               scope: `#${room.name}`,
               name: value,
-              editable:
-                room.permissions.includes("w:account.displayname.own") ||
-                room.permissions.includes("w:account.displayname.any"),
+              editable: canSetRoomDisplayName(room),
             },
           ]
         : [];
