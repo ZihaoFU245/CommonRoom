@@ -1,7 +1,7 @@
+import type { TimelineEntry } from "../features/conversation/console.ts";
 import { useEvent } from "./useEvent.ts";
 import type { RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
-import type { TimelineEntry } from "../api/protocol.ts";
 import {
   messageMotion,
   timelineChanges,

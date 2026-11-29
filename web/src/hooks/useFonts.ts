@@ -1,6 +1,6 @@
+import type { Fonts } from "../features/preferences/settings.ts";
 import { useLayoutEffect, useMemo, useState } from "preact/hooks";
 import { useAccountPreference } from "./useAccountPreference.ts";
-import type { Fonts } from "../api/protocol.ts";
 import { loadFonts } from "../features/preferences/settings.ts";
 export function useFonts() {
   const [local] = useState(loadFonts);

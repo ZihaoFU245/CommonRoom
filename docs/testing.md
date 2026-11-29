@@ -180,7 +180,9 @@ rtk pnpm --dir web format
 
 ## Coverage
 
-Run browser regressions with `rtk pnpm --dir web test:browser`.
+Run browser regressions with `rtk pnpm --dir web test:browser`. The runner in
+`web/scripts/regressions/fixture.mjs` runs the feature suites with shared setup,
+name filtering, and per-test cleanup.
 After `rtk cargo build --locked`, run
 `rtk pnpm --dir web test:browser --remote-server` and
 `rtk pnpm --dir web test:browser --remote-server '*'` for exact-origin and wildcard

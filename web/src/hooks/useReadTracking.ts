@@ -1,7 +1,8 @@
+import type { LocalOutput } from "../features/conversation/console.ts";
 import type { VirtualTimelineHandle } from "./useVirtualTimeline.ts";
 import type { RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { Message, Unread, LocalOutput } from "../api/protocol.ts";
+import type { Message, Unread } from "../api/protocol.ts";
 import { useEvent } from "./useEvent.ts";
 import { api } from "../api/client.ts";
 import { visibleReadPosition } from "../features/conversation/unread.ts";

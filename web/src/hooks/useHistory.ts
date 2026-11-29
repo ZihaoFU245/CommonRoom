@@ -1,3 +1,4 @@
+import type { Ledger } from "../features/conversation/console.ts";
 import {
   clientMetricClock,
   recordClientDuration,
@@ -18,7 +19,6 @@ import type {
   HistoryRange,
   Message,
   Snapshot,
-  Ledger,
 } from "../api/protocol.ts";
 import { errorMessage } from "../api/protocol.ts";
 import { api, ApiError } from "../api/client.ts";

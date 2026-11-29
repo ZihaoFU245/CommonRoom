@@ -1,4 +1,5 @@
-import type { Hint } from "../../api/protocol.ts";
+import type { Hint } from "./completion.ts";
+
 function nameCharacter(value: string): boolean {
   return (
     /^[A-Za-z0-9_-]$/u.test(value) ||

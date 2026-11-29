@@ -1,4 +1,5 @@
-import type { LocalOutput } from "../../api/protocol.ts";
+import type { LocalOutput } from "./console.ts";
+
 import { commandText } from "./console.ts";
 import { messageDate } from "./messages.ts";
 

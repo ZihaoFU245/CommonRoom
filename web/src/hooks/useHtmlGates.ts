@@ -1,6 +1,7 @@
+import type { TimelineEntry } from "../features/conversation/console.ts";
 import type { RefObject } from "preact";
 import { useMemo, useState } from "preact/hooks";
-import type { Message, TimelineEntry } from "../api/protocol.ts";
+import type { Message } from "../api/protocol.ts";
 import type {
   HtmlGateChoice,
   HtmlGateMode,

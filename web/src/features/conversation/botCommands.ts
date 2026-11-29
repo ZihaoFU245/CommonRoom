@@ -1,4 +1,5 @@
-import type { BotCommands, Hint } from "../../api/protocol.ts";
+import type { Hint } from "./completion.ts";
+import type { BotCommands } from "../../api/protocol.ts";
 
 /** Bot commands remain ordinary mention-prefixed messages in rooms and DMs. */
 export function botCommandSuggestions(

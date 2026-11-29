@@ -216,42 +216,6 @@ export interface ClientFrame {
   room: string | null;
   text: string;
 }
-export interface PendingCommand {
-  id: number;
-  text: string;
-  room: string;
-  key: string | null;
-  action?: boolean;
-  reply?: boolean;
-}
-export interface Hint {
-  label: string;
-  description: string;
-  value: string | null;
-  advance?: boolean;
-}
-export interface LocalOutput {
-  kind: "command";
-  key: string;
-  order: number;
-  command: string;
-  result: string | null;
-  error: boolean;
-  room: string;
-}
-export interface Ledger {
-  sequence: number;
-  messages: Map<string, number>;
-}
-export type TimelineEntry =
-  | LocalOutput
-  | { kind: "message"; key: string; order: number; message: Message };
-export interface Fonts {
-  chat: number;
-  ui: number;
-}
-export type ReplyTarget = Message & { view: string };
-
 // Generous wire budgets independent of the smaller display/cache windows.
 // Check raw bytes before JSON.parse too; guards cannot undo JSON allocation.
 export const MAX_JSON_BYTES = 32 * 1024 * 1024;

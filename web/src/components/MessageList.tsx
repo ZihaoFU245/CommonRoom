@@ -1,3 +1,4 @@
+import type { TimelineEntry } from "../features/conversation/console.ts";
 import { DisplayName } from "./DisplayName.tsx";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useHtmlGates } from "../hooks/useHtmlGates.ts";
@@ -9,7 +10,7 @@ import { useVirtualTimeline } from "../hooks/useVirtualTimeline.ts";
 import { useTimelineMotion } from "../hooks/useTimelineMotion.ts";
 import { ContentMotionContext } from "../hooks/useContentResizeMotion.ts";
 import { memo } from "preact/compat";
-import type { Command, Message, TimelineEntry } from "../api/protocol.ts";
+import type { Command, Message } from "../api/protocol.ts";
 import {
   messageDate,
   groupedMessage,

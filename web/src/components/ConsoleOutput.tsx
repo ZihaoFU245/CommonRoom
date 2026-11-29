@@ -1,4 +1,4 @@
-import type { LocalOutput } from "../api/protocol.ts";
+import type { LocalOutput } from "../features/conversation/console.ts";
 import { outputMarkdown } from "../features/conversation/manual.ts";
 import { commandText } from "../features/conversation/console.ts";
 import { useEffect, useMemo, useState } from "preact/hooks";

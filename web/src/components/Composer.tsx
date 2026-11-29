@@ -1,10 +1,11 @@
+import type { ReplyTarget } from "../features/conversation/submission.ts";
+import type { Hint } from "../features/conversation/completion.ts";
 import { clientMetricClock } from "../api/clientMetrics.ts";
 import { focusControl } from "../features/preferences/inputFocus.ts";
 import { ComposerAttachmentPreview } from "./ComposerAttachmentPreview.tsx";
 import { DisplayName } from "./DisplayName.tsx";
 import type { Attachment } from "../hooks/useMediaUploads.ts";
 import type { JSX, RefObject } from "preact";
-import type { Hint, ReplyTarget } from "../api/protocol.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { CompletedMedia } from "../api/media.ts";
 import { PickerIcon } from "./PickerIcon.tsx";

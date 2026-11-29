@@ -1,3 +1,4 @@
+import type { PendingCommand } from "../features/conversation/requestLifecycle.ts";
 import { serverBaseUrl } from "../api/server.ts";
 import { api } from "../api/client.ts";
 import { errorMessage } from "../api/protocol.ts";
@@ -20,7 +21,6 @@ import { useMemo } from "preact/hooks";
 import type {
   Snapshot,
   Room,
-  PendingCommand,
   Acknowledgement,
   BotCommands,
 } from "../api/protocol.ts";

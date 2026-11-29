@@ -1,11 +1,10 @@
+import type { ReplyTarget } from "../features/conversation/submission.ts";
 import type { RefObject } from "preact";
+import type { Acknowledgement, Message } from "../api/protocol.ts";
 import type {
-  Acknowledgement,
-  Message,
+  createRequestLifecycle,
   PendingCommand,
-  ReplyTarget,
-} from "../api/protocol.ts";
-import type { createRequestLifecycle } from "../features/conversation/requestLifecycle.ts";
+} from "../features/conversation/requestLifecycle.ts";
 import { hasMessageContent } from "../features/conversation/messageContent.ts";
 
 interface Context {

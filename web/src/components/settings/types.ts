@@ -1,7 +1,11 @@
-import type { Snapshot, Acknowledgement, Fonts } from "../../api/protocol.ts";
+import type { Snapshot, Acknowledgement } from "../../api/protocol.ts";
 import type { Aliases } from "../../features/conversation/aliases.ts";
 import type { NameColor } from "../../features/preferences/nameColors.ts";
-import type { Theme, Seeds } from "../../features/preferences/settings.ts";
+import type {
+  Theme,
+  Seeds,
+  Fonts,
+} from "../../features/preferences/settings.ts";
 
 export interface SettingsProps {
   state: Snapshot;

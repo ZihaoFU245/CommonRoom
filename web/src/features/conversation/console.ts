@@ -1,16 +1,32 @@
 import type {
   Snapshot,
   Message,
-  Ledger,
-  LocalOutput,
-  TimelineEntry,
   Command,
-  Hint,
   BotCredentialHint,
 } from "../../api/protocol.ts";
 import { nameColors } from "../preferences/nameColors.ts";
 import { notificationSuggestions } from "../preferences/notificationMode.ts";
-import { permissionNames } from "./completion.ts";
+import { permissionNames, type Hint } from "./completion.ts";
+
+export interface LocalOutput {
+  kind: "command";
+  key: string;
+  order: number;
+  command: string;
+  result: string | null;
+  error: boolean;
+  room: string;
+}
+
+export interface Ledger {
+  sequence: number;
+  messages: Map<string, number>;
+}
+
+export type TimelineEntry =
+  | LocalOutput
+  | { kind: "message"; key: string; order: number; message: Message };
+
 // Commands and output live only in this tab; chat comes from server snapshots.
 const ingestIds = new WeakMap<Ledger, Set<string>>();
 const noExtras: Message[] = [];

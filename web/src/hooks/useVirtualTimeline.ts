@@ -1,6 +1,6 @@
+import type { TimelineEntry } from "../features/conversation/console.ts";
 import type { RefObject } from "preact";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { TimelineEntry } from "../api/protocol.ts";
 import { observedBorderBox } from "../features/conversation/observedBorderBox.ts";
 import { TimelineScrollMotion } from "../features/conversation/timelineScrollMotion.ts";
 import {

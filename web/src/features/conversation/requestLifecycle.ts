@@ -5,11 +5,16 @@ import {
   recordFirstClientDuration,
 } from "../../api/clientMetrics.ts";
 import { metric } from "../../api/clientMetricSchema.ts";
-import type {
-  Acknowledgement,
-  ClientFrame,
-  PendingCommand,
-} from "../../api/protocol.ts";
+import type { Acknowledgement, ClientFrame } from "../../api/protocol.ts";
+
+export interface PendingCommand {
+  id: number;
+  text: string;
+  room: string;
+  key: string | null;
+  action?: boolean;
+  reply?: boolean;
+}
 
 type Completion = (data: Acknowledgement, request: PendingCommand) => void;
 interface Submission {

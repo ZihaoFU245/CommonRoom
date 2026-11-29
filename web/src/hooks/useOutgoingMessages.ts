@@ -1,6 +1,9 @@
 import { useRef, useState } from "preact/hooks";
-import type { Acknowledgement, ReplyTarget } from "../api/protocol.ts";
-import type { ComposerSubmission } from "../features/conversation/submission.ts";
+import type { Acknowledgement } from "../api/protocol.ts";
+import type {
+  ComposerSubmission,
+  ReplyTarget,
+} from "../features/conversation/submission.ts";
 
 interface Outgoing {
   key: string;

@@ -1,3 +1,5 @@
+import type { Hint } from "../features/conversation/completion.ts";
+import type { ReplyTarget } from "../features/conversation/submission.ts";
 import type { JSX, RefObject } from "preact";
 import {
   useEffect,
@@ -6,14 +8,7 @@ import {
   useRef,
   useState,
 } from "preact/hooks";
-import type {
-  Snapshot,
-  Room,
-  ReplyTarget,
-  Hint,
-  Command,
-  BotCommands,
-} from "../api/protocol.ts";
+import type { Snapshot, Room, Command, BotCommands } from "../api/protocol.ts";
 import type { Aliases } from "../features/conversation/aliases.ts";
 import { expandAlias } from "../features/conversation/aliases.ts";
 import { suggestions } from "../features/conversation/console.ts";

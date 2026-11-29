@@ -1,6 +1,7 @@
+import type { LocalOutput, Ledger } from "../features/conversation/console.ts";
 import type { RefObject } from "preact";
 import { useRef, useState } from "preact/hooks";
-import type { Snapshot, LocalOutput, Ledger } from "../api/protocol.ts";
+import type { Snapshot } from "../api/protocol.ts";
 import { ingest, redactCommand } from "../features/conversation/console.ts";
 export function useLocalConsole(
   initial: Snapshot,

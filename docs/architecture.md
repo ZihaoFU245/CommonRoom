@@ -174,7 +174,7 @@ One `Arc<RwLock<Engine>>` permits simultaneous engine readers and serializes sho
 
 ## Web ownership
 
-`web/src/main.tsx` boots the app and selects login or chat. `components/Chat.tsx` composes the screen and connects feature hooks; individual components render navigation, messages, composer, local output, login, and settings.
+`web/src/main.tsx` boots the app and selects login or chat. `components/Chat.tsx` composes the screen and connects feature hooks. `hooks/useChatNavigation.ts` owns fragment and History API navigation for the chat list, selected conversation, conversation info, and settings. The screen supplies scroll restoration and composer focus callbacks.
 
 - `api/protocol.ts` declares wire types and validates untrusted JSON. `api/client.ts` owns relative URLs, cookie-based requests, response validation, and outbound frames.
 - `api/bootstrap.ts` reuses the initial snapshot to connect complete account

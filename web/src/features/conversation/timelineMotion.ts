@@ -1,4 +1,4 @@
-import type { TimelineEntry } from "../../api/protocol.ts";
+import type { TimelineEntry } from "./console.ts";
 
 export const messageMotion = { duration: 180, easing: "ease-out" };
 

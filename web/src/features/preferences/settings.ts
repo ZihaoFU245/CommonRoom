@@ -3,8 +3,12 @@ import {
   readStorageJson,
   writeStorage,
 } from "../../api/browserStorage.ts";
-import type { Fonts } from "../../api/protocol.ts";
 import { defaultSeeds, parseHex } from "./palette.ts";
+
+export interface Fonts {
+  chat: number;
+  ui: number;
+}
 
 export const defaultPageTitle = "CommonRoom";
 const pageTitleKey = "commonroom-page-title";

@@ -1,0 +1,2175 @@
+import {
+  connectPreferences,
+  disconnectPreferences,
+} from "../../src/features/preferences/account.ts";
+import { h, render } from "preact";
+import { useAppViewport } from "../../src/hooks/useAppViewport.ts";
+import {
+  mobileLayout,
+  prefersManualTextInput,
+} from "../../src/features/preferences/inputFocus.ts";
+import { useSettingsMotion } from "../../src/hooks/useSettingsMotion.ts";
+import { Chat } from "../../src/components/Chat.tsx";
+import { api } from "../../src/api/client.ts";
+import { defaultSeeds } from "../../src/features/preferences/palette.ts";
+import { applyAppearance } from "../../src/features/preferences/appearance.ts";
+import {
+  tests,
+  sleep,
+  check,
+  until,
+  deferred,
+  test,
+  empty,
+} from "./harness.mjs";
+
+export async function navigationRegressions() {
+  await test("keyboard viewport pan keeps the sidebar anchored and the composer visible", async () => {
+    const original = Object.getOwnPropertyDescriptor(window, "visualViewport");
+    const visual = Object.assign(new EventTarget(), {
+      height: innerHeight,
+      offsetTop: 0,
+      scale: 1,
+    });
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: visual,
+    });
+    const narrow = matchMedia(mobileLayout).matches;
+    const app = document.createElement("div");
+    app.id = "app";
+    document.body.append(app);
+    function ViewportLayout() {
+      useAppViewport();
+      return h(
+        "div",
+        { class: narrow ? "chat-shell" : "chat-shell navigation-open" },
+        h(
+          "div",
+          { class: "chat-layout" },
+          h("aside", { class: "sidebar visible" }, "Conversations"),
+          h(
+            "section",
+            { class: "conversation" },
+            h("header", { class: "chat-header" }, "Room"),
+            h("div", { class: "message-list" }, "Messages"),
+            h("div", { class: "composer-area" }, h("textarea")),
+          ),
+        ),
+      );
+    }
+    try {
+      render(h(ViewportLayout), app);
+      const bounds = (selector) =>
+        app.querySelector(selector).getBoundingClientRect();
+      const sidebarHeight = bounds(".sidebar").height;
+      const historyHeight = bounds(".message-list").height;
+      check(
+        getComputedStyle(document.documentElement).overflowY === "hidden",
+        "the chat document cannot scroll vertically",
+      );
+      visual.height -= 300;
+      visual.dispatchEvent(new Event("resize"));
+      await until(
+        () => bounds(".conversation").height === visual.height,
+        () =>
+          `measured ${bounds(".conversation").height}px, expected ${visual.height}px`,
+      );
+      visual.offsetTop = 230;
+      visual.dispatchEvent(new Event("scroll"));
+      await until(() => bounds(".chat-shell").top === visual.offsetTop);
+      if (!narrow) {
+        check(
+          bounds(".sidebar").top === visual.offsetTop &&
+            bounds(".sidebar").height === sidebarHeight,
+          "the keyboard leaves the sidebar layout in place",
+        );
+      }
+      check(
+        bounds(".message-list").height === historyHeight - 300,
+        "the timeline takes up the keyboard resize",
+      );
+      check(
+        bounds(".composer-area").bottom === visual.offsetTop + visual.height,
+        "the composer sits at the visible bottom",
+      );
+      Object.assign(visual, { height: innerHeight, offsetTop: 0 });
+      visual.dispatchEvent(new Event("resize"));
+      await until(
+        () =>
+          bounds(".conversation").top === 0 &&
+          bounds(".message-list").height === historyHeight,
+      );
+    } finally {
+      render(null, app);
+      app.remove();
+      if (original) Object.defineProperty(window, "visualViewport", original);
+      else delete window.visualViewport;
+    }
+  });
+
+  await test("Safari touch styles preserve Chrome defaults", async () => {
+    const root = document.documentElement;
+    try {
+      check(
+        getComputedStyle(root).touchAction === "auto",
+        "Chrome keeps its default touch action",
+      );
+      root.setAttribute("data-ios-safari", "");
+      check(
+        getComputedStyle(root).touchAction === "manipulation",
+        "Safari disables double-tap zoom while preserving panning and pinch zoom",
+      );
+    } finally {
+      root.removeAttribute("data-ios-safari");
+    }
+  });
+
+  await test("settings motion follows reduced-motion changes and cancels active transitions", async () => {
+    const original = window.matchMedia;
+    const listeners = new Set();
+    let reduced = true,
+      show = false;
+    window.matchMedia = (query) =>
+      query === "(prefers-reduced-motion: reduce)"
+        ? {
+            get matches() {
+              return reduced;
+            },
+            addEventListener(_type, listener) {
+              listeners.add(listener);
+            },
+            removeEventListener(_type, listener) {
+              listeners.delete(listener);
+            },
+          }
+        : original.call(window, query);
+    function Motion() {
+      const container = useSettingsMotion();
+      return h(
+        "div",
+        { ref: container },
+        show ? h("span", { id: "motion-probe" }, "Options") : null,
+      );
+    }
+    try {
+      render(h(Motion), tests);
+      await sleep(70);
+      show = true;
+      render(h(Motion), tests);
+      await sleep(30);
+      check(
+        tests.querySelector("#motion-probe").getAnimations().length === 0,
+        "reduced motion skips option animations",
+      );
+      show = false;
+      render(h(Motion), tests);
+      await sleep(30);
+      reduced = false;
+      for (const listener of listeners) listener();
+      await sleep(70);
+      show = true;
+      render(h(Motion), tests);
+      await until(() =>
+        tests
+          .querySelector("#motion-probe")
+          ?.getAnimations()
+          .some((animation) => animation.playState === "running"),
+      );
+      reduced = true;
+      for (const listener of listeners) listener();
+      check(
+        !tests
+          .querySelector("#motion-probe")
+          .getAnimations()
+          .some((animation) => animation.playState === "running"),
+        "enabling reduced motion cancels in-flight transitions",
+      );
+    } finally {
+      render(null, tests);
+      window.matchMedia = original;
+    }
+  });
+
+  await test("text editors only take automatic focus for desktop input", async () => {
+    const { AccountEditor } =
+      await import("../../src/components/settings/AccountEditor.tsx");
+    const { AliasSettings } =
+      await import("../../src/components/AliasSettings.tsx");
+    const state = {
+      ...empty,
+      account_access: {
+        ...empty.account_access,
+        commands: [{ name: "/user" }],
+        permissions: ["w:account.rename.own", "w:account.password.own"],
+      },
+    };
+    const desktop = !prefersManualTextInput();
+    async function checkEditor(selector, shouldFocus) {
+      await until(() => tests.querySelector(selector));
+      const field = tests.querySelector(selector);
+      if (shouldFocus) await until(() => document.activeElement === field);
+      else {
+        // Let the newly mounted editor's focus effect run before checking.
+        await sleep(100);
+        check(document.activeElement !== field, `${selector} stays unfocused`);
+      }
+    }
+    for (const [editor, input, section] of [
+      ["rename", "name", "account"],
+      ["displayname", "displayname", "account"],
+      ["password", "old-password", "security"],
+    ]) {
+      render(h(AccountEditor, { state, section, pending: false }), tests);
+      tests.querySelector(`[aria-controls="account-${editor}-editor"]`).click();
+      await checkEditor(`#account-${input}`, desktop);
+      render(null, tests);
+    }
+    render(h(AliasSettings, { aliases: { "/example": "/help" } }), tests);
+    const edit = tests.querySelector('[aria-label="Edit /example"]');
+    edit.click();
+    await checkEditor("#alias-name", desktop);
+    edit.focus();
+    edit.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        pointerType: "touch",
+        isPrimary: true,
+      }),
+    );
+    edit.click();
+    await checkEditor("#alias-name", false);
+    check(
+      tests.querySelector("#alias-name").value === "/example",
+      "Edit loads the saved alias",
+    );
+  });
+
+  await test("chat actions pin rows and mark them unread on desktop and mobile", async () => {
+    const { serverBaseUrl } = await import("../../src/api/server.ts");
+    const Socket = window.WebSocket;
+    const read = api.read;
+    const url = location.href;
+    const sidebar = localStorage.getItem("commonroom-sidebar-open");
+    const account = "chat-row-actions-fixture";
+    const storageKey = `commonroom-chat-list:${JSON.stringify([serverBaseUrl(), account])}`;
+    let socket;
+    window.WebSocket = class {
+      static OPEN = 1;
+      static CLOSED = 3;
+      readyState = 1;
+      constructor() {
+        socket = this;
+      }
+      close() {
+        this.readyState = 3;
+      }
+    };
+    localStorage.setItem("commonroom-sidebar-open", "true");
+    history.replaceState(null, "", location.pathname + location.search);
+    const mobile = matchMedia(mobileLayout).matches;
+    const startTransition = document.startViewTransition;
+    let chatTransition;
+    const state = {
+      ...empty,
+      account_access: { ...empty.account_access, id: account },
+      rooms: ["alpha", "beta", "gamma"].map((name) => ({
+        id: name,
+        name,
+        owner: "alice",
+        permissions: ["w:message.create"],
+        commands: [],
+        members: ["alice"],
+        messages: [],
+      })),
+      unread: {
+        gamma: { count: 2, first: 5, through: 6, oldest: 1, revision: 1 },
+      },
+    };
+    const reads = [];
+    api.read = async (view, through) => {
+      reads.push([view, through]);
+      socket.onmessage({
+        data: JSON.stringify({
+          kind: "read",
+          unread: {
+            ...state.unread,
+            [view]: { ...state.unread[view], count: 0, first: null },
+          },
+        }),
+      });
+      return { ok: true };
+    };
+    const mount = (snapshot = state) =>
+      render(
+        h(Chat, {
+          initial: snapshot,
+          onLogout() {},
+          appearance: {
+            theme: "light",
+            setTheme() {},
+            seeds: defaultSeeds,
+            setSeeds() {},
+          },
+        }),
+        tests,
+      );
+    const rows = () => [...tests.querySelectorAll(".chat-list-row")];
+    const findRow = (name) =>
+      rows().find(
+        (row) => row.querySelector(".chat-row-name").textContent === name,
+      );
+    const button = (name) => findRow(name).querySelector(".room-link");
+    const center = (element) => {
+      const bounds = element.getBoundingClientRect();
+      return bounds.left + bounds.width / 2;
+    };
+    const menuAction = (label) =>
+      [...document.querySelectorAll(".message-action-items button")].find(
+        (item) => item.textContent.trim() === label,
+      );
+    const touch = (row, type, y = 70) =>
+      row.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          pointerType: "touch",
+          pointerId: 21,
+          isPrimary: true,
+          clientX: 45,
+          clientY: y,
+        }),
+      );
+    async function open(name, firstAction, context = false) {
+      const row = button(name);
+      if (mobile) {
+        touch(row, "pointerdown");
+        check(
+          getComputedStyle(row).backgroundColor === "rgba(0, 0, 0, 0)",
+          "touch-down leaves the mobile chat row unhighlighted",
+        );
+      } else if (context) {
+        check(
+          !row.dispatchEvent(
+            new MouseEvent("contextmenu", {
+              bubbles: true,
+              cancelable: true,
+              button: 2,
+              clientX: 40,
+              clientY: 60,
+            }),
+          ),
+          "right-click replaces the browser context menu",
+        );
+      } else {
+        findRow(name)
+          .querySelector(".chat-row-more")
+          .dispatchEvent(
+            new MouseEvent("click", {
+              bubbles: true,
+              cancelable: true,
+              detail: 1,
+            }),
+          );
+      }
+      await until(
+        () => menuAction(firstAction),
+        () => firstAction,
+      );
+      if (mobile) {
+        touch(row, "pointerup");
+        row.dispatchEvent(
+          new MouseEvent("click", {
+            bubbles: true,
+            cancelable: true,
+            detail: 1,
+          }),
+        );
+        check(
+          !location.hash &&
+            menuAction(firstAction) &&
+            getComputedStyle(row).backgroundColor !== "rgba(0, 0, 0, 0)" &&
+            getComputedStyle(row.querySelector(".chat-row-icon"))
+              .backgroundColor !== getComputedStyle(row).backgroundColor,
+          "releasing a long press leaves the menu and its row highlight in place",
+        );
+      }
+      return menuAction(firstAction);
+    }
+    try {
+      mount();
+      await until(() => findRow("beta"));
+      await sleep(100);
+      if (matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+        const viewport = tests.querySelector(".sidebar .navigation");
+        const content = viewport.querySelector(".conversation-list");
+        const start = content.getBoundingClientRect().top;
+        if (mobile) {
+          await until(() => viewport.hasAttribute("data-short-chat-list"));
+          const row = button("beta");
+          touch(row, "pointerdown");
+          touch(row, "pointermove", 95);
+          const shortPull = content.getBoundingClientRect().top - start;
+          touch(row, "pointermove", 145);
+          const longPull = content.getBoundingClientRect().top - start;
+          check(
+            shortPull >= 10 &&
+              longPull >= 28 &&
+              longPull > shortPull &&
+              longPull < 56,
+            "a short mobile list follows a downward swipe with increasing resistance",
+          );
+          touch(row, "pointerup");
+          row.dispatchEvent(
+            new MouseEvent("click", {
+              bubbles: true,
+              cancelable: true,
+              detail: 1,
+            }),
+          );
+          check(!location.hash, "the swipe does not also open the chat");
+        } else {
+          check(
+            viewport.dispatchEvent(
+              new WheelEvent("wheel", {
+                bubbles: true,
+                cancelable: true,
+                deltaY: -100,
+              }),
+            ) &&
+              !viewport.hasAttribute("data-short-chat-list") &&
+              content.getBoundingClientRect().top === start,
+            "a desktop trackpad swipe keeps the short list still",
+          );
+        }
+        await until(
+          () => Math.abs(content.getBoundingClientRect().top - start) < 0.5,
+        );
+      }
+      if (!mobile) {
+        const unreadRow = findRow("gamma");
+        const badge = unreadRow.querySelector(".unread-badge");
+        const toggle = unreadRow.querySelector(".chat-row-more");
+        const before = center(badge);
+        toggle.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "ArrowDown",
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        await until(() => document.activeElement === menuAction("Pin Chat"));
+        await until(
+          () =>
+            Math.abs(
+              before - center(badge) - toggle.getBoundingClientRect().width,
+            ) < 1,
+        );
+        const popup = document.querySelector(".chat-action-menu");
+        check(
+          toggle.getAttribute("aria-expanded") === "true" &&
+            Math.abs(center(toggle) - before) < 1 &&
+            getComputedStyle(toggle).backgroundColor === "rgba(0, 0, 0, 0)" &&
+            getComputedStyle(toggle.querySelector("svg")).stroke ===
+              getComputedStyle(button("gamma")).color,
+          "the chevron leaves room for the badge and uses theme ink on a transparent button",
+        );
+        check(
+          getComputedStyle(popup).animationName ===
+            (matchMedia("(prefers-reduced-motion: no-preference)").matches
+              ? "chat-action-menu-in"
+              : "none"),
+          "the desktop menu animates only when motion is enabled",
+        );
+        document.activeElement.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        await until(() => !menuAction("Pin Chat"));
+        check(
+          document.activeElement === toggle,
+          "Escape restores focus to the chevron",
+        );
+        toggle.blur();
+      }
+      if (mobile) {
+        const row = button("beta");
+        touch(row, "pointerdown");
+        touch(row, "pointermove", 100);
+        await sleep(550);
+        check(
+          !menuAction("Pin Chat") &&
+            getComputedStyle(row).backgroundColor === "rgba(0, 0, 0, 0)",
+          "scroll-like movement cancels the long press",
+        );
+        await open("beta", "Pin Chat");
+        document.body.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true }),
+        );
+        await until(() => !menuAction("Pin Chat"));
+        check(
+          getComputedStyle(row).backgroundColor === "rgba(0, 0, 0, 0)",
+          "an outside tap clears the mobile chat highlight",
+        );
+      }
+      (await open("beta", "Pin Chat", true)).click();
+      await until(() => tests.querySelector(".pinned-chats-heading"));
+      check(
+        rows()[0] === findRow("beta"),
+        "the pin moves the chat above real unread rows",
+      );
+      check(
+        getComputedStyle(findRow("gamma"), "::before").blockSize === "1px" &&
+          (!mobile ||
+            getComputedStyle(findRow("beta").querySelector(".chat-row-details"))
+              .borderBlockEndColor === "rgba(0, 0, 0, 0)"),
+        "one thin divider separates pinned and regular chats",
+      );
+      check(
+        findRow("gamma").querySelector(".unread-badge")?.textContent === "2",
+        "existing numeric unread badges retain their count",
+      );
+      render(null, tests);
+      mount();
+      await until(() => tests.querySelector(".pinned-chats-heading"));
+      await sleep(100);
+      (await open("beta", "Remove from pinned")).click();
+      await until(() => !tests.querySelector(".pinned-chats-heading"));
+      check(
+        rows()[0] === findRow("gamma") &&
+          getComputedStyle(findRow("gamma"), "::before").blockSize !== "1px",
+        "unpinning restores ordinary unread priority",
+      );
+      await open("beta", "Pin Chat");
+      menuAction("Mark as unread").click();
+      await until(() => findRow("beta").querySelector(".chat-unread-dot"));
+      const dot = findRow("beta").querySelector(".chat-unread-dot");
+      const numericBadge = findRow("gamma").querySelector(".unread-badge");
+      await until(() => Math.abs(center(dot) - center(numericBadge)) < 1);
+      check(
+        !findRow("beta").querySelector(".unread-badge") &&
+          getComputedStyle(dot).backgroundColor ===
+            getComputedStyle(numericBadge).backgroundColor,
+        "a manual unread mark uses the same accent as the numbered badge",
+      );
+      applyAppearance("custom", false, { base: "#fff", accent: "#f7f7f7" });
+      try {
+        check(
+          getComputedStyle(dot).backgroundColor !== "rgb(247, 247, 247)" &&
+            getComputedStyle(dot).backgroundColor ===
+              getComputedStyle(numericBadge).backgroundColor,
+          "a custom accent that blends into the sidebar is adjusted for both unread badges",
+        );
+      } finally {
+        applyAppearance("light", false, defaultSeeds);
+      }
+      if (mobile && startTransition) {
+        document.startViewTransition = function (options) {
+          chatTransition = startTransition.call(this, options);
+          return chatTransition;
+        };
+      }
+      button("beta").click();
+      await until(
+        () => tests.querySelector(".room-title h1")?.textContent === "beta",
+      );
+      await until(() => !findRow("beta")?.querySelector(".chat-unread-dot"));
+      await chatTransition?.finished;
+      render(null, tests);
+      history.replaceState(null, "", location.pathname + location.search);
+      mount({
+        ...state,
+        rooms: [
+          ...state.rooms,
+          ...Array.from({ length: 30 }, (_, index) => ({
+            ...state.rooms[0],
+            id: `overflow-${index}`,
+            name: `overflow-${index}`,
+          })),
+        ],
+      });
+      await until(() => findRow("overflow-29"));
+      const viewport = tests.querySelector(".sidebar .navigation");
+      viewport.scrollTop = 100;
+      check(
+        viewport.scrollTop > 0 &&
+          !viewport.hasAttribute("data-short-chat-list"),
+        "a longer chat list keeps its native scrolling",
+      );
+      if (!mobile) {
+        viewport.scrollTop = 0;
+        await sleep(50);
+        await until(() => socket?.onmessage);
+        (await open("gamma", "Mark as read", true)).click();
+        await until(() => !findRow("gamma").querySelector(".unread-badge"));
+        await until(() => !menuAction("Mark as read"));
+        await open("beta", "Mark as unread");
+        check(
+          menuAction("Mark as read").disabled,
+          "a read chat disables Mark as read",
+        );
+        menuAction("Mark as unread").click();
+        await until(() => findRow("beta").querySelector(".chat-unread-dot"));
+        await until(() => !menuAction("Mark as unread"));
+        (await open("beta", "Mark as read")).click();
+        await until(() => !findRow("beta").querySelector(".chat-unread-dot"));
+        check(
+          JSON.stringify(reads) === JSON.stringify([["gamma", 6]]) &&
+            !location.hash,
+          "desktop Mark as read acknowledges unread messages or clears a manual mark without opening either chat",
+        );
+      }
+    } finally {
+      if (mobile && startTransition) delete document.startViewTransition;
+      render(null, tests);
+      window.WebSocket = Socket;
+      api.read = read;
+      history.replaceState(null, "", url);
+      localStorage.removeItem(storageKey);
+      if (sidebar === null) localStorage.removeItem("commonroom-sidebar-open");
+      else localStorage.setItem("commonroom-sidebar-open", sidebar);
+    }
+  });
+
+  await test("mobile chat swipes and menus update unread state", async () => {
+    if (!matchMedia(mobileLayout).matches) return;
+    const { serverBaseUrl } = await import("../../src/api/server.ts");
+    const Socket = window.WebSocket;
+    const read = api.read;
+    const url = location.href;
+    const account = "chat-row-swipe-fixture";
+    const storageKey = `commonroom-chat-list:${JSON.stringify([serverBaseUrl(), account])}`;
+    let socket;
+    window.WebSocket = class {
+      static OPEN = 1;
+      static CLOSED = 3;
+      readyState = 1;
+      constructor() {
+        socket = this;
+      }
+      close() {
+        this.readyState = 3;
+      }
+    };
+    history.replaceState(null, "", location.pathname + location.search);
+    let unread = Object.fromEntries(
+      ["beta", "gamma"].map((name) => [
+        name,
+        { count: 2, first: 5, through: 6, oldest: 1, revision: 1 },
+      ]),
+    );
+    const reads = [];
+    let readGate;
+    api.read = async (view, through) => {
+      reads.push([view, through]);
+      if (readGate) await readGate.promise;
+      unread = {
+        ...unread,
+        [view]: { ...unread[view], count: 0, first: null },
+      };
+      socket.onmessage({ data: JSON.stringify({ kind: "read", unread }) });
+      return { ok: true };
+    };
+    const row = (name) =>
+      [...tests.querySelectorAll(".chat-list-row")].find(
+        (element) =>
+          element.querySelector(".chat-row-name")?.textContent === name,
+      );
+    const badge = (name) => row(name)?.querySelector(".unread-badge");
+    const dot = (name) => row(name)?.querySelector(".chat-unread-dot");
+    const reorderOffsets = new Map();
+    const reorder = new MutationObserver(() => {
+      const rows = [...tests.querySelectorAll(".chat-list-row")];
+      const order = rows
+        .map((element) => element.querySelector(".chat-row-name").textContent)
+        .join(",");
+      reorderOffsets.set(
+        order,
+        rows.map(
+          (element) => element.querySelector(".chat-swipe-track").scrollLeft,
+        ),
+      );
+    });
+    const menuAction = (label) =>
+      [...document.querySelectorAll(".message-action-items button")].find(
+        (item) => item.textContent.trim() === label,
+      );
+    const touch = (element, type, x, otherTarget) => {
+      const event = new Event(type, { bubbles: true });
+      Object.defineProperty(event, "touches", {
+        value: [
+          ...(x === undefined
+            ? []
+            : [{ clientX: x, clientY: 100, target: element }]),
+          ...(otherTarget ? [{ target: otherTarget }] : []),
+        ],
+      });
+      element.dispatchEvent(event);
+    };
+    const swipe = async (
+      name,
+      delta,
+      offset,
+      ready,
+      { end = "touchend", interruptReturn = false, startX = 150 } = {},
+    ) => {
+      const track = row(name).querySelector(".chat-swipe-track");
+      const action = delta > 0 ? "read" : "unread";
+      const shape = track.querySelector(
+        `[data-action="${action}"] .chat-action-shape`,
+      );
+      check(
+        track.scrollLeft === 64 &&
+          !track.hasAttribute("data-chat-swipe-settling") &&
+          getComputedStyle(shape).fill === "none",
+        "the scroll track rests on the chat and its action starts outlined",
+      );
+      track.style.scrollSnapType = "none";
+      touch(track, "touchstart", startX);
+      touch(track, "touchmove", startX + delta);
+      track.scrollLeft = offset;
+      track.dispatchEvent(new Event("scroll"));
+      check(
+        track.scrollLeft === offset &&
+          track.hasAttribute("data-chat-swipe-ready") === ready &&
+          (getComputedStyle(shape).fill === getComputedStyle(shape).color) ===
+            ready,
+        `the ${action} icon fills only when the action can commit on release (offset ${track.scrollLeft}, available ${track.dataset.chatSwipe}, ready ${track.dataset.chatSwipeReady}, fill ${getComputedStyle(shape).fill})`,
+      );
+      const beforeRelease = reads.length;
+      const previousBadge = badge(name);
+      const previousDot = dot(name);
+      touch(track, end);
+      check(
+        reads.length === beforeRelease &&
+          track.hasAttribute("data-chat-swipe-settling") &&
+          badge(name) === previousBadge &&
+          dot(name) === previousDot &&
+          track.scrollLeft === offset,
+        "releasing a swipe starts the return before mutating the chat",
+      );
+      track.style.removeProperty("scroll-snap-type");
+      track.querySelector(".room-link").dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          detail: 1,
+        }),
+      );
+      check(!location.hash, "a swipe does not open the conversation");
+      if (interruptReturn) {
+        touch(track, "touchstart", 150);
+        touch(track, "touchmove", 215);
+        track.style.scrollSnapType = "none";
+        track.scrollLeft = 8;
+        await sleep(550);
+        check(
+          reads.length === beforeRelease && track.scrollLeft === 8,
+          "a second touch can interrupt the return without applying an action",
+        );
+        touch(track, "touchend", undefined, row("alpha"));
+        track.style.removeProperty("scroll-snap-type");
+      }
+      await until(
+        () =>
+          track.scrollLeft === 64 &&
+          !track.hasAttribute("data-chat-swipe-settling"),
+      );
+    };
+    const selectRead = async (name) => {
+      await sleep(150);
+      const button = row(name).querySelector(".room-link");
+      const press = (type) =>
+        button.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            pointerType: "touch",
+            pointerId: 21,
+            isPrimary: true,
+            clientX: 45,
+            clientY: 70,
+          }),
+        );
+      press("pointerdown");
+      await until(() => menuAction("Mark as read"));
+      press("pointerup");
+      check(
+        !menuAction("Mark as read").disabled &&
+          menuAction("Mark as unread").disabled,
+        "the long-press menu offers read and disables redundant unread",
+      );
+      menuAction("Mark as read").click();
+      await until(() => !menuAction("Mark as read"));
+    };
+    try {
+      render(
+        h(Chat, {
+          initial: {
+            ...empty,
+            account_access: { ...empty.account_access, id: account },
+            rooms: ["alpha", "beta", "gamma"].map((name) => ({
+              id: name,
+              name,
+              owner: "alice",
+              permissions: ["w:message.create"],
+              commands: [],
+              members: ["alice"],
+              messages: [],
+            })),
+            unread,
+          },
+          onLogout() {},
+          appearance: {
+            theme: "light",
+            setTheme() {},
+            seeds: defaultSeeds,
+            setSeeds() {},
+          },
+        }),
+        tests,
+      );
+      await until(() => socket?.onmessage && row("beta"));
+      reorder.observe(tests.querySelector(".conversation-list"), {
+        childList: true,
+      });
+      await swipe("alpha", 55, 10, false);
+      await swipe("beta", -65, 120, false);
+      check(
+        badge("beta")?.textContent === "2",
+        "swiping left on unread leaves its count intact",
+      );
+      await swipe("beta", 55, 10, false, { startX: 8 });
+      check(
+        reads.length === 0 && badge("beta")?.textContent === "2",
+        "a swipe from the browser edge never acknowledges messages",
+      );
+      await swipe("beta", 55, 10, true, { end: "touchcancel" });
+      check(
+        reads.length === 0,
+        "cancelling the gesture cannot acknowledge messages",
+      );
+      await swipe("beta", 55, 10, true, { interruptReturn: true });
+      await until(() => !badge("beta"));
+      check(
+        JSON.stringify(reads) === JSON.stringify([["beta", 6]]),
+        "swiping right acknowledges the latest received message without opening the chat",
+      );
+      await swipe("beta", -55, 118, true);
+      await until(() => dot("beta"));
+      check(
+        reorderOffsets
+          .get("gamma,alpha,beta")
+          ?.every((offset) => offset === 64) &&
+          reorderOffsets
+            .get("beta,gamma,alpha")
+            ?.every((offset) => offset === 64),
+        "marking a chat read and then unread keeps each swipe track centered on reorder",
+      );
+      await selectRead("beta");
+      await until(() => !dot("beta"));
+      readGate = deferred();
+      await selectRead("gamma");
+      await selectRead("gamma");
+      check(
+        reads.filter(([view]) => view === "gamma").length === 1 &&
+          !tests.querySelector(".sidebar [role=status]").textContent,
+        "repeating a pending read shares the request and waits to report success",
+      );
+      readGate.resolve();
+      await until(() => !badge("gamma"));
+      const track = row("beta").querySelector(".chat-swipe-track");
+      track.style.scrollSnapType = "none";
+      track.scrollLeft = 0;
+      track.dispatchEvent(new Event("scroll"));
+      await until(
+        () =>
+          track.scrollLeft === 64 &&
+          !track.hasAttribute("data-chat-swipe-settling"),
+      );
+      track.style.removeProperty("scroll-snap-type");
+      check(
+        JSON.stringify(reads) ===
+          JSON.stringify([
+            ["beta", 6],
+            ["gamma", 6],
+          ]) && !location.hash,
+        "the long-press action clears a manual mark or acknowledges real unread messages",
+      );
+    } finally {
+      reorder.disconnect();
+      render(null, tests);
+      window.WebSocket = Socket;
+      api.read = read;
+      history.replaceState(null, "", url);
+      localStorage.removeItem(storageKey);
+    }
+  });
+}
+
+export async function conversationNavigationRegressions() {
+  await test("conversation info follows history and saves the selected scope", async () => {
+    const url = location.href;
+    const Socket = window.WebSocket;
+    let socket;
+    const frames = [];
+    window.WebSocket = class {
+      static OPEN = 1;
+      static CLOSED = 3;
+      readyState = 1;
+      constructor() {
+        socket = this;
+        queueMicrotask(() => this.receive(snapshot));
+      }
+      send(raw) {
+        frames.push(JSON.parse(raw));
+      }
+      receive(frame) {
+        this.onmessage({ data: JSON.stringify(frame) });
+      }
+      close() {
+        this.readyState = 3;
+      }
+    };
+    const roomId = "dfb14565-9e2d-4ab1-9986-bc4579716850";
+    const dmId = "afc83bb5-269e-4889-9b34-82eeac7128ae";
+    const state = {
+      ...empty,
+      preferences: {
+        notification_default_replies: "true",
+        name_colors: "true",
+      },
+      online: ["bob"],
+      groups: ["admin"],
+      private_permissions: ["w:message.create"],
+      display_names: { alice: "Alice everywhere", bob: "Bobby" },
+      colors: { alice: "violet" },
+      private_peers: ["bob"],
+      private_access: {
+        "@direct:bob": { id: dmId, permissions: [], commands: [] },
+      },
+      rooms: [
+        {
+          id: roomId,
+          name: "alpha",
+          owner: "alice",
+          display_names: { bob: "Room Bob" },
+          permissions: [
+            "r:member.list",
+            "x:room.rename",
+            "w:account.color.own",
+            "w:account.displayname.own",
+          ],
+          commands: [
+            {
+              name: "/room",
+              usage: "/room rename #name new-name",
+              description: "Manage rooms",
+              section: "rooms",
+              admin: false,
+              console: false,
+            },
+          ],
+          members: ["bob", "alice"],
+          messages: [],
+          is_member: true,
+        },
+      ],
+    };
+    let snapshot = state;
+    const patches = [];
+    let nextNotificationWrite;
+    let values = state.preferences;
+    const save = async (patch, initialize) => {
+      if (!initialize) patches.push(patch);
+      const pending = nextNotificationWrite;
+      nextNotificationWrite = undefined;
+      if (pending) await pending;
+      values = Object.fromEntries(
+        Object.entries(
+          initialize ? { ...patch, ...values } : { ...values, ...patch },
+        ).filter(([, value]) => value !== null),
+      );
+      return { values, sync: { instance: "info", revision: patches.length } };
+    };
+    await connectPreferences("conversation-info-fixture", save);
+    api.preferences = save;
+    const originalSetDisplayName = api.setDisplayName;
+    const originalColor = api.color;
+    const displayNames = [];
+    const nameColors = [];
+    api.setDisplayName = async (name, room) => {
+      displayNames.push([name, room]);
+      return { ok: true };
+    };
+    api.color = async (color, room) => {
+      nameColors.push([color, room]);
+      return { ok: true };
+    };
+    const pane = () => tests.querySelector(".conversation-info");
+    const trigger = () => tests.querySelector(".conversation-info-trigger");
+    const replies = () =>
+      pane().querySelector("#conversation-notification_default_replies");
+    const row = (label) =>
+      [...pane().querySelectorAll(".conversation-settings-row")].find(
+        (button) => button.textContent.trim() === label,
+      );
+    const overview = () =>
+      pane()?.querySelector("h1")?.textContent === "Room info";
+    const contactInfo = () =>
+      pane()?.querySelector("h1")?.textContent === "Contact info";
+    const memberContact = (name) =>
+      pane().querySelector(
+        `.conversation-member-contact[data-contact="${name}"]`,
+      );
+    const exitDialog = () =>
+      pane().querySelector("dialog.conversation-exit-confirmation");
+
+    const mount = () =>
+      render(
+        h(Chat, {
+          initial: snapshot,
+          onLogout() {},
+          appearance: {
+            theme: "light",
+            setTheme() {},
+            seeds: defaultSeeds,
+            setSeeds() {},
+          },
+        }),
+        tests,
+      );
+    try {
+      history.replaceState(null, "", "#room=alpha&tab=files");
+      mount();
+      const composer = tests.querySelector(".composer textarea");
+      const navigationToggle = tests.querySelector(".navigation-toggle");
+      const centerY = (element) => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.top + bounds.height / 2;
+      };
+      const chatHeaderCenter = centerY(
+        tests.querySelector(".chat-header .room-title"),
+      );
+      const onHeaderCenter = (element) =>
+        Math.abs(centerY(element) - chatHeaderCenter) < 0.1;
+      if (navigationToggle)
+        check(
+          onHeaderCenter(navigationToggle),
+          "the navigation toggle shares the chat header center line",
+        );
+      trigger().click();
+      await until(
+        () => pane() && document.activeElement === pane().querySelector("h1"),
+      );
+      const infoClose = pane().querySelector(
+        'button[aria-label="Close room info"]',
+      );
+      check(
+        onHeaderCenter(infoClose) &&
+          onHeaderCenter(pane().querySelector("h1")) &&
+          (!navigationToggle || onHeaderCenter(navigationToggle)),
+        `opening Room info keeps the controls on the chat header center line (${chatHeaderCenter}, ${centerY(infoClose)}, ${centerY(pane().querySelector("h1"))}, ${navigationToggle ? centerY(navigationToggle) : "mobile"})`,
+      );
+      check(
+        tests.querySelector("main.conversation").inert,
+        "covered chat is inert",
+      );
+      check(
+        pane().textContent.includes("Group · 2 members") &&
+          pane().textContent.includes("Owner"),
+        "room details come from the snapshot",
+      );
+      check(
+        pane().querySelector(".conversation-info-group h3").textContent ===
+          "Members" &&
+          pane().querySelector(".conversation-info-members strong")
+            .textContent === "You" &&
+          [
+            ...pane().querySelectorAll(
+              ".conversation-info-members li:first-child .conversation-member-tag",
+            ),
+          ]
+            .map((tag) => tag.textContent)
+            .join(",") === "Member,Owner,Admin",
+        "Members comes first and stacks roles on the current user",
+      );
+      const roomPadding = parseFloat(
+        getComputedStyle(pane().querySelector(".conversation-info-hero"))
+          .paddingBlockStart,
+      );
+      memberContact("bob").click();
+      await until(contactInfo);
+      check(
+        pane().querySelector("h2")?.textContent === "Bobby" &&
+          pane().textContent.includes("@bob · Online") &&
+          !document.querySelector(".user-card") &&
+          document.activeElement === pane().querySelector("h1"),
+        "a member row opens Contact info with the global display name and focuses its heading",
+      );
+      const contactHero = pane().querySelector(".conversation-info-hero");
+      check(
+        parseFloat(getComputedStyle(contactHero).paddingBlockStart) ===
+          roomPadding && roomPadding <= 28,
+        "Room info and Contact info share the compact top padding",
+      );
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      let copied;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          async writeText(value) {
+            copied = value;
+          },
+        },
+      });
+      try {
+        const username = contactHero.querySelector(
+          ".conversation-contact-username",
+        );
+        username.click();
+        await until(
+          () =>
+            contactHero.querySelector('[role="status"]').textContent ===
+            "Copied",
+        );
+        check(copied === "@bob", "the username button copies the @handle");
+      } finally {
+        if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+        else delete navigator.clipboard;
+      }
+      const message = contactHero.querySelector("button.conversation-message");
+      const center = (element) => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.left + bounds.width / 2;
+      };
+      check(
+        message.textContent.trim() === "Message" &&
+          Math.abs(center(message) - center(contactHero)) < 1 &&
+          message
+            .querySelector(".conversation-message-pill")
+            .getBoundingClientRect().height <
+            4 * parseFloat(getComputedStyle(document.documentElement).fontSize),
+        "Contact info centers the compact Message button",
+      );
+      message.click();
+      await until(
+        () => !pane() && location.hash.includes("room=%40direct%3Abob"),
+      );
+      history.back();
+      await until(
+        contactInfo,
+        () => `after Back from Message: ${location.hash}`,
+      );
+      row("Notifications").click();
+      await until(replies);
+      pane().querySelector('button[aria-label="Back to info"]').click();
+      await until(contactInfo);
+      pane().querySelector('button[aria-label="Back to room info"]').click();
+      await until(overview);
+      check(
+        document.activeElement === memberContact("bob"),
+        "Back to room info restores focus to the member row",
+      );
+      history.forward();
+      await until(contactInfo);
+      history.back();
+      await until(overview);
+      memberContact("alice").click();
+      await until(contactInfo);
+      check(
+        pane().querySelector("h2")?.textContent === "Alice everywhere" &&
+          !row("Notifications") &&
+          !row("Pin in chats"),
+        "your own contact opens without requiring an existing direct chat",
+      );
+      history.back();
+      await until(overview);
+      const memberActions =
+        memberContact("alice").parentElement.querySelector(".chat-row-more");
+      memberActions.focus();
+      memberActions.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+      );
+      const memberMenu = () =>
+        document.querySelector('[aria-label="Member actions"]');
+      await until(() => memberMenu()?.contains(document.activeElement));
+      check(
+        memberMenu().querySelectorAll("button").length === 1 &&
+          memberMenu().querySelector("button").textContent === "Message" &&
+          !document.querySelector(".user-card"),
+        "the chevron opens a Message-only menu instead of the profile",
+      );
+      memberMenu().querySelector("button").click();
+      await until(
+        () => !pane() && location.hash.includes("room=%40direct%3Aalice"),
+      );
+      composer.value = "A note to myself";
+      composer.dispatchEvent(new Event("input", { bubbles: true }));
+      await until(
+        () => !tests.querySelector(".composer .send-button").disabled,
+      );
+      tests.querySelector(".composer .send-button").click();
+      const selfSend = () =>
+        frames.find(({ text }) => text === "/tell alice A note to myself");
+      await until(selfSend);
+      check(
+        selfSend().room === "@direct:alice",
+        "self-messaging uses the normal DM submission",
+      );
+      socket.receive({
+        kind: "notice",
+        id: selfSend().id,
+        text: "Message sent.",
+      });
+      history.back();
+      await until(pane);
+      const pin = row("Pin in chats");
+      const pinned = pin.getAttribute("aria-pressed") === "true";
+      pin.click();
+      await until(() => pin.getAttribute("aria-pressed") === String(!pinned));
+      check(
+        !!pin.querySelector(".picker-icon") === !pinned,
+        "pin row displays a check when pinned",
+      );
+      pin.click();
+      await until(() => pin.getAttribute("aria-pressed") === String(pinned));
+      row("Exit group").click();
+      await until(() => exitDialog().open);
+      check(
+        exitDialog().textContent.includes("Transfer ownership") &&
+          !exitDialog().querySelector('button[value="exit"]'),
+        "owners must transfer ownership before exiting",
+      );
+      exitDialog().querySelector('button[value="cancel"]').click();
+      await until(() => !exitDialog().open);
+      row("Appearance").click();
+      await until(
+        () => pane()?.querySelector("h1")?.textContent === "Appearance",
+      );
+      check(
+        onHeaderCenter(
+          pane().querySelector('button[aria-label="Reset to global defaults"]'),
+        ),
+        "the settings header action shares the same center line",
+      );
+      const button = (label) =>
+        pane().querySelector(`button[aria-label="${label}"]:not([inert] *)`);
+      const editName = () => button("Edit display name");
+      const editColor = () => button("Edit name color");
+      const colorPicker = () =>
+        pane().querySelector(".name-color-picker:not([inert])");
+      await until(editColor);
+      check(
+        editName().parentElement.textContent.includes("Alice everywhere") &&
+          editColor().querySelector(".name-color-swatch").dataset.nameColor ===
+            "violet" &&
+          !colorPicker(),
+        "the two Appearance rows show the effective name and color before editing",
+      );
+      const nameLabel = () =>
+        pane().querySelector(
+          ".conversation-appearance-name .conversation-appearance-label",
+        );
+      const originalNameLabel = nameLabel();
+      const nameLabelTop = originalNameLabel.getBoundingClientRect().top;
+      editColor().focus();
+      check(
+        getComputedStyle(editColor()).outlineStyle === "none",
+        "the Name color control has no focus outline",
+      );
+      if (!matchMedia(mobileLayout).matches)
+        check(
+          editColor().matches(":focus-visible") &&
+            getComputedStyle(
+              editColor().querySelector(".conversation-appearance-action"),
+            ).backgroundColor !== "rgba(0, 0, 0, 0)",
+          "the Name color action visibly indicates keyboard focus",
+        );
+      editName().click();
+      const nameField = () =>
+        pane().querySelector('input[aria-label="Display name"]:not([inert] *)');
+      await until(() => nameField() && document.activeElement === nameField());
+      const nameInput = nameField();
+      check(
+        nameInput.value === "Alice everywhere",
+        "the pen starts editing the displayed name",
+      );
+      check(
+        nameLabel() === originalNameLabel &&
+          nameLabel().getBoundingClientRect().top === nameLabelTop,
+        "the Display name label stays in place as the editor opens",
+      );
+      const nameInputStyle = getComputedStyle(nameInput);
+      check(
+        nameInputStyle.borderTopWidth === "0px" &&
+          nameInputStyle.outlineStyle === "none",
+        "the focused display-name input has no border or outline",
+      );
+      nameInput.value = "Alice in Alpha";
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+      nameInput.setSelectionRange(
+        nameInput.value.length,
+        nameInput.value.length,
+      );
+      button("Choose emoji").click();
+      const nameEmoji = () =>
+        pane().querySelector(".conversation-room-emoji .emoji-grid button");
+      await until(nameEmoji);
+      const newDisplayName = "Alice in Alpha" + nameEmoji().textContent;
+      nameEmoji().click();
+      await until(() => nameInput.value === newDisplayName);
+      button("Save display name").click();
+      await until(() => pane().textContent.includes("Display name saved."));
+      check(
+        displayNames[0]?.[0] === newDisplayName &&
+          displayNames[0]?.[1] === roomId &&
+          document.activeElement === editName(),
+        "the check saves the display name in this room and restores focus",
+      );
+
+      editColor().click();
+      await until(colorPicker);
+      check(
+        !!button("Save name color"),
+        "the pen opens the color picker and becomes a check",
+      );
+      colorPicker().querySelector('button[aria-label="Teal"]').click();
+      await until(
+        () =>
+          colorPicker()
+            .querySelector('button[aria-label="Teal"]')
+            .getAttribute("aria-pressed") === "true",
+      );
+      check(
+        nameColors.length === 0,
+        "choosing a swatch previews without saving",
+      );
+      const chosenSwatch = colorPicker().querySelector(
+        'button[aria-pressed="true"]',
+      );
+      check(
+        getComputedStyle(chosenSwatch).outlineStyle === "solid",
+        "the selected swatch uses the original outline",
+      );
+      button("Save name color").click();
+      await until(
+        () => nameColors.length === 1 && editColor() && !colorPicker(),
+      );
+      const colorStatus = pane().querySelector(
+        ".conversation-appearance-color small[role=status]",
+      );
+      check(
+        nameColors[0]?.[0] === "teal" &&
+          nameColors[0]?.[1] === roomId &&
+          document.activeElement === editColor() &&
+          colorStatus?.previousElementSibling?.textContent === "Name color" &&
+          colorStatus.textContent === "Name color saved.",
+        "saving restores focus and shows confirmation under the Name color label",
+      );
+      socket.receive({
+        ...state,
+        rooms: [
+          {
+            ...state.rooms[0],
+            colors: { alice: "teal" },
+            display_names: { alice: newDisplayName },
+          },
+        ],
+      });
+      await until(
+        () =>
+          editName().parentElement.textContent.includes(newDisplayName) &&
+          editColor().querySelector(".name-color-swatch").dataset.nameColor ===
+            "teal",
+      );
+      const resetAppearance = button("Reset to global defaults");
+      const appearanceDialog = () => pane().querySelector("dialog[open]");
+      resetAppearance.click();
+      await until(appearanceDialog);
+      appearanceDialog().querySelector('button[value="cancel"]').click();
+      await until(() => !appearanceDialog());
+      check(
+        displayNames.length === 1 && nameColors.length === 1,
+        "cancelling the Appearance reset leaves both room overrides intact",
+      );
+      resetAppearance.click();
+      await until(appearanceDialog);
+      appearanceDialog().querySelector('button[value="reset"]').click();
+      await until(() =>
+        pane().textContent.includes("Appearance reset to global defaults."),
+      );
+      check(
+        displayNames.length === 2 &&
+          displayNames[1][0] === null &&
+          displayNames[1][1] === roomId &&
+          nameColors.length === 2 &&
+          nameColors[1][0] === null &&
+          nameColors[1][1] === roomId,
+        "Appearance reset clears both room overrides",
+      );
+      socket.receive(state);
+      await until(
+        () =>
+          editName().parentElement.textContent.includes("Alice everywhere") &&
+          editColor().querySelector(".name-color-swatch").dataset.nameColor ===
+            "violet",
+      );
+      history.back();
+      await until(overview);
+      check(
+        document.activeElement === row("Appearance"),
+        "Back restores the Appearance row focus",
+      );
+      row("Notifications").click();
+      await until(replies);
+      check(
+        new URLSearchParams(location.hash.slice(1)).get("info") ===
+          "notifications",
+        "settings page is in browser history",
+      );
+      check(replies().checked, "room initially inherits global defaults");
+      const notificationRows = [
+        ...pane().querySelectorAll("label.conversation-notification-row"),
+      ];
+      check(
+        !pane().querySelector(".conversation-settings-page .account-summary") &&
+          notificationRows.some(
+            (label) => label.textContent === "@all mentions",
+          ) &&
+          notificationRows.some(
+            (label) =>
+              label.textContent ===
+              "Exclude bot messages except replies to you",
+          ) &&
+          notificationRows.every((label) => {
+            const text = label.querySelector("span").getBoundingClientRect();
+            const input = label
+              .querySelector('input[type="checkbox"]')
+              .getBoundingClientRect();
+            return text.right <= input.left;
+          }),
+        "notification settings show only labeled rows with right-aligned checkboxes",
+      );
+      const repliesCheckbox = replies();
+      const mentionsCheckbox = pane().querySelector(
+        "#conversation-notification_default_mentions_all",
+      );
+      const firstWrite = deferred();
+      nextNotificationWrite = firstWrite.promise;
+      repliesCheckbox.closest("label").querySelector("span").click();
+      await until(() => patches.length === 1);
+      check(
+        replies() === repliesCheckbox &&
+          !repliesCheckbox.checked &&
+          !repliesCheckbox.disabled &&
+          !mentionsCheckbox.disabled,
+        "the checkbox updates in place and the row stays enabled during a save",
+      );
+      mentionsCheckbox.click();
+      check(
+        !mentionsCheckbox.checked && patches.length === 1,
+        "the next checkbox updates while the earlier write is pending",
+      );
+      firstWrite.resolve();
+      await until(() => patches.length === 2);
+      const key = `notification_default_replies.${roomId}`;
+      const mentionsKey = `notification_default_mentions_all.${roomId}`;
+      check(
+        patches[0][key] === "false" && patches[1][mentionsKey] === "false",
+        "only the changed room preferences are sent, in click order",
+      );
+      check(
+        !pane().querySelector(".notification-restore"),
+        "the inline reset is gone",
+      );
+      const reset = button("Reset to global defaults");
+      reset.click();
+      const resetDialog = () => pane().querySelector("dialog[open]");
+      await until(resetDialog);
+      resetDialog().querySelector('button[value="cancel"]').click();
+      await until(() => !resetDialog());
+      check(
+        patches.length === 2 && !replies().checked,
+        "cancelling leaves overrides intact",
+      );
+      reset.click();
+      await until(resetDialog);
+      resetDialog().querySelector('button[value="reset"]').click();
+      await until(
+        () =>
+          patches.length === 3 && replies().checked && mentionsCheckbox.checked,
+      );
+      check(
+        patches[2][key] === null && patches[2][mentionsKey] === null,
+        "confirming reset restores global defaults for this conversation",
+      );
+      const pendingWrite = deferred();
+      nextNotificationWrite = pendingWrite.promise;
+      replies().click();
+      await until(() => patches.length === 4);
+      pane().querySelector('button[aria-label="Back to info"]').click();
+      await until(overview);
+      row("Notifications").click();
+      await until(replies);
+      check(
+        !replies().checked,
+        "reopening Notifications preserves the pending checkbox value",
+      );
+      button("Reset to global defaults").click();
+      await until(resetDialog);
+      resetDialog().querySelector('button[value="reset"]').click();
+      await until(() => !resetDialog() && replies().checked);
+      pendingWrite.resolve();
+      await until(() => patches.length === 5 && values[key] === undefined);
+      check(
+        patches[4][key] === null && replies().checked,
+        "the reset follows and clears the pending save",
+      );
+      pane().querySelector('button[aria-label="Back to info"]').click();
+      await until(overview);
+      history.back();
+      await until(() => !pane() && document.activeElement === trigger());
+      check(
+        tests.querySelector(".composer textarea") === composer &&
+          location.hash === "#room=alpha&tab=files",
+        "Back preserves the composer and the original route",
+      );
+      history.forward();
+      await until(() => pane());
+      const hero = pane().querySelector(".conversation-info-hero");
+      const editRoom = hero.querySelector(
+        'button[aria-label="Edit room name"]',
+      );
+      const penSize = () =>
+        parseFloat(getComputedStyle(editRoom, "::before").width);
+      const defaultPenSize = penSize();
+      hero.style.setProperty("--conversation-title-size", "30px");
+      const scaledPenSize = penSize();
+      check(
+        scaledPenSize > defaultPenSize && Math.abs(scaledPenSize - 32.4) < 0.05,
+        "the pen scales to 108% of the room title font size",
+      );
+      editRoom.click();
+      const roomNameField = () =>
+        pane().querySelector('input[aria-label="Room name"]');
+      await until(roomNameField);
+      const rename = roomNameField();
+      const renameIcons = hero.querySelectorAll(
+        ".conversation-room-name-field .picker-icon",
+      );
+      check(
+        renameIcons.length === 2 &&
+          [...renameIcons].every(
+            (icon) =>
+              parseFloat(getComputedStyle(icon).width) === scaledPenSize,
+          ),
+        "the emoji and save icons scale with the room title too",
+      );
+      hero.style.removeProperty("--conversation-title-size");
+      check(
+        rename.value === "alpha" && document.activeElement === rename,
+        "Edit focuses the current room name",
+      );
+      rename.setSelectionRange(rename.value.length, rename.value.length);
+      pane().querySelector('button[aria-label="Choose emoji"]').click();
+      const firstEmoji = () =>
+        pane().querySelector(".conversation-room-emoji .emoji-grid button");
+      await until(firstEmoji);
+      const emoji = firstEmoji();
+      const renamed = "alpha" + emoji.textContent;
+      emoji.click();
+      await until(() => rename.value === renamed);
+      pane().querySelector('button[aria-label="Save room name"]').click();
+      await until(
+        () =>
+          frames.some(
+            (frame) => frame.text === `/room rename #alpha ${renamed}`,
+          ),
+        () =>
+          JSON.stringify({
+            frames,
+            error: pane().querySelector('[role="alert"]')?.textContent,
+          }),
+      );
+      const request = frames.find(
+        (frame) => frame.text === `/room rename #alpha ${renamed}`,
+      );
+      check(
+        request.room === "alpha",
+        "rename uses the selected room's command scope",
+      );
+      socket.receive({ kind: "notice", id: request.id, text: "Room renamed." });
+      socket.receive({
+        ...state,
+        rooms: [{ ...state.rooms[0], name: renamed }],
+      });
+      await until(
+        () => pane()?.querySelector("h2")?.textContent === `#${renamed}`,
+      );
+      pane().querySelector("header button").click();
+      await until(() => !pane());
+      check(
+        new URLSearchParams(location.hash.slice(1)).get("room") === renamed,
+        "closing info preserves the renamed room route",
+      );
+      render(null, tests);
+      history.replaceState(null, "", "#room=%40direct%3Abob&info=1");
+      mount();
+      await until(contactInfo);
+      check(
+        pane().querySelector("h2")?.textContent === "Bobby" &&
+          pane().textContent.includes("@bob · Online"),
+        "direct link shows the peer profile",
+      );
+      check(
+        !row("Appearance") && !row("Exit group"),
+        "DM omits room-only rows",
+      );
+      row("Notifications").click();
+      await until(replies);
+      check(
+        replies().checked,
+        "DM keeps its own applicable notification settings",
+      );
+      pane().querySelector('button[aria-label="Back to info"]').click();
+      await until(contactInfo);
+      check(
+        !pane().textContent.includes("Members"),
+        "DM shows no room member list",
+      );
+      pane().querySelector("header button").click();
+      await until(() => !pane());
+      check(
+        location.hash === "#room=%40direct%3Abob",
+        "the direct-link back button keeps the DM selected",
+      );
+      render(null, tests);
+      history.replaceState(null, "", "#room=alpha&info=1");
+      snapshot = { ...state, rooms: [{ ...state.rooms[0], owner: "bob" }] };
+      mount();
+      await until(overview);
+      await until(() => tests.querySelector(".connection.online"));
+      const leaveFrame = () =>
+        frames.find(({ text }) => text === "/room leave");
+      row("Exit group").click();
+      await until(
+        () =>
+          exitDialog().querySelector('button[value="exit"]') &&
+          exitDialog().open,
+      );
+      exitDialog().querySelector('button[value="cancel"]').click();
+      await until(() => !exitDialog().open && exitDialog().returnValue === "");
+      check(!leaveFrame(), "cancelling does not leave the group");
+      row("Exit group").click();
+      exitDialog().querySelector('button[value="exit"]').click();
+      await until(leaveFrame, () =>
+        JSON.stringify({
+          open: exitDialog().open,
+          result: exitDialog().returnValue,
+          error: pane().querySelector('[role="alert"]')?.textContent,
+        }),
+      );
+      check(
+        leaveFrame().room === "alpha",
+        "confirming leaves the selected group",
+      );
+      socket.receive({
+        kind: "notice",
+        id: leaveFrame().id,
+        text: "Left #alpha.",
+      });
+      socket.receive({ ...state, rooms: [] });
+      await until(
+        () =>
+          !pane() && !new URLSearchParams(location.hash.slice(1)).has("info"),
+      );
+    } finally {
+      render(null, tests);
+      window.WebSocket = Socket;
+      api.setDisplayName = originalSetDisplayName;
+      api.color = originalColor;
+      history.replaceState(null, "", url);
+      disconnectPreferences();
+    }
+  });
+
+  await test("room selection preserves fragments and restores the default view with Back", async () => {
+    const Socket = window.WebSocket;
+    const startTransition = document.startViewTransition;
+    const transitions = [];
+    if (startTransition) {
+      document.startViewTransition = function (options) {
+        const transition = startTransition.call(this, options);
+        transitions.push({ transition, types: options.types });
+        return transition;
+      };
+    }
+    const url = location.href;
+    const sidebar = localStorage.getItem("commonroom-sidebar-open");
+    window.WebSocket = class {
+      static OPEN = 1;
+      static CLOSED = 3;
+      readyState = 1;
+      close() {
+        this.readyState = 3;
+      }
+    };
+    localStorage.setItem("commonroom-sidebar-open", "true");
+    history.replaceState(null, "", "#tab=files");
+    const state = {
+      ...empty,
+      rooms: ["alpha", "beta"].map((name) => ({
+        id: name,
+        name,
+        owner: "alice",
+        permissions: ["w:message.create"],
+        commands: [],
+        members: ["alice"],
+        messages: [],
+      })),
+      unread: Object.fromEntries(
+        ["alpha", "beta"].map((name) => [
+          name,
+          { count: 0, first: null, through: 0, oldest: 0, revision: 0 },
+        ]),
+      ),
+    };
+    const mountChat = () =>
+      render(
+        h(Chat, {
+          initial: state,
+          onLogout() {},
+          appearance: {
+            theme: "light",
+            setTheme() {},
+            seeds: defaultSeeds,
+            setSeeds() {},
+          },
+        }),
+        tests,
+      );
+    try {
+      mountChat();
+      await until(
+        () => tests.querySelector(".room-title h1")?.textContent === "alpha",
+      );
+      await sleep(100);
+      check(
+        location.hash === "#tab=files",
+        "mount does not rewrite the default URL",
+      );
+      const narrow = matchMedia(mobileLayout).matches;
+      const animated =
+        narrow &&
+        Boolean(startTransition) &&
+        CSS.supports(
+          "selector(:active-view-transition-type(mobile-forward))",
+        ) &&
+        matchMedia("(prefers-reduced-motion: no-preference)").matches;
+      async function checkMotion(direction) {
+        if (!animated) return;
+        const { transition, types } = transitions.at(-1);
+        check(
+          types.includes(`mobile-${direction}`),
+          `navigation to ${location.hash} animates ${direction} (started ${types.join(", ")})`,
+        );
+        await transition.ready;
+        check(
+          document.documentElement.matches(
+            `:active-view-transition-type(mobile-${direction})`,
+          ),
+          "the browser activates the requested transition",
+        );
+        check(
+          getComputedStyle(
+            document.documentElement,
+            "::view-transition-new(root)",
+          ).animationName ===
+            (direction === "forward" ? "mobile-slide-in" : "mobile-slide-out"),
+          "the incoming screen uses the directional animation",
+        );
+        await transition.finished;
+      }
+      async function traverseHistory(direction, restored) {
+        const count = transitions.length;
+        history[direction]();
+        await until(restored);
+        check(
+          transitions.length === count,
+          `browser ${direction} restores the route without a second animation`,
+        );
+      }
+      const touch = matchMedia("(hover: none) and (pointer: coarse)").matches;
+      const list = tests.querySelector(".sidebar");
+      const conversation = tests.querySelector(".conversation");
+      if (!narrow) {
+        const row = list.querySelector(".room-link");
+        check(
+          row.getBoundingClientRect().height === 48 &&
+            !row.querySelector(".chat-row-details") &&
+            row.querySelector(".chat-row-icon .hash").textContent === "#" &&
+            getComputedStyle(row.querySelector(".chat-row-name")).fontWeight ===
+              "400",
+          "desktop chat rows use the compact single-line layout",
+        );
+        const brand = list.querySelector(".brand");
+        const brandMark = brand.querySelector("svg.brand-mark");
+        await until(() => brandMark?.getBBox().width > 0);
+        const icon = new URL(
+          brandMark.querySelector("use").getAttribute("href"),
+          location.href,
+        );
+        check(
+          icon.pathname.endsWith("/src/assets/commonroom.svg") &&
+            icon.hash === "#brand-mark" &&
+            brandMark.getAttribute("aria-hidden") === "true",
+          "the sidebar loads the themed web SVG next to its wordmark",
+        );
+        check(
+          getComputedStyle(brand).color ===
+            getComputedStyle(tests.querySelector(".navigation-toggle")).color &&
+            getComputedStyle(brandMark).color === getComputedStyle(brand).color,
+          "the sidebar wordmark, logo outline, and toggle share the theme ink",
+        );
+      }
+      if (narrow) {
+        const row = list.querySelector(".room-link");
+        const text = row
+          .querySelector(".chat-row-details")
+          .getBoundingClientRect();
+        const icon = row
+          .querySelector(".chat-row-icon")
+          .getBoundingClientRect();
+        const footer = list.querySelector(".profile").getBoundingClientRect();
+        const sidebarBounds = list.getBoundingClientRect();
+        check(
+          list.querySelector("h1").textContent === "Chats" &&
+            row.getBoundingClientRect().height === 72 &&
+            icon.height === 44 &&
+            icon.right <= text.left &&
+            row.querySelector(".chat-row-icon .hash").textContent === "a",
+          "mobile chat rows use the Chats title and a compact leading icon",
+        );
+        check(
+          footer.left === sidebarBounds.left &&
+            footer.right === sidebarBounds.right &&
+            footer.bottom === sidebarBounds.bottom,
+          "the mobile profile footer fills the sidebar width and reaches its bottom",
+        );
+        check(
+          list.getBoundingClientRect().width === innerWidth,
+          "the mobile home is a full-width conversation list",
+        );
+        check(
+          conversation.inert,
+          "the initial conversation is inactive behind the list",
+        );
+        list.querySelector(".room-link").click();
+        await until(() => !conversation.inert);
+        await checkMotion("forward");
+        check(
+          location.hash.includes("room=alpha"),
+          "opening the default room also creates a history entry",
+        );
+        tests.querySelector(".conversation-back").click();
+        await until(() => conversation.inert);
+        await checkMotion("back");
+
+        list.querySelector(".room-link").click();
+        await until(() => !conversation.inert);
+        await checkMotion("forward");
+        const transitionCount = transitions.length;
+        // Drive a real history traversal and model Safari's native swipe flag.
+        const flag = Object.getOwnPropertyDescriptor(
+          PopStateEvent.prototype,
+          "hasUAVisualTransition",
+        );
+        Object.defineProperty(
+          PopStateEvent.prototype,
+          "hasUAVisualTransition",
+          {
+            configurable: true,
+            get: () => true,
+          },
+        );
+        try {
+          history.back();
+          await until(
+            () => conversation.inert && location.hash === "#tab=files",
+          );
+          await sleep(50);
+        } finally {
+          if (flag)
+            Object.defineProperty(
+              PopStateEvent.prototype,
+              "hasUAVisualTransition",
+              flag,
+            );
+          else delete PopStateEvent.prototype.hasUAVisualTransition;
+        }
+        check(
+          transitions.length === transitionCount,
+          "native swipe and its hashchange do not start another animation",
+        );
+      }
+      const beta = [...tests.querySelectorAll(".room-link")].find((button) =>
+        button.textContent.includes("beta"),
+      );
+      check(beta, "second room is available");
+      beta.click();
+      await until(
+        () => tests.querySelector(".room-title h1")?.textContent === "beta",
+      );
+      const composer = tests.querySelector(".composer textarea");
+      check(!composer.disabled, "the room has an available composer");
+      check(
+        (getComputedStyle(tests.querySelector(".composer-resize")).display ===
+          "none") ===
+          (matchMedia("(max-width: 700px)").matches || touch),
+        "only the desktop composer exposes the manual resize handle",
+      );
+      if (narrow) {
+        await until(
+          () =>
+            document.activeElement === tests.querySelector(".room-title h1"),
+        );
+        check(
+          getComputedStyle(list).display === "none",
+          "the conversation replaces the list",
+        );
+      } else {
+        check(
+          (document.activeElement === composer) === !touch,
+          "only desktop selection focuses the composer",
+        );
+      }
+      check(
+        new URLSearchParams(location.hash.slice(1)).get("tab") === "files",
+        "room changes preserve other fragment parameters",
+      );
+      await traverseHistory("back", () =>
+        narrow
+          ? conversation.inert
+          : tests.querySelector(".room-title h1")?.textContent === "alpha",
+      );
+      check(
+        location.hash === "#tab=files",
+        "Back restores the default view and original fragment",
+      );
+      await traverseHistory(
+        "forward",
+        () =>
+          !conversation.inert &&
+          tests.querySelector(".room-title h1")?.textContent === "beta",
+      );
+      if (narrow) {
+        tests.querySelector(".conversation-back").click();
+        await until(
+          () =>
+            conversation.inert &&
+            document.activeElement === list.querySelector("h1"),
+        );
+        await checkMotion("back");
+        check(
+          [...list.querySelectorAll(".room-link")].every(
+            (button) =>
+              getComputedStyle(button).backgroundColor === "rgba(0, 0, 0, 0)",
+          ),
+          "returning to the conversation list leaves every room unhighlighted",
+        );
+        tests.querySelector(".settings-toggle").click();
+        await until(() => tests.querySelector(".settings-dialog")?.open);
+        await checkMotion("forward");
+        const settings = tests.querySelector(".settings-dialog");
+        const title = settings.querySelector("#settings-title");
+        check(
+          document.activeElement === title &&
+            getComputedStyle(title).outlineStyle === "none",
+          "Settings opens with focus on its static title and no focus ring",
+        );
+        const layout = settings.getBoundingClientRect();
+        const sections = settings.querySelector(".settings-navigation");
+        check(
+          layout.width === innerWidth,
+          "mobile settings take the full viewport width",
+        );
+        check(
+          !settings.querySelector(".settings-content"),
+          "settings start at the section list",
+        );
+        sections.querySelector("button").click();
+        await until(() => document.activeElement?.id === "settings-title");
+        await checkMotion("forward");
+        check(
+          getComputedStyle(sections).display === "none",
+          "a section takes the full page",
+        );
+        check(
+          settings.querySelector(".settings-content")?.getBoundingClientRect()
+            .width > 0,
+          "the selected section is visible",
+        );
+        check(
+          location.hash.includes("settings=account"),
+          "Settings sections have a history entry",
+        );
+        await traverseHistory(
+          "back",
+          () => !settings.querySelector(".settings-content"),
+        );
+        check(
+          location.hash.includes("settings=index"),
+          "browser Back returns to the Settings index",
+        );
+        await traverseHistory("forward", () =>
+          settings.querySelector(".settings-content"),
+        );
+        settings.querySelector(".settings-back").click();
+        await until(
+          () => document.activeElement === sections.querySelector("button"),
+        );
+        await checkMotion("back");
+        await traverseHistory(
+          "back",
+          () => !tests.querySelector(".settings-dialog"),
+        );
+        await traverseHistory(
+          "forward",
+          () => tests.querySelector(".settings-dialog")?.open,
+        );
+        tests.querySelector(".settings-navigation button").click();
+        await until(() => tests.querySelector(".settings-back"));
+        await checkMotion("forward");
+        tests.querySelector(".settings-close").click();
+        await until(() => !tests.querySelector(".settings-dialog"));
+        await checkMotion("back");
+        check(
+          conversation.inert && getComputedStyle(list).display !== "none",
+          "closing settings returns to the conversation list",
+        );
+        beta.click();
+        await until(
+          () =>
+            !conversation.inert &&
+            tests.querySelector(".room-title h1")?.textContent === "beta",
+        );
+        history.replaceState(null, "", location.href);
+        render(null, tests);
+        mountChat();
+        await sleep(100);
+        const linkedConversation = tests.querySelector(".conversation");
+        check(
+          !linkedConversation.inert &&
+            tests.querySelector(".room-title h1")?.textContent === "beta" &&
+            document.activeElement !==
+              tests.querySelector(".composer textarea"),
+          "a direct room link opens the conversation without focusing the composer",
+        );
+        // Simulate a restored entry whose claimed predecessor is unavailable.
+        history.replaceState({ commonroomFromList: true }, "", location.href);
+        const go = history.go;
+        try {
+          history.go = () => {};
+          tests.querySelector(".conversation-back").click();
+          await until(() => linkedConversation.inert);
+        } finally {
+          history.go = go;
+        }
+        await checkMotion("back");
+        check(
+          location.hash === "#tab=files",
+          "an in-app Back from a direct room link stays in Commonroom",
+        );
+        if (animated) {
+          const nativeTransition = document.startViewTransition;
+          const captures = [];
+          document.startViewTransition = ({ update }) => {
+            const finished = deferred();
+            const capture = {
+              skipped: false,
+              finish() {
+                update();
+                finished.resolve();
+              },
+            };
+            captures.push(capture);
+            return {
+              ready: Promise.resolve(),
+              finished: finished.promise,
+              skipTransition() {
+                capture.skipped = true;
+              },
+            };
+          };
+          try {
+            const [alpha, nextRoom] = tests.querySelectorAll(".room-link");
+            const roomOpened = (name) =>
+              !linkedConversation.inert &&
+              tests.querySelector(".room-title h1").textContent === name &&
+              new URLSearchParams(location.hash.slice(1)).get("room") === name;
+            alpha.click();
+            await until(() => roomOpened("alpha"));
+            check(
+              captures[0].skipped,
+              "a stalled snapshot does not hold the room closed",
+            );
+            captures[0].finish();
+            await traverseHistory("back", () => linkedConversation.inert);
+            await traverseHistory("forward", () => roomOpened("alpha"));
+            await traverseHistory("back", () => linkedConversation.inert);
+
+            alpha.click();
+            nextRoom.click();
+            check(
+              roomOpened("beta") &&
+                captures.length === 2 &&
+                captures[1].skipped,
+              "the latest room opens immediately during an unfinished snapshot",
+            );
+            captures[1].finish();
+            check(
+              roomOpened("beta"),
+              "a late snapshot cannot restore the earlier room",
+            );
+            await traverseHistory("back", () => linkedConversation.inert);
+            await traverseHistory("forward", () => roomOpened("beta"));
+          } finally {
+            document.startViewTransition = nativeTransition;
+          }
+        }
+      } else if (!touch) {
+        composer.blur();
+        const alpha = list.querySelector(".room-link");
+        alpha.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            pointerType: "touch",
+            bubbles: true,
+            isPrimary: true,
+          }),
+        );
+        alpha.click();
+        await until(
+          () => tests.querySelector(".room-title h1")?.textContent === "alpha",
+        );
+        check(
+          document.activeElement !== composer,
+          "a touch activation on a fine-pointer layout skips autofocus",
+        );
+      }
+      if (!animated)
+        check(
+          transitions.length === 0,
+          "navigation works without starting a transition",
+        );
+    } finally {
+      render(null, tests);
+      if (startTransition) delete document.startViewTransition;
+      window.WebSocket = Socket;
+      history.replaceState(null, "", url);
+      if (sidebar === null) localStorage.removeItem("commonroom-sidebar-open");
+      else localStorage.setItem("commonroom-sidebar-open", sidebar);
+    }
+  });
+}

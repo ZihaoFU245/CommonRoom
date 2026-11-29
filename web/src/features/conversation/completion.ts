@@ -1,4 +1,9 @@
-import type { Hint } from "../../api/protocol.ts";
+export interface Hint {
+  label: string;
+  description: string;
+  value: string | null;
+  advance?: boolean;
+}
 
 export const permissionNames = [
   "r:room.discover",

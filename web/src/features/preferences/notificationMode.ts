@@ -1,4 +1,5 @@
-import type { Command, Hint } from "../../api/protocol.ts";
+import type { Hint } from "../conversation/completion.ts";
+import type { Command } from "../../api/protocol.ts";
 
 const operations = [
   "status",

@@ -1,4 +1,7 @@
+import type { Message } from "../../api/protocol.ts";
 import { commandText } from "./console.ts";
+
+export type ReplyTarget = Message & { view: string };
 
 export interface ComposerSubmission {
   markdown?: boolean;

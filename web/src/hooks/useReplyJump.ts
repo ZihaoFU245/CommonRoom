@@ -1,8 +1,9 @@
+import type { TimelineEntry } from "../features/conversation/console.ts";
 import type { RefObject } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { useEvent } from "./useEvent.ts";
 import type { VirtualTimelineHandle } from "./useVirtualTimeline.ts";
-import type { Reply, TimelineEntry } from "../api/protocol.ts";
+import type { Reply } from "../api/protocol.ts";
 
 export function useReplyJump(
   entries: TimelineEntry[],
