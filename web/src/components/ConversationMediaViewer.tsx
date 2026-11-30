@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { lazy, Suspense } from "preact/compat";
+import type { ComponentChildren } from "preact";
+import switchIcon from "../assets/switch-svgrepo-com.svg";
 import { api } from "../api/client.ts";
 import type { AttachmentShare } from "../api/attachmentShares.ts";
 import { mediaDownloadUrl } from "../api/mediaFile.ts";
@@ -17,9 +19,9 @@ import { Avatar } from "./Avatar.tsx";
 import { DisplayName } from "./DisplayName.tsx";
 import { PickerIcon } from "./PickerIcon.tsx";
 
-const MarkdownAttachmentPreview = lazy(() =>
-  import("./MarkdownAttachmentPreview.tsx").then((module) => ({
-    default: module.MarkdownAttachmentPreview,
+const TextAttachmentPreview = lazy(() =>
+  import("./TextAttachmentPreview.tsx").then((module) => ({
+    default: module.TextAttachmentPreview,
   })),
 );
 
@@ -44,6 +46,23 @@ function isMarkdownAttachment(file: AttachmentShare): boolean {
   );
 }
 
+function isPlainTextAttachment(file: AttachmentShare): boolean {
+  const type = file.content_type.toLowerCase();
+  return (
+    type.startsWith("text/") ||
+    /^application\/(?:json|xml|javascript|toml|yaml|x-yaml|[\w.+-]+\+(?:json|xml))$/u.test(
+      type,
+    ) ||
+    (type === "application/octet-stream" &&
+      (/\.(?:txt|text|log|sh|bash|zsh|fish|ps1|bat|cmd|rs|ts|tsx|js|jsx|mjs|cjs|py|rb|php|go|java|kt|c|h|cc|cpp|hpp|cs|swift|lua|pl|r|html|htm|css|scss|json|jsonl|xml|csv|tsv|toml|yaml|yml|ini|cfg|conf|sql|diff|patch|vue|svelte|srt|vtt)$/iu.test(
+        file.filename,
+      ) ||
+        /^(?:dockerfile|makefile|readme|license|copying|\.env(?:\.[^.]+)?|\.gitignore|\.editorconfig)$/iu.test(
+          file.filename,
+        )))
+  );
+}
+
 export function DocumentPreview({
   file,
   onOpen,
@@ -55,7 +74,8 @@ export function DocumentPreview({
   const label = `Preview ${file.filename}`;
   const pdf =
     file.content_type === "application/pdf" || /\.pdf$/iu.test(file.filename);
-  if (!pdf && !isMarkdownAttachment(file)) return null;
+  if (!pdf && !isMarkdownAttachment(file) && !isPlainTextAttachment(file))
+    return null;
   const href = mediaHref(file);
   const preview = mediaDownloadUrl(href, document.baseURI, true);
   async function openPdf() {
@@ -296,6 +316,23 @@ export function MediaThumbnail({
   );
 }
 
+function ViewerHint({
+  label,
+  children,
+}: {
+  label: string;
+  children: ComponentChildren;
+}) {
+  return (
+    <div class="conversation-media-hint">
+      {children}
+      <span class="conversation-media-hint-label" aria-hidden="true">
+        {label}
+      </span>
+    </div>
+  );
+}
+
 export function ConversationMediaViewer({
   file,
   avatar,
@@ -315,11 +352,14 @@ export function ConversationMediaViewer({
     !image &&
     !video &&
     !file.content_type.startsWith("audio/");
+  const text = markdown || isPlainTextAttachment(file);
   const href = mediaHref(file);
   const source = useFileUrl(href, {
     image: image && file.content_type !== "image/svg+xml",
   });
   const [failed, setFailed] = useState(false);
+  const [showSource, setShowSource] = useState(false);
+  const [hintsDismissed, setHintsDismissed] = useState(false);
   const fail = () => setFailed(true);
   const loading = (
     <div class="conversation-media-viewer-status">Loading {file.filename}…</div>
@@ -334,7 +374,20 @@ export function ConversationMediaViewer({
       ref={dialog}
       {...{ closedby: "any" }}
       aria-label={file.filename}
+      data-hints-dismissed={hintsDismissed || undefined}
       onClose={onClose}
+      onKeyDown={(event) => {
+        if (
+          event.key === "Escape" &&
+          !hintsDismissed &&
+          event.currentTarget.querySelector(
+            ".conversation-media-hint:is(:hover, :has(:focus-visible))",
+          )
+        ) {
+          event.preventDefault();
+          setHintsDismissed(true);
+        }
+      }}
       onClick={(event) => {
         const element = event.currentTarget;
         if (
@@ -365,28 +418,55 @@ export function ConversationMediaViewer({
             <AttachmentTime sentAt={file.sent_at} />
           </div>
         </div>
-        <div class="conversation-media-viewer-actions">
-          <button
-            class="conversation-media-icon"
-            type="button"
-            aria-label="Go to message"
-            onClick={() => {
-              dialog.current?.close();
-              onJump(file.message_sequence);
-            }}
-          >
-            <PickerIcon name="message" />
-          </button>
-          <AttachmentDownload file={file} />
-          <form method="dialog">
+        <div
+          class="conversation-media-viewer-actions"
+          onPointerOver={() => setHintsDismissed(false)}
+          onFocusIn={() => setHintsDismissed(false)}
+        >
+          <ViewerHint label="Go to message">
             <button
               class="conversation-media-icon"
-              type="submit"
-              aria-label="Close media preview"
+              type="button"
+              aria-label="Go to message"
+              onClick={() => {
+                dialog.current?.close();
+                onJump(file.message_sequence);
+              }}
             >
-              <PickerIcon name="close" />
+              <PickerIcon name="message" />
             </button>
-          </form>
+          </ViewerHint>
+          {markdown && (
+            <ViewerHint label="Markdown source">
+              <button
+                class="conversation-media-icon"
+                type="button"
+                aria-label="Markdown source"
+                aria-pressed={showSource}
+                onClick={() => setShowSource((shown) => !shown)}
+              >
+                <span
+                  class="conversation-media-switch-icon"
+                  aria-hidden="true"
+                  style={{ maskImage: `url("${switchIcon}")` }}
+                />
+              </button>
+            </ViewerHint>
+          )}
+          <ViewerHint label="Download">
+            <AttachmentDownload file={file} />
+          </ViewerHint>
+          <ViewerHint label="Close media preview">
+            <form method="dialog">
+              <button
+                class="conversation-media-icon"
+                type="submit"
+                aria-label="Close media preview"
+              >
+                <PickerIcon name="close" />
+              </button>
+            </form>
+          </ViewerHint>
         </div>
       </header>
       {source.error || failed ? (
@@ -402,14 +482,16 @@ export function ConversationMediaViewer({
             Retry
           </button>
         </div>
-      ) : markdown ? (
+      ) : text ? (
         <Suspense fallback={loading}>
           {source.url ? (
-            <MarkdownAttachmentPreview
+            <TextAttachmentPreview
               key={source.url}
               file={file}
               href={href}
               source={source.url}
+              markdown={markdown}
+              showSource={showSource}
             />
           ) : (
             loading

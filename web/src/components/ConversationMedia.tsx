@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "preact/hooks";
+import fileInfoIcon from "../assets/file-info-alt-svgrepo-com.svg";
 import { api, ApiError } from "../api/client.ts";
 import {
   attachmentPages,
@@ -20,7 +21,6 @@ import {
   DocumentPreview,
   MediaThumbnail,
 } from "./ConversationMediaViewer.tsx";
-import { PickerIcon } from "./PickerIcon.tsx";
 
 export function useAttachmentFeed(
   view: string,
@@ -214,7 +214,11 @@ function MediaPanel({
           >
             {files.map((file) => (
               <li key={fileKey(file)} class="conversation-media-file">
-                <PickerIcon name="file" />
+                <span
+                  class="conversation-media-file-type"
+                  aria-hidden="true"
+                  style={{ maskImage: `url("${fileInfoIcon}")` }}
+                />
                 <div class="conversation-media-document">
                   <DocumentName filename={file.filename} />
                   <div class="conversation-media-meta">

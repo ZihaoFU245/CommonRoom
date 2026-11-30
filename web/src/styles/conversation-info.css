@@ -16,6 +16,10 @@
     animation: conversation-info-enter var(--control-motion-duration)
       var(--control-motion-easing);
   }
+  .conversation-info-header {
+    transition: padding-inline-start var(--control-motion-duration)
+      var(--control-motion-easing);
+  }
 }
 @keyframes conversation-info-enter {
   from {
@@ -455,7 +459,17 @@
 .conversation-media-file:is(:hover, :focus-within) {
   background: var(--wash);
 }
-.conversation-media-file > .picker-icon {
+.conversation-media-file-type,
+.conversation-media-switch-icon {
+  display: block;
+  inline-size: 22px;
+  block-size: 22px;
+  background: currentcolor;
+  mask-position: center;
+  mask-repeat: no-repeat;
+  mask-size: contain;
+}
+.conversation-media-file-type {
   color: var(--accent);
 }
 .conversation-media-filename {
@@ -597,6 +611,38 @@
 .conversation-media-viewer-actions .conversation-media-icon:focus-visible {
   outline-color: white;
 }
+.conversation-media-viewer-actions
+  .conversation-media-icon[aria-pressed="true"] {
+  background: rgb(255 255 255 / 20%);
+}
+.conversation-media-hint {
+  position: relative;
+}
+.conversation-media-hint-label {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 100%;
+  inset-inline-end: 0;
+  visibility: hidden;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: #22242a;
+  color: white;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.conversation-media-viewer:not([data-hints-dismissed])
+  .conversation-media-hint:has(:focus-visible)
+  > .conversation-media-hint-label {
+  visibility: visible;
+}
+@media (hover: hover) {
+  .conversation-media-viewer:not([data-hints-dismissed])
+    .conversation-media-hint:hover
+    > .conversation-media-hint-label {
+    visibility: visible;
+  }
+}
 .conversation-media-viewer-content {
   display: block;
   max-inline-size: calc(100vw - 28px);
@@ -613,6 +659,10 @@
   background: var(--paper);
   color: var(--ink);
   overflow-wrap: anywhere;
+}
+.conversation-media-markdown-source {
+  margin: 0;
+  font-family: ui-monospace, monospace;
 }
 .conversation-media-viewer-status {
   display: grid;

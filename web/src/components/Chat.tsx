@@ -244,7 +244,12 @@ export function Chat({
   useEffect(() => {
     if (narrow || !menu || settingsOpen) return;
     const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeMenu();
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !document.querySelector("dialog:modal")
+      )
+        closeMenu();
     };
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
@@ -682,172 +687,182 @@ export function Chat({
             }}
           />
         )}
-        <DisplayNamesContext.Provider value={viewDisplayNames}>
-          <main class="conversation" inert={conversationListOpen || infoOpen}>
-            <ChatHeader
-              heading={conversationHeading}
-              infoButton={infoButton}
-              onInfo={hasConversation ? openConversationInfo : undefined}
-              onBack={narrow ? backToConversations : undefined}
-              direct={direct}
-              peer={peer}
-              avatar={peer ? state.avatars?.[peer] : undefined}
-              selected={selected}
-              online={state.online}
-              username={state.username}
-              status={status}
-            />
-            <div class="history-notices" ref={historyNotices}>
-              {preferenceSyncError && (
-                <p role="status">{preferenceSyncError}</p>
-              )}
-              {(showJumpToUnread || showJumpToBottom) && (
-                <div class="unread-bar" key={selected}>
-                  <button
-                    onClick={showJumpToUnread ? jumpToUnread : jumpToBottom}
-                  >
-                    {showJumpToUnread ? "Jump to unread ↓" : "Jump to bottom ↓"}
-                  </button>
+        <div class="conversation-pane">
+          <DisplayNamesContext.Provider value={viewDisplayNames}>
+            <main
+              class="conversation"
+              inert={conversationListOpen || infoOpen}
+              data-info-covered={infoOpen || undefined}
+            >
+              <ChatHeader
+                heading={conversationHeading}
+                infoButton={infoButton}
+                onInfo={hasConversation ? openConversationInfo : undefined}
+                onBack={narrow ? backToConversations : undefined}
+                direct={direct}
+                peer={peer}
+                avatar={peer ? state.avatars?.[peer] : undefined}
+                selected={selected}
+                online={state.online}
+                username={state.username}
+                status={status}
+              />
+              <div class="history-notices" ref={historyNotices}>
+                {preferenceSyncError && (
+                  <p role="status">{preferenceSyncError}</p>
+                )}
+                {!infoOpen && (showJumpToUnread || showJumpToBottom) && (
+                  <div class="unread-bar" key={selected}>
+                    <button
+                      onClick={showJumpToUnread ? jumpToUnread : jumpToBottom}
+                    >
+                      {showJumpToUnread
+                        ? "Jump to unread ↓"
+                        : "Jump to bottom ↓"}
+                    </button>
+                  </div>
+                )}
+              </div>
+              {historyError && (
+                <div class="history-error" role="alert">
+                  {historyError}
+                  <button onClick={() => retryHistory()}>Retry history</button>
                 </div>
               )}
-            </div>
-            {historyError && (
-              <div class="history-error" role="alert">
-                {historyError}
-                <button onClick={() => retryHistory()}>Retry history</button>
+              <LibrarySourceContext.Provider
+                value={room?.id ?? state.private_access[selected]?.id}
+              >
+                <MessageList
+                  notificationContext={state}
+                  messageBars={messageBars}
+                  avatars={state.avatars}
+                  motionScope={
+                    state.private_access[selected]?.id ??
+                    state.rooms.find((room) => room.name === selected)?.id ??
+                    selected
+                  }
+                  revision={unread?.revision ?? 0}
+                  historyReady={historyReady}
+                  atBottom={atBottom}
+                  debug={commands.debug}
+                  allowHtml={allowHtml}
+                  latex={latex}
+                  permissions={commands.permissions}
+                  commands={commands.serverCommands}
+                  entries={entries}
+                  username={state.username}
+                  pending={pending}
+                  unreadBoundary={unreadBoundary}
+                  onReact={handleReact}
+                  onEdit={handleEdit}
+                  onReply={handleReply}
+                  onDelete={handleDelete}
+                  loadSequence={handleLoadSequence}
+                  mediaJump={
+                    conversationDisplayed && mediaJump?.view === selected
+                      ? mediaJump
+                      : undefined
+                  }
+                  onMediaJumpHandled={finishMediaJump}
+                  virtualTimeline={virtualTimeline}
+                  historyElement={historyElement}
+                  end={end}
+                  onScroll={handleScroll}
+                />
+              </LibrarySourceContext.Provider>
+              <div class="bot-progress-area" ref={activityArea}>
+                {showBotStatus && (
+                  <BotProgress
+                    activities={botActivities.filter(
+                      (item) =>
+                        item.conversation_id ===
+                        (room?.id ?? state.private_access[selected]?.id),
+                    )}
+                  />
+                )}
               </div>
-            )}
-            <LibrarySourceContext.Provider
-              value={room?.id ?? state.private_access[selected]?.id}
-            >
-              <MessageList
-                notificationContext={state}
-                messageBars={messageBars}
-                avatars={state.avatars}
-                motionScope={
-                  state.private_access[selected]?.id ??
-                  state.rooms.find((room) => room.name === selected)?.id ??
-                  selected
+              <OutgoingPane
+                items={commands.outgoing}
+                selected={selected}
+                draft={commands.draft}
+                restore={commands.restoreOutgoing}
+              />
+              <Composer
+                account={state.username}
+                mediaUpload={commands.mediaUpload}
+                canWrite={
+                  Boolean(selected) &&
+                  commands.permissions.includes("w:message.create")
                 }
-                revision={unread?.revision ?? 0}
-                historyReady={historyReady}
-                atBottom={atBottom}
-                debug={commands.debug}
-                allowHtml={allowHtml}
-                latex={latex}
-                permissions={commands.permissions}
-                commands={commands.serverCommands}
-                entries={entries}
-                username={state.username}
+                minimumComposerHeight={minimumComposerHeight}
+                actualComposerHeight={actualComposerHeight}
+                hints={hints}
+                activeHint={activeHint}
+                replyTarget={replyTarget}
+                input={input}
+                alwaysSendWithEnter={alwaysSendWithEnter}
+                draft={draft}
                 pending={pending}
-                unreadBoundary={unreadBoundary}
-                onReact={handleReact}
-                onEdit={handleEdit}
-                onReply={handleReply}
-                onDelete={handleDelete}
-                loadSequence={handleLoadSequence}
-                mediaJump={
-                  conversationDisplayed && mediaJump?.view === selected
-                    ? mediaJump
+                startResize={startResize}
+                moveResize={moveResize}
+                endResize={endResize}
+                resizeComposer={resizeComposer}
+                acceptHint={acceptHint}
+                cancelReply={() => setReplyTarget(null)}
+                send={send}
+                edit={edit}
+                keydown={keydown}
+                selectCaret={selectCaret}
+              />
+            </main>
+          </DisplayNamesContext.Provider>
+          {infoOpen && (
+            <DisplayNamesContext.Provider
+              value={
+                contact || peer ? (state.display_names ?? {}) : viewDisplayNames
+              }
+            >
+              <ConversationInfo
+                key={room?.id ?? state.private_access[selected]?.id ?? selected}
+                heading={infoHeading}
+                state={state}
+                selected={infoSelected}
+                room={contact ? undefined : room}
+                peer={contact ?? peer}
+                pinned={
+                  chatListPreferences.pinPosition(infoSelected) !== undefined
+                }
+                showNameColors={showNameColors}
+                onPin={
+                  !contact || peers.includes(contact)
+                    ? () =>
+                        chatListPreferences.change(
+                          "pinned",
+                          infoSelected,
+                          chatListPreferences.pinPosition(infoSelected) ===
+                            undefined,
+                        )
                     : undefined
                 }
-                onMediaJumpHandled={finishMediaJump}
-                virtualTimeline={virtualTimeline}
-                historyElement={historyElement}
-                end={end}
-                onScroll={handleScroll}
+                onMessage={openDirectChat}
+                onContact={openMemberContact}
+                onBackToRoom={contact ? backToRoomInfo : undefined}
+                page={room && infoContact && !contact ? undefined : infoPage}
+                onOpenPage={openConversationInfoPage}
+                onBack={backFromConversationInfoPage}
+                onClose={() => closeConversationInfo()}
+                onJumpToMessage={(sequence, fromMediaPage) => {
+                  setMediaJump({ view: selected, sequence });
+                  closeConversationInfo(fromMediaPage);
+                }}
+                onExit={finishConversationExit}
+                onCommand={commands.accountCommand}
+                onNameColorChange={changeNameColor}
               />
-            </LibrarySourceContext.Provider>
-            <div class="bot-progress-area" ref={activityArea}>
-              {showBotStatus && (
-                <BotProgress
-                  activities={botActivities.filter(
-                    (item) =>
-                      item.conversation_id ===
-                      (room?.id ?? state.private_access[selected]?.id),
-                  )}
-                />
-              )}
-            </div>
-            <OutgoingPane
-              items={commands.outgoing}
-              selected={selected}
-              draft={commands.draft}
-              restore={commands.restoreOutgoing}
-            />
-            <Composer
-              account={state.username}
-              mediaUpload={commands.mediaUpload}
-              canWrite={
-                Boolean(selected) &&
-                commands.permissions.includes("w:message.create")
-              }
-              minimumComposerHeight={minimumComposerHeight}
-              actualComposerHeight={actualComposerHeight}
-              hints={hints}
-              activeHint={activeHint}
-              replyTarget={replyTarget}
-              input={input}
-              alwaysSendWithEnter={alwaysSendWithEnter}
-              draft={draft}
-              pending={pending}
-              startResize={startResize}
-              moveResize={moveResize}
-              endResize={endResize}
-              resizeComposer={resizeComposer}
-              acceptHint={acceptHint}
-              cancelReply={() => setReplyTarget(null)}
-              send={send}
-              edit={edit}
-              keydown={keydown}
-              selectCaret={selectCaret}
-            />
-          </main>
-        </DisplayNamesContext.Provider>
+            </DisplayNamesContext.Provider>
+          )}
+        </div>
       </div>
-      {infoOpen && (
-        <DisplayNamesContext.Provider
-          value={
-            contact || peer ? (state.display_names ?? {}) : viewDisplayNames
-          }
-        >
-          <ConversationInfo
-            key={room?.id ?? state.private_access[selected]?.id ?? selected}
-            heading={infoHeading}
-            state={state}
-            selected={infoSelected}
-            room={contact ? undefined : room}
-            peer={contact ?? peer}
-            pinned={chatListPreferences.pinPosition(infoSelected) !== undefined}
-            showNameColors={showNameColors}
-            onPin={
-              !contact || peers.includes(contact)
-                ? () =>
-                    chatListPreferences.change(
-                      "pinned",
-                      infoSelected,
-                      chatListPreferences.pinPosition(infoSelected) ===
-                        undefined,
-                    )
-                : undefined
-            }
-            onMessage={openDirectChat}
-            onContact={openMemberContact}
-            onBackToRoom={contact ? backToRoomInfo : undefined}
-            page={room && infoContact && !contact ? undefined : infoPage}
-            onOpenPage={openConversationInfoPage}
-            onBack={backFromConversationInfoPage}
-            onClose={() => closeConversationInfo()}
-            onJumpToMessage={(sequence, fromMediaPage) => {
-              setMediaJump({ view: selected, sequence });
-              closeConversationInfo(fromMediaPage);
-            }}
-            onExit={finishConversationExit}
-            onCommand={commands.accountCommand}
-            onNameColorChange={changeNameColor}
-          />
-        </DisplayNamesContext.Provider>
-      )}
     </div>
   );
   return (

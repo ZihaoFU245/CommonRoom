@@ -64,6 +64,22 @@ export async function mediaRegressions() {
               content_type: "text/markdown",
               message_sequence: 24,
             },
+            ...[
+              "historyCache.ts",
+              "index.html",
+              "Cargo.toml",
+              "build.rs",
+              "setup.sh",
+              "README.txt",
+              "Essay.docx",
+            ].map((filename, index) => ({
+              ...first,
+              filename,
+              content_type: filename.endsWith(".html")
+                ? "text/html"
+                : "application/octet-stream",
+              message_sequence: 23 - index,
+            })),
           ],
           next_cursor: null,
         };
@@ -162,6 +178,22 @@ export async function mediaRegressions() {
           host.querySelector(".conversation-media-filename span:last-child")
             .textContent === ".pdf",
         "PDF rows show a preview control, rounded size, and separate extension",
+      );
+      for (const filename of [
+        "historyCache.ts",
+        "index.html",
+        "Cargo.toml",
+        "build.rs",
+        "setup.sh",
+        "README.txt",
+      ])
+        check(
+          host.querySelector(`[aria-label="Preview ${filename}"]`),
+          `${filename} has a plain-text preview`,
+        );
+      check(
+        !host.querySelector('[aria-label="Preview Essay.docx"]'),
+        "binary documents have no text preview action",
       );
       const preview = host.querySelector('[aria-label="Preview Notes.md"]');
       const row = preview.closest("li");
@@ -313,6 +345,10 @@ export async function mediaRegressions() {
     const originalFileLink = api.fileLink;
     const remote = new URL("/fixtures/attachment-source", location.origin).href;
     const id = "d5cd8a44-d8b7-4c63-91fe-3cc63f106179";
+    const markdown =
+      "# Preview heading\n\n**Formatted text**\n\n<details>Literal HTML</details>";
+    let payload = markdown;
+    let sourceReads = 0;
     Object.defineProperty(navigator, "serviceWorker", {
       configurable: true,
       value: undefined,
@@ -320,20 +356,18 @@ export async function mediaRegressions() {
     api.fileLink = async () => ({ url: remote });
     window.fetch = async (address, options) =>
       String(address) === remote
-        ? new Response(
-            "# Preview heading\n\n**Formatted text**\n\n<details>Literal HTML</details>",
-          )
+        ? (sourceReads++, new Response(payload))
         : mediaResolution(address, options, {
             filename: "notes.md",
             content_type: "application/octet-stream",
           });
-    try {
+    function openFile(filename, contentType) {
       render(
         h(ConversationMediaViewer, {
           file: {
             media_id: id,
-            filename: "notes.md",
-            content_type: "application/octet-stream",
+            filename,
+            content_type: contentType,
             size: 80,
             sender: "bob",
             sent_at: 1784000000,
@@ -344,6 +378,9 @@ export async function mediaRegressions() {
         }),
         tests,
       );
+    }
+    try {
+      openFile("notes.md", "application/octet-stream");
       await until(
         () =>
           tests.querySelector(".conversation-media-markdown h1")
@@ -358,6 +395,59 @@ export async function mediaRegressions() {
         !article.querySelector("details") &&
           article.textContent.includes("<details>"),
         "raw HTML stays text",
+      );
+      const toggle = tests.querySelector(
+        'button[aria-label="Markdown source"]',
+      );
+      toggle.focus();
+      const hint = toggle.nextElementSibling;
+      check(
+        getComputedStyle(hint).visibility === "visible",
+        "toolbar hints show on keyboard focus",
+      );
+      toggle.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await until(() => getComputedStyle(hint).visibility === "hidden");
+      toggle.click();
+      const code = () => article.querySelector("pre code");
+      await until(code);
+      check(
+        code().textContent === markdown &&
+          toggle.getAttribute("aria-pressed") === "true",
+        "the switch shows literal Markdown source",
+      );
+      toggle.click();
+      await until(() => article.querySelector("h1"));
+      check(
+        sourceReads === 1,
+        "switching the preview does not fetch the file again",
+      );
+      render(null, tests);
+      payload = "<main>\n\t<strong>Literal HTML</strong>\n</main>\n";
+      openFile("index.html", "text/html");
+      const source = () =>
+        tests.querySelector(".conversation-media-markdown pre code");
+      await until(source);
+      check(
+        source().textContent === payload &&
+          source().children.length === 0 &&
+          !tests.querySelector('button[aria-label="Markdown source"]'),
+        "plain-text preview displays literal HTML and preserves whitespace",
+      );
+      render(null, tests);
+      payload = new Uint8Array([65, 0, 66]);
+      openFile("mislabeled.txt", "application/octet-stream");
+      await until(() =>
+        tests.textContent.includes("This file does not look like plain text."),
+      );
+      check(
+        !source(),
+        "binary bytes are rejected even when the extension looks like text",
       );
     } finally {
       render(null, tests);

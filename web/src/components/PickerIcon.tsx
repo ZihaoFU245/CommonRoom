@@ -30,7 +30,6 @@ export function PickerIcon({ name }: { name: string }) {
     search: "m16 16 5 5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
     check: "m5 12 4 4L19 6",
     close: "m6 6 12 12M18 6 6 18",
-    file: "M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6",
     download: "M12 3v13m-5-5 5 5 5-5M4 16v5h16v-5",
     eye: "M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
     message: "M4 4h16v12H9l-5 4zM8 8h8m-8 4h5",

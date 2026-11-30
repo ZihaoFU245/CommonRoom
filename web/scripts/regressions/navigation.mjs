@@ -49,11 +49,15 @@ export async function navigationRegressions() {
           { class: "chat-layout" },
           h("aside", { class: "sidebar visible" }, "Conversations"),
           h(
-            "section",
-            { class: "conversation" },
-            h("header", { class: "chat-header" }, "Room"),
-            h("div", { class: "message-list" }, "Messages"),
-            h("div", { class: "composer-area" }, h("textarea")),
+            "div",
+            { class: "conversation-pane" },
+            h(
+              "section",
+              { class: "conversation" },
+              h("header", { class: "chat-header" }, "Room"),
+              h("div", { class: "message-list" }, "Messages"),
+              h("div", { class: "composer-area" }, h("textarea")),
+            ),
           ),
         ),
       );
@@ -1099,6 +1103,36 @@ export async function conversationNavigationRegressions() {
         tests.querySelector("main.conversation").inert,
         "covered chat is inert",
       );
+      if (navigationToggle) {
+        const chat = tests.querySelector("main.conversation");
+        const column = pane().parentElement;
+        const open = navigationToggle.getAttribute("aria-expanded") === "true";
+        const initialWidth = pane().getBoundingClientRect().width;
+        const targetWidth = initialWidth + (open ? 280 : -280);
+        navigationToggle.click();
+        if (matchMedia("(prefers-reduced-motion: no-preference)").matches)
+          await until(() => {
+            const width = pane().getBoundingClientRect().width;
+            return (
+              Math.abs(width - initialWidth) > 2 &&
+              Math.abs(width - targetWidth) > 2 &&
+              Math.abs(width - column.getBoundingClientRect().width) < 1
+            );
+          }, "the visible info pane follows the sidebar width animation");
+        await until(
+          () =>
+            Math.abs(pane().getBoundingClientRect().width - targetWidth) < 1,
+        );
+        check(
+          getComputedStyle(chat).visibility === "hidden",
+          "the chat cannot show through Info",
+        );
+        navigationToggle.click();
+        await until(
+          () =>
+            Math.abs(pane().getBoundingClientRect().width - initialWidth) < 1,
+        );
+      }
       check(
         pane().textContent.includes("Group · 2 members") &&
           pane().textContent.includes("Owner"),
@@ -1135,6 +1169,14 @@ export async function conversationNavigationRegressions() {
       const recentFile = () =>
         mediaSection.querySelector(".conversation-media-strip button");
       await until(recentFile);
+      const reopenSidebar =
+        navigationToggle?.getAttribute("aria-expanded") === "false";
+      if (reopenSidebar) {
+        navigationToggle.click();
+        await until(
+          () => navigationToggle.getAttribute("aria-expanded") === "true",
+        );
+      }
       recentFile().click();
       const viewer = () => pane()?.querySelector(".conversation-media-viewer");
       await until(() => viewer()?.open);
@@ -1142,10 +1184,34 @@ export async function conversationNavigationRegressions() {
         viewer().querySelector("strong").textContent === "Room Bob",
         "the recent tile opens the viewer with the room display name",
       );
+      if (navigationToggle) {
+        const jump = viewer().querySelector('[aria-label="Go to message"]');
+        jump.focus();
+        for (let count = 0; count < 2; count++) {
+          jump.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Escape",
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+          await new Promise(requestAnimationFrame);
+        }
+        check(
+          navigationToggle.getAttribute("aria-expanded") === "true",
+          "Escape in the modal leaves the sidebar open",
+        );
+      }
       viewer()
         .querySelector('button[aria-label="Close media preview"]')
         .click();
       await until(() => !viewer());
+      if (reopenSidebar) {
+        navigationToggle.click();
+        await until(
+          () => navigationToggle.getAttribute("aria-expanded") === "false",
+        );
+      }
       row("Media and Docs").click();
       await until(() =>
         pane().querySelector(".conversation-media-grid button"),

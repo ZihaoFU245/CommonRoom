@@ -452,7 +452,11 @@ Omitting `kind` (or using `kind=all`) returns both. Current conversation access 
 checked on every request, including ETag revalidation. The browser loads the
 recent media strip in Chat Info and loads documents when the Docs tab is opened.
 The Docs tab opens recognized PDFs in a browser tab through the authorized
-media cache and renders Markdown previews with raw HTML disabled.
+media cache and renders Markdown previews with raw HTML disabled. Recognized
+text, source, and configuration files up to 1 MiB are decoded as UTF-8 and
+displayed literally, including HTML source. For octet-stream uploads the viewer
+uses common text extensions and filenames to offer a preview, then checks the
+decoded content before displaying it.
 
 The client sends the file directly to `upload.url` with the returned headers and
 without chat cookies. The browser sets Content-Length from the selected file;

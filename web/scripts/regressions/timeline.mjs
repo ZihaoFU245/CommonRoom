@@ -896,6 +896,12 @@ export async function timelineRegressions() {
           );
         }
         await until(() => button("Jump to bottom ↓"));
+        tests.querySelector(".conversation-info-trigger").click();
+        await until(() => tests.querySelector(".conversation-info"));
+        await until(() => !button("Jump to bottom ↓"));
+        tests.querySelector(".conversation-info-header > button").click();
+        await until(() => !tests.querySelector(".conversation-info"));
+        await until(() => button("Jump to bottom ↓"));
         button("Jump to bottom ↓").click();
         await until(
           () => rowOffset(300) < viewport.clientHeight && rowOffset(300) > -100,

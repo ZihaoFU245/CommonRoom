@@ -651,20 +651,28 @@
   margin-left: auto;
   font-size: 1.5rem;
 }
-.conversation {
-  --message-gutter: 38px;
+.conversation-pane {
   position: absolute;
   inset: 0 0 auto auto;
   height: var(--app-height, 100%);
   background: var(--paper);
-  flex: none;
   width: 100%;
+}
+.navigation-open .conversation-pane {
+  width: calc(100% - 280px);
+}
+.conversation {
+  --message-gutter: 38px;
+
+  position: absolute;
+  inset: 0;
+  background: var(--paper);
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
-.navigation-open .conversation {
-  width: calc(100% - 280px);
+.conversation[data-info-covered] {
+  visibility: hidden;
 }
 .chat-header {
   min-height: var(--chat-header-height);
@@ -816,7 +824,7 @@
     width: 100%;
     border: 0;
   }
-  .mobile-conversation-list .conversation {
+  .mobile-conversation-list .conversation-pane {
     visibility: hidden;
   }
   .sidebar-heading,
