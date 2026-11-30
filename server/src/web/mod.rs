@@ -1,4 +1,5 @@
 pub(crate) mod admission;
+mod attachments;
 pub(crate) mod auth;
 pub(crate) mod avatars;
 mod client_metrics;
@@ -258,6 +259,10 @@ pub fn router(app: App) -> Router {
             post(avatars::complete),
         )
         .route(path("/api/avatars/{id}/file"), get(avatars::download))
+        .route(
+            path("/api/media"),
+            get(attachments::list).layer(axum::Extension(attachments::Cache::default())),
+        )
         .route(path("/api/media/config"), get(media::config))
         .route(path("/api/media/resolve"), post(media_resolve::resolve))
         .route(path("/api/library"), get(library::list))

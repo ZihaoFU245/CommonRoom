@@ -512,6 +512,11 @@ export function Chat({
     focusControl(input.current);
   });
   const handleLoadSequence = useEvent(loadSequence);
+  const [mediaJump, setMediaJump] = useState<{
+    view: string;
+    sequence: number;
+  }>();
+  const finishMediaJump = useEvent(() => setMediaJump(undefined));
   const previousScroll = useRef<{ view: string; top: number } | null>(null);
   const handleScroll = useEvent(() => {
     const element = historyElement.current;
@@ -741,6 +746,12 @@ export function Chat({
                 onReply={handleReply}
                 onDelete={handleDelete}
                 loadSequence={handleLoadSequence}
+                mediaJump={
+                  conversationDisplayed && mediaJump?.view === selected
+                    ? mediaJump
+                    : undefined
+                }
+                onMediaJumpHandled={finishMediaJump}
                 virtualTimeline={virtualTimeline}
                 historyElement={historyElement}
                 end={end}
@@ -826,7 +837,11 @@ export function Chat({
             page={room && infoContact && !contact ? undefined : infoPage}
             onOpenPage={openConversationInfoPage}
             onBack={backFromConversationInfoPage}
-            onClose={closeConversationInfo}
+            onClose={() => closeConversationInfo()}
+            onJumpToMessage={(sequence, fromMediaPage) => {
+              setMediaJump({ view: selected, sequence });
+              closeConversationInfo(fromMediaPage);
+            }}
             onExit={finishConversationExit}
             onCommand={commands.accountCommand}
             onNameColorChange={changeNameColor}

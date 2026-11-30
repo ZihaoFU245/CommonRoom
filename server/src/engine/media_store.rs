@@ -18,6 +18,20 @@ impl Engine {
     }
 }
 impl MediaStore {
+    pub(crate) async fn attachment_shares(
+        &self,
+        conversation: &str,
+        before: (i64, &str),
+        at: u64,
+        count: i64,
+        kind: &str,
+    ) -> Result<Vec<database::AttachmentShare>, EngineError> {
+        Ok(self
+            .database
+            .attachment_shares(conversation, before, at, count, kind)
+            .await?)
+    }
+
     pub(crate) async fn read_batch(
         &self,
         ids: &[String],

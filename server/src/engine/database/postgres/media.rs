@@ -1,5 +1,5 @@
 //! Postgres upload lifecycle, quota coordination and cleanup claims.
-use super::super::media::{MediaRead, ReadColumns, decode_read};
+use super::super::media::{AttachmentColumns, MediaRead, ReadColumns, decode_read};
 use super::super::{
     Error, Result,
     history::unsigned,
@@ -9,6 +9,44 @@ use super::super::{
 };
 use crate::engine::media::Media;
 use sqlx::PgConnection;
+
+const ATTACHMENT_SHARES_SQL: &str = "
+    SELECT refs.media_id, files.json::jsonb ->> 'filename', files.json::jsonb ->> 'content_type',
+           msg.projection ->> 'from',
+           files.size, refs.sequence, CAST(msg.projection ->> 'time' AS BIGINT), files.expires
+    FROM message_media AS refs
+    JOIN media AS files ON files.id = refs.media_id
+    JOIN messages AS msg ON msg.conversation = refs.conversation AND msg.sequence = refs.sequence
+    WHERE refs.conversation = $1 AND (refs.sequence, refs.media_id) < ($2, $3)
+      AND files.conversation = refs.conversation
+      AND files.ready = 1 AND files.deleting = 0 AND files.deleted = 0
+      AND (files.expires IS NULL OR files.expires > $4)
+      AND ($6 = 'all' OR (
+          files.json::jsonb ->> 'content_type' LIKE 'image/%'
+          OR files.json::jsonb ->> 'content_type' LIKE 'video/%'
+          OR files.json::jsonb ->> 'content_type' LIKE 'audio/%'
+      ) = ($6 = 'media'))
+    ORDER BY refs.sequence DESC, refs.media_id DESC
+    LIMIT $5";
+
+pub(in crate::engine::database) async fn attachment_shares(
+    db: &mut PgConnection,
+    conversation: &str,
+    (sequence, media_id): (i64, &str),
+    at: i64,
+    count: i64,
+    kind: &str,
+) -> Result<Vec<AttachmentColumns>> {
+    Ok(sqlx::query_as(ATTACHMENT_SHARES_SQL)
+        .bind(conversation)
+        .bind(sequence)
+        .bind(media_id)
+        .bind(at)
+        .bind(count)
+        .bind(kind)
+        .fetch_all(db)
+        .await?)
+}
 
 pub(crate) const TOMBSTONES_SQL: &str = "DELETE FROM media WHERE deleted=1 AND staging_clean=1 AND created<$1 AND (conversation!='@library' OR ready=0 OR NOT EXISTS(SELECT 1 FROM library_owners WHERE media_id=media.id)) AND NOT EXISTS(SELECT 1 FROM message_media WHERE media_id=media.id) AND ('/api/avatars/'||media.id||'/file') NOT IN (SELECT ((projection #> '{metadata}') -> '@global' ->> 'avatar') FROM entities WHERE kind='account' AND ((projection #> '{metadata}') -> '@global' ->> 'avatar') IS NOT NULL)";
 pub(crate) const STARTUP_CLEANUP_SQL: &str = "UPDATE media SET deleting=1,cleanup_attempt=0 WHERE deleted=0 AND (deleting=1 OR unreferenced<=$1) AND (conversation!='@library' OR ready=0 OR (expires IS NULL AND NOT EXISTS(SELECT 1 FROM library_owners WHERE media_id=media.id))) AND NOT EXISTS(SELECT 1 FROM message_media WHERE media_id=media.id) AND ('/api/avatars/'||media.id||'/file') NOT IN (SELECT ((projection #> '{metadata}') -> '@global' ->> 'avatar') FROM entities WHERE kind='account' AND ((projection #> '{metadata}') -> '@global' ->> 'avatar') IS NOT NULL)";

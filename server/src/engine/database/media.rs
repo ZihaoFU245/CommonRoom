@@ -2,6 +2,35 @@
 use super::{Backend, Error, Result, metadata::WriteResult};
 use crate::engine::media::Media;
 
+#[derive(serde::Serialize)]
+pub(crate) struct AttachmentShare {
+    pub media_id: String,
+    pub filename: String,
+    pub content_type: String,
+    pub sender: String,
+    pub size: u64,
+    pub message_sequence: u64,
+    pub sent_at: u64,
+    pub expires_at: Option<u64>,
+}
+
+pub(super) type AttachmentColumns = (String, String, String, String, i64, i64, i64, Option<i64>);
+
+fn attachment_share(row: AttachmentColumns) -> Result<AttachmentShare> {
+    use super::history::unsigned;
+    let (media_id, filename, content_type, sender, size, sequence, sent_at, expires) = row;
+    Ok(AttachmentShare {
+        media_id,
+        filename,
+        content_type,
+        sender,
+        size: unsigned(size)?,
+        message_sequence: unsigned(sequence)?,
+        sent_at: unsigned(sent_at)?,
+        expires_at: expires.map(unsigned).transpose()?,
+    })
+}
+
 #[derive(Clone)]
 pub(crate) struct MediaRead {
     pub(crate) media: Media,
@@ -125,6 +154,34 @@ impl super::Connection {
     }
 }
 impl super::Handle {
+    pub(crate) async fn attachment_shares(
+        &self,
+        conversation: &str,
+        before: (i64, &str),
+        at: u64,
+        count: i64,
+        kind: &str,
+    ) -> Result<Vec<AttachmentShare>> {
+        let at = super::message::number(at)?;
+        let mut session = self.acquire_read().await?;
+        let result = match session.backend.get_mut() {
+            Backend::Sqlite(db) => {
+                super::sqlite::media::attachment_shares(db, conversation, before, at, count, kind)
+                    .await
+            }
+            Backend::Postgres(db) => {
+                super::postgres::media::attachment_shares(db, conversation, before, at, count, kind)
+                    .await
+            }
+            Backend::Closed => Err(Error::RestartRequired),
+        };
+        session
+            .checked(result)?
+            .into_iter()
+            .map(attachment_share)
+            .collect()
+    }
+
     pub(crate) async fn media_reads(
         &self,
         ids: &[String],

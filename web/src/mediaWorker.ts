@@ -7,6 +7,7 @@ import {
 } from "./api/clientMetricSchema.ts";
 import { MediaCache } from "./features/conversation/mediaCache.ts";
 import { mediaFileUrl, mediaRequestUrl } from "./api/mediaFile.ts";
+import { inlinePdf } from "./api/pdfPreview.ts";
 import {
   isPushPayload,
   notificationTagPrefix,
@@ -276,16 +277,17 @@ self.addEventListener("fetch", (event) => {
   const url = mediaRequestUrl(event.request, self.registration.scope);
   if (url) {
     const metrics = metricClients.get(event.clientId);
-    event.respondWith(
-      media.respond(
-        event.request,
-        url,
-        (work) => event.waitUntil(work),
-        true,
-        metrics && metrics.base === mediaFileUrl(url.href)?.base
-          ? metrics.observe
-          : undefined,
-      ),
+    const pdf = url.searchParams.get("preview") === "pdf";
+    if (pdf) url.search = "";
+    const response = media.respond(
+      pdf ? new Request(url, { signal: event.request.signal }) : event.request,
+      url,
+      (work) => event.waitUntil(work),
+      true,
+      metrics && metrics.base === mediaFileUrl(url.href)?.base
+        ? metrics.observe
+        : undefined,
     );
+    event.respondWith(pdf ? response.then(inlinePdf) : response);
   }
 });

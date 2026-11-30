@@ -21,6 +21,11 @@ import {
 import type { LibraryAction, LibraryView } from "./library.ts";
 import { isUploadTicket, isCompletedMedia, isMediaConfig } from "./media.ts";
 import {
+  attachmentPages,
+  isAttachmentPage,
+  type AttachmentListKind,
+} from "./attachmentShares.ts";
+import {
   isSnapshot,
   isHistory,
   isOk,
@@ -109,6 +114,7 @@ async function request<T>(
     phase = "status";
     cancellation.signal.throwIfAborted();
     if (response.status === 401) {
+      attachmentPages.clear();
       mediaConfigCache.clear();
       invalidateMedia(undefined, true).catch((error: unknown) => {
         console.error("Session media invalidation failed", error);
@@ -378,6 +384,7 @@ export const api = {
   },
   session: () => request("session", isOk),
   login: async (username: string, password: string) => {
+    attachmentPages.clear();
     mediaConfigCache.clear();
     await invalidateMedia(undefined, true);
     const result = await request("login", isOk, { username, password });
@@ -388,12 +395,23 @@ export const api = {
   register: (username: string, password: string, invite: string) =>
     request("register", isOk, { username, password, invite }),
   logout: async () => {
+    attachmentPages.clear();
     mediaConfigCache.clear();
     await invalidateMedia(undefined, true);
     const result = await request("logout", isOk, {});
     mediaConfigCache.clear();
     await invalidateMedia(undefined, true);
     return result;
+  },
+  attachmentShares: (
+    view: string,
+    cursor: string | null,
+    signal: AbortSignal,
+    kind: AttachmentListKind,
+  ) => {
+    const query = new URLSearchParams({ view, kind });
+    if (cursor) query.set("cursor", cursor);
+    return request(`media?${query}`, isAttachmentPage, undefined, signal);
   },
   history: (
     view: string,

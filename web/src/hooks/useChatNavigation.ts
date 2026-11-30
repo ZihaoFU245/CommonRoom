@@ -48,7 +48,9 @@ function infoRoomEntry() {
 function conversationInfoPage(
   value: string | null,
 ): ConversationInfoPage | undefined {
-  return value === "notifications" || value === "appearance"
+  return value === "notifications" ||
+    value === "appearance" ||
+    value === "media"
     ? value
     : undefined;
 }
@@ -291,7 +293,7 @@ export function useChatNavigation({
     if (narrow) setMobileHome(true);
     else setSelected(next);
   });
-  function closeConversationInfo() {
+  function closeConversationInfo(fromSubpage = false) {
     const fallback = () => {
       const params = routeParams();
       params.delete("info");
@@ -305,7 +307,12 @@ export function useChatNavigation({
       setInfoPage(undefined);
       setInfoContact(null);
     };
-    if (historyEntry().commonroomFromConversation === true) goBack(1, fallback);
+    const entry = historyEntry();
+    if (entry.commonroomFromConversation === true)
+      goBack(
+        fromSubpage && entry.commonroomFromInfo === true ? 2 : 1,
+        fallback,
+      );
     else fallback();
   }
   // Browser traversal restores the destination and only replaces legacy or renamed routes.

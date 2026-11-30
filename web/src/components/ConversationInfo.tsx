@@ -12,7 +12,10 @@ import exitIcon from "../assets/info-exit.svg";
 import notificationsIcon from "../assets/info-notifications.svg";
 import cameraAdd from "../assets/camera-add.svg";
 import messageIcon from "../assets/pen-new-square-svgrepo-com.svg";
+import fileSearchIcon from "../assets/file-search-alt-svgrepo-com.svg";
 import { api } from "../api/client.ts";
+import type { AttachmentShare } from "../api/attachmentShares.ts";
+import { serverBaseUrl } from "../api/server.ts";
 import type { Acknowledgement, Room, Snapshot } from "../api/protocol.ts";
 import {
   canSetRoomDisplayName,
@@ -30,6 +33,12 @@ import { ChatActionIcon } from "./ChatSwipeRow.tsx";
 import { PickerIcon } from "./PickerIcon.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { ConversationAvatar } from "./ConversationAvatar.tsx";
+import {
+  ConversationMedia,
+  RecentMedia,
+  useAttachmentFeed,
+} from "./ConversationMedia.tsx";
+import { ConversationMediaViewer } from "./ConversationMediaViewer.tsx";
 import { CopyUsername } from "./CopyUsername.tsx";
 import { RoomTitleEditor } from "./RoomTitleEditor.tsx";
 import { EditableName } from "./EditableName.tsx";
@@ -190,7 +199,7 @@ function ConversationMembers({
   );
 }
 
-export type ConversationInfoPage = "notifications" | "appearance";
+export type ConversationInfoPage = "notifications" | "appearance" | "media";
 
 function SettingsIcon({ src }: { src: string }) {
   return (
@@ -316,6 +325,7 @@ export function ConversationInfo({
   onContact,
   onCommand,
   onNameColorChange,
+  onJumpToMessage,
 }: {
   heading: RefObject<HTMLHeadingElement>;
   state: Snapshot;
@@ -338,6 +348,7 @@ export function ConversationInfo({
     color: NameColor | null,
     room: string | null,
   ) => Promise<void>;
+  onJumpToMessage: (sequence: number, fromMediaPage: boolean) => void;
 }) {
   const names = useContext(DisplayNamesContext);
   const direct = peer !== null || selected.startsWith("@private:");
@@ -355,15 +366,37 @@ export function ConversationInfo({
   const canSetColor = roomChat && showNameColors && canSetRoomNameColor(room);
 
   const canNotify = Boolean(id && (roomChat || peer));
+  const canBrowseMedia = Boolean(id && !onBackToRoom);
+  const mediaCacheKey = JSON.stringify([
+    serverBaseUrl(),
+    state.sync?.instance,
+    state.account_access.id,
+    state.policy_revision,
+    id,
+  ]);
   const canAppearance = Boolean(canSetName || canSetColor);
   const canExit =
     roomChat && (room.is_member ?? room.members.includes(state.username));
   const activePage =
-    page === "notifications" && canNotify
+    (page === "notifications" && canNotify) ||
+    (page === "media" && canBrowseMedia) ||
+    (page === "appearance" && canAppearance)
       ? page
-      : page === "appearance" && canAppearance
-        ? page
-        : undefined;
+      : undefined;
+  const media = useAttachmentFeed(
+    selected,
+    mediaCacheKey,
+    "media",
+    canBrowseMedia && (!activePage || activePage === "media"),
+  );
+  const [preview, setPreview] = useState<{
+    key: string;
+    file: AttachmentShare;
+  }>();
+  const previewFile = preview?.key === mediaCacheKey ? preview.file : undefined;
+  const openMedia = (file: AttachmentShare) =>
+    setPreview({ key: mediaCacheKey, file });
+  const mediaRow = useRef<HTMLButtonElement>(null);
   const notificationsRow = useRef<HTMLButtonElement>(null);
   const notificationReset = useRef<HTMLDialogElement>(null);
   const appearanceReset = useRef<HTMLDialogElement>(null);
@@ -385,8 +418,12 @@ export function ConversationInfo({
     if (activePage) focusControl(heading.current, { preventScroll: true });
     else if (previous)
       focusControl(
-        (previous === "notifications" ? notificationsRow : appearanceRow)
-          .current,
+        (previous === "media"
+          ? mediaRow
+          : previous === "notifications"
+            ? notificationsRow
+            : appearanceRow
+        ).current,
         { preventScroll: true },
       );
   }, [activePage, heading]);
@@ -483,11 +520,13 @@ export function ConversationInfo({
             ? "Notifications"
             : activePage === "appearance"
               ? "Appearance"
-              : direct
-                ? "Contact info"
-                : "Room info"}
+              : activePage === "media"
+                ? "Media and Docs"
+                : direct
+                  ? "Contact info"
+                  : "Room info"}
         </h1>
-        {activePage && (
+        {activePage && activePage !== "media" && (
           <button
             type="button"
             class="conversation-settings-reset"
@@ -578,6 +617,22 @@ export function ConversationInfo({
             />
           )}
 
+          {canBrowseMedia && (
+            <section class="conversation-info-group">
+              <h3>Medias</h3>
+              <button
+                class="conversation-settings-row"
+                type="button"
+                ref={mediaRow}
+                onClick={() => onOpenPage("media")}
+              >
+                <SettingsIcon src={fileSearchIcon} />
+                <span>Media and Docs</span>
+                <Chevron />
+              </button>
+              {!activePage && <RecentMedia feed={media} onOpen={openMedia} />}
+            </section>
+          )}
           {(onPin || canNotify || canAppearance || canExit) && (
             <section class="conversation-info-group">
               <h3>Settings</h3>
@@ -634,6 +689,15 @@ export function ConversationInfo({
       {activePage && (
         <div class="conversation-info-scroll" key={activePage}>
           <div class="conversation-info-content conversation-settings-page">
+            {activePage === "media" && (
+              <ConversationMedia
+                key={`${mediaCacheKey}:${selected}`}
+                view={selected}
+                cacheKey={mediaCacheKey}
+                media={media}
+                onOpen={openMedia}
+              />
+            )}
             {activePage === "notifications" && id && (
               <NotificationDefaults
                 key={id}
@@ -695,6 +759,18 @@ export function ConversationInfo({
             )}
           </div>
         </div>
+      )}
+      {canBrowseMedia && previewFile && (
+        <ConversationMediaViewer
+          key={`${previewFile.message_sequence}:${previewFile.media_id}`}
+          file={previewFile}
+          avatar={state.avatars?.[previewFile.sender]}
+          onClose={() => setPreview(undefined)}
+          onJump={(sequence) => {
+            setPreview(undefined);
+            onJumpToMessage(sequence, activePage === "media");
+          }}
+        />
       )}
     </section>
   );

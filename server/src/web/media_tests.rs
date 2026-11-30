@@ -515,6 +515,277 @@ async fn postgres_native_media_http_and_cleanup_keep_quota_permissions_and_priva
     contract(app, db, true).await;
 }
 
+async fn shared_media_contract(
+    mut app: App,
+    db: crate::engine::database::Connection,
+    postgres: bool,
+) {
+    let (storage, server) = storage_server().await;
+    app.media = Some(storage);
+    let room = {
+        let mut engine = app.engine().unwrap();
+        engine
+            .execute(Some("alice"), None, "/room new files")
+            .unwrap();
+        engine.execute(None, None, "/room add bob #files").unwrap();
+        engine.data.rooms["files"].id.clone()
+    };
+    async fn upload(app: &App, conversation: &str, filename: &str) -> String {
+        let (status, ticket) = request(
+            app,
+            "alice",
+            "POST",
+            "/api/media/uploads",
+            json!({"conversation_id":conversation,"filename":filename,"size":8}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{ticket}");
+        let id = ticket["media_id"].as_str().unwrap();
+        let (status, result) = request(
+            app,
+            "alice",
+            "POST",
+            &format!("/api/media/uploads/{id}/complete"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        id.to_owned()
+    }
+    async fn send(app: &App, room: Option<&str>, text: String) {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, "chat_session=alice".parse().unwrap());
+        crate::web::commands::execute_input(
+            app,
+            &headers,
+            "alice",
+            &crate::web::commands::Input {
+                id: 1,
+                room: room.map(str::to_owned),
+                text,
+                markdown: true,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    async fn list(
+        router: &Router,
+        user: &str,
+        path: &str,
+        tag: Option<&str>,
+    ) -> (StatusCode, String, serde_json::Value) {
+        let mut req = Request::builder()
+            .uri(path)
+            .header(header::COOKIE, format!("chat_session={user}"))
+            .header(header::ORIGIN, "http://localhost:5173");
+        if let Some(tag) = tag {
+            req = req.header(header::IF_NONE_MATCH, tag);
+        }
+        let response = router
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let tag = response
+            .headers()
+            .get(header::ETAG)
+            .map_or("", |tag| tag.to_str().unwrap())
+            .to_owned();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        if status == StatusCode::NOT_MODIFIED {
+            assert!(bytes.is_empty());
+        }
+        (
+            status,
+            tag,
+            serde_json::from_slice(&bytes).unwrap_or_default(),
+        )
+    }
+    let first = upload(&app, &room, "first.png").await;
+    let second = upload(&app, &room, "second.pdf").await;
+    db.execute(
+        if postgres {
+            "UPDATE media SET json=jsonb_set(json::jsonb,'{content_type}',to_jsonb('application/pdf'::text))::text WHERE id=$1"
+        } else {
+            "UPDATE media SET json=json_set(json,'$.content_type','application/pdf') WHERE id=?1"
+        },
+        crate::engine::database::params![second],
+    ).unwrap();
+    let unpublished = upload(&app, &room, "unpublished.png").await;
+    let library = upload(&app, "@library", "sticker.png").await;
+    let direct = upload(&app, "@direct:bob", "direct.png").await;
+    let link = |id: &str| format!("![photo](/api/media/{id}/file)");
+    let sent_at = crate::engine::media::timestamp();
+    send(
+        &app,
+        Some("files"),
+        format!("{} {} {}", link(&first), link(&second), link(&library)),
+    )
+    .await;
+    send(&app, Some("files"), "Text between shares".into()).await;
+    send(&app, Some("files"), link(&first)).await;
+    send(&app, None, format!("/tell bob {}", link(&direct))).await;
+
+    let router = router(app.clone());
+    let room_path = "/api/media?view=files&limit=2";
+    let (status, tag, page) = list(&router, "bob", room_path, None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["media_id"], first);
+    assert_eq!(items[0]["filename"], "first.png");
+    assert_eq!(items[0]["content_type"], "image/png");
+    assert_eq!(items[0]["sender"], "alice");
+    assert_eq!(items[0]["size"], 8);
+    assert!(items[0]["sent_at"].as_u64().unwrap() >= sent_at);
+    assert!(
+        items[0]["message_sequence"].as_u64().unwrap()
+            > items[1]["message_sequence"].as_u64().unwrap()
+    );
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let (_, _, older) = list(
+        &router,
+        "bob",
+        &format!("{room_path}&cursor={cursor}"),
+        None,
+    )
+    .await;
+    let older_items = older["items"].as_array().unwrap();
+    assert_eq!(older_items.len(), 1);
+    assert_eq!(
+        older_items[0]["message_sequence"],
+        items[1]["message_sequence"]
+    );
+    let pair = [
+        items[1]["media_id"].as_str().unwrap(),
+        older_items[0]["media_id"].as_str().unwrap(),
+    ];
+    assert!(pair.contains(&first.as_str()) && pair.contains(&second.as_str()));
+    assert!(!pair.contains(&library.as_str()) && !pair.contains(&unpublished.as_str()));
+    assert!(older["next_cursor"].is_null());
+    assert!(!tag.is_empty());
+    assert_eq!(
+        list(&router, "bob", room_path, Some(&tag)).await.0,
+        StatusCode::NOT_MODIFIED
+    );
+    assert_eq!(
+        list(&router, "carol", room_path, Some(&tag)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        list(&router, "bob", "/api/media?view=files&cursor=bad", None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, _, files) = list(
+        &router,
+        "bob",
+        "/api/media?view=files&kind=docs&limit=2",
+        None,
+    )
+    .await;
+    assert_eq!(files["items"].as_array().unwrap().len(), 1);
+    assert_eq!(files["items"][0]["media_id"], second);
+    assert_eq!(files["items"][0]["content_type"], "application/pdf");
+    assert!(files["next_cursor"].is_null());
+    let (_, _, files) = list(
+        &router,
+        "bob",
+        "/api/media?view=files&kind=media&limit=2",
+        None,
+    )
+    .await;
+    let items = files["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|item| item["media_id"] == first));
+    assert!(files["next_cursor"].is_null());
+
+    let (_, direct_tag, dm) = list(&router, "bob", "/api/media?view=%40direct%3Aalice", None).await;
+    assert_eq!(dm["items"].as_array().unwrap().len(), 1);
+    assert_eq!(dm["items"][0]["media_id"], direct);
+    assert_eq!(
+        list(
+            &router,
+            "alice",
+            "/api/media?view=%40direct%3Abob",
+            Some(&direct_tag)
+        )
+        .await
+        .0,
+        StatusCode::NOT_MODIFIED
+    );
+
+    // Expiry invalidates a warm page even without a conversation write.
+    let expiry = crate::engine::media::timestamp() + 2;
+    db.execute(
+        if postgres {
+            "UPDATE media SET expires=$2 WHERE id=$1"
+        } else {
+            "UPDATE media SET expires=?2 WHERE id=?1"
+        },
+        crate::engine::database::params![direct, expiry],
+    )
+    .unwrap();
+    let direct_path = "/api/media?view=%40direct%3Aalice&limit=1";
+    let (_, before_expiry, dm) = list(&router, "bob", direct_path, None).await;
+    assert_eq!(dm["items"][0]["expires_at"], expiry);
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let (status, after_expiry, empty) =
+        list(&router, "bob", direct_path, Some(&before_expiry)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(after_expiry, before_expiry);
+    assert_eq!(empty, json!({"items":[],"next_cursor":null}));
+
+    let (message_id, original_tag) = {
+        let (_, refetched_tag, _) = list(&router, "alice", room_path, None).await;
+        let (_, history) =
+            request(&app, "alice", "GET", "/api/history?view=files", json!(null)).await;
+        (
+            history["messages"].as_array().unwrap().last().unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            refetched_tag,
+        )
+    };
+    send(&app, Some("files"), format!("/retract {message_id}")).await;
+    let (status, new_tag, after_retract) =
+        list(&router, "bob", room_path, Some(&original_tag)).await;
+    assert_eq!(status, StatusCode::OK, "{after_retract}");
+    assert_ne!(new_tag, original_tag);
+    assert!(after_retract["next_cursor"].is_null());
+    app.engine()
+        .unwrap()
+        .execute(None, None, "/room kick bob #files")
+        .unwrap();
+    assert_eq!(
+        list(&router, "bob", room_path, Some(&new_tag)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn shared_media_pages() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("chat.sqlite");
+    let app = app(Engine::open(&path).unwrap());
+    let db = crate::engine::database::Connection::open(path).unwrap();
+    shared_media_contract(app, db, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
+async fn postgres_shared_media_pages() {
+    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let app = app(Engine::open_postgres(&fixture.url).unwrap());
+    let db = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    shared_media_contract(app, db, true).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_cancelled_media_reservation_releases_engine_and_orders_revocation() {

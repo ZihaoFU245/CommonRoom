@@ -6,6 +6,7 @@ import {
   mediaDownloadUrl,
   mediaRequestUrl,
 } from "../src/api/mediaFile.ts";
+import { inlinePdf } from "../src/api/pdfPreview.ts";
 
 test("managed file identity preserves API origin and deployment while excluding unrelated URLs", () => {
   const id = "d5cd8a44-d8b7-4c63-91fe-3cc63f106178";
@@ -61,6 +62,19 @@ test("download navigation uses the UI cache scope and cannot become an image or 
     destination: "document",
   };
   assert.equal(mediaRequestUrl(request, base)?.href, `${file}?download=true`);
+  const preview = mediaDownloadUrl(file, base, true);
+  assert.equal(
+    mediaRequestUrl({ ...request, url: preview }, base)?.href,
+    `${file}?preview=pdf`,
+  );
+  assert.equal(
+    mediaRequestUrl({ ...request, url: preview, destination: "iframe" }, base),
+    null,
+  );
+  assert.equal(
+    mediaRequestUrl({ ...request, url: `${file}?preview=pdf` }, base)?.href,
+    file,
+  );
   for (const change of [
     { destination: "image" },
     { destination: "iframe" },
@@ -78,5 +92,53 @@ test("download navigation uses the UI cache scope and cannot become an image or 
     const route = new URL(url);
     route.searchParams.set("file", target);
     assert.equal(mediaRequestUrl({ ...request, url: route.href }, base), null);
+  }
+});
+
+test("PDF previews accept recognized PDF bytes and reject other documents", async () => {
+  const chunks = ["%P", "DF-1.7\n", "file content"];
+  const body = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks)
+        controller.enqueue(new TextEncoder().encode(chunk));
+      controller.close();
+    },
+  });
+  const pdf = await inlinePdf(
+    new Response(body, {
+      headers: { "Content-Type": "application/octet-stream" },
+    }),
+  );
+  assert.equal(pdf.headers.get("Content-Type"), "application/pdf");
+  assert.equal(pdf.headers.get("Content-Disposition"), "inline");
+  assert.equal(await pdf.text(), chunks.join(""));
+  const rejected = await inlinePdf(
+    new Response("<h1>HTML attachment</h1>", {
+      headers: { "Content-Type": "application/pdf" },
+    }),
+  );
+  assert.equal(rejected.status, 415);
+  assert.match(rejected.headers.get("Content-Type"), /^text\/plain/u);
+});
+
+test("rejecting a preview does not wait for the cache's stream branch", async () => {
+  let source;
+  const [preview, cache] = new ReadableStream({
+    start(controller) {
+      source = controller;
+      controller.enqueue(new TextEncoder().encode("plain text"));
+    },
+  }).tee();
+  let status;
+  const result = inlinePdf(new Response(preview)).then((response) => {
+    status = response.status;
+  });
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(status, 415);
+  } finally {
+    source.close();
+    await cache.cancel();
+    await result;
   }
 });

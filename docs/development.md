@@ -258,8 +258,10 @@ open Contact info, then use Back to room info to return to the member list.
 Use Message in Contact info or the member row’s chevron to open a private chat,
 including with your own account. Select the @username in Contact info to copy it.
 The pen icon renames
-the room when permitted. Select a private peer’s photo to enlarge it. Info also
-provides Settings rows for pinning and for opening the conversation’s Notifications
+the room when permitted. Select a private peer’s photo to enlarge it. Medias shows
+recent attachments. Select a preview to open it, download it, or jump to the
+message that shared it. Media and Docs opens the full Media gallery and Docs
+list. Info also provides Settings rows for pinning and the conversation’s Notifications
 and Appearance pages where available. A contact can be pinned once it has an
 entry in the chat list. In Notifications, use the header reset
 button and confirm to restore the conversation's global defaults. In Appearance,

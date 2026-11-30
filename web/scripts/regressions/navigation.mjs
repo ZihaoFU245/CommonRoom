@@ -997,6 +997,29 @@ export async function conversationNavigationRegressions() {
     api.preferences = save;
     const originalSetDisplayName = api.setDisplayName;
     const originalColor = api.color;
+    const originalMedia = api.attachmentShares;
+    const mediaViews = [];
+    api.attachmentShares = async (view, _after, _signal, kind) => {
+      mediaViews.push([view, kind]);
+      return {
+        items:
+          view === "alpha" && kind === "media"
+            ? [
+                {
+                  media_id: "d5cd8a44-d8b7-4c63-91fe-3cc63f106178",
+                  filename: "Room recording.mp3",
+                  sender: "bob",
+                  content_type: "audio/mpeg",
+                  size: 924,
+                  message_sequence: 25,
+                  sent_at: 1784000000,
+                  expires_at: null,
+                },
+              ]
+            : [],
+        next_cursor: null,
+      };
+    };
     const displayNames = [];
     const nameColors = [];
     api.setDisplayName = async (name, room) => {
@@ -1098,6 +1121,44 @@ export async function conversationNavigationRegressions() {
       const roomPadding = parseFloat(
         getComputedStyle(pane().querySelector(".conversation-info-hero"))
           .paddingBlockStart,
+      );
+      await until(() => mediaViews.length === 1);
+      const mediaSection = row("Media and Docs").closest("section");
+      check(
+        mediaSection.querySelector("h3").textContent === "Medias" &&
+          mediaSection.previousElementSibling.querySelector("h3")
+            .textContent === "Members" &&
+          mediaSection.nextElementSibling.querySelector("h3").textContent ===
+            "Settings",
+        "Medias sits between Members and Settings",
+      );
+      const recentFile = () =>
+        mediaSection.querySelector(".conversation-media-strip button");
+      await until(recentFile);
+      recentFile().click();
+      const viewer = () => pane()?.querySelector(".conversation-media-viewer");
+      await until(() => viewer()?.open);
+      check(
+        viewer().querySelector("strong").textContent === "Room Bob",
+        "the recent tile opens the viewer with the room display name",
+      );
+      viewer()
+        .querySelector('button[aria-label="Close media preview"]')
+        .click();
+      await until(() => !viewer());
+      row("Media and Docs").click();
+      await until(() =>
+        pane().querySelector(".conversation-media-grid button"),
+      );
+      check(
+        JSON.stringify(mediaViews) === JSON.stringify([["alpha", "media"]]),
+        "the preview and gallery share one room media request",
+      );
+      pane().querySelector('button[aria-label="Back to info"]').click();
+      await until(overview);
+      check(
+        document.activeElement === row("Media and Docs"),
+        "Back restores the Media and Docs button",
       );
       memberContact("bob").click();
       await until(contactInfo);
@@ -1627,6 +1688,17 @@ export async function conversationNavigationRegressions() {
         !row("Appearance") && !row("Exit group"),
         "DM omits room-only rows",
       );
+      await until(() => mediaViews.some(([view]) => view === "@direct:bob"));
+      row("Media and Docs").click();
+      await until(() => pane().textContent.includes("No shared media."));
+      check(
+        JSON.stringify(
+          mediaViews.filter(([view]) => view === "@direct:bob"),
+        ) === JSON.stringify([["@direct:bob", "media"]]),
+        "the preview and gallery share one direct media request",
+      );
+      pane().querySelector('button[aria-label="Back to info"]').click();
+      await until(contactInfo);
       row("Notifications").click();
       await until(replies);
       check(
@@ -1688,6 +1760,7 @@ export async function conversationNavigationRegressions() {
     } finally {
       render(null, tests);
       window.WebSocket = Socket;
+      api.attachmentShares = originalMedia;
       api.setDisplayName = originalSetDisplayName;
       api.color = originalColor;
       history.replaceState(null, "", url);

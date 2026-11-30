@@ -3,7 +3,17 @@ import type { RefObject } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { useEvent } from "./useEvent.ts";
 import type { VirtualTimelineHandle } from "./useVirtualTimeline.ts";
-import type { Reply } from "../api/protocol.ts";
+type JumpTarget = { id?: string; sequence?: number | undefined };
+
+function findTarget(entries: TimelineEntry[], target: JumpTarget) {
+  return entries.find(
+    (entry) =>
+      entry.kind === "message" &&
+      (target.id === undefined
+        ? entry.message.sequence === target.sequence
+        : entry.message.id === target.id),
+  );
+}
 
 export function useReplyJump(
   entries: TimelineEntry[],
@@ -16,7 +26,7 @@ export function useReplyJump(
 ) {
   // A reply can point outside the virtual window, so scroll the timeline to its
   // sequence and center the row once that window renders.
-  const pendingReply = useRef<string | null>(null);
+  const pendingReply = useRef<JumpTarget | null>(null);
   const highlight = useRef<Animation | null>(null);
   useLayoutEffect(() => {
     const reduced = globalThis.matchMedia("(prefers-reduced-motion: reduce)");
@@ -51,14 +61,12 @@ export function useReplyJump(
     );
     return true;
   });
-  const jumpToReply = useEvent((reply: Reply) => {
+  const jumpToReply = useEvent((target: JumpTarget) => {
     // A second click supersedes a jump whose history request is still pending.
     pendingReply.current = null;
-    const id = `message-${reply.id}`;
-    const entry = entries.find(
-      (entry) => entry.kind === "message" && entry.message.id === reply.id,
-    );
+    const entry = findTarget(entries, target);
     if (entry?.kind === "message") {
+      const id = `message-${entry.message.id}`;
       atBottom.current = false;
       virtualTimeline.current?.scrollToSequence(
         entry.message.sequence,
@@ -73,23 +81,20 @@ export function useReplyJump(
     }
     virtualTimeline.current?.cancelScroll?.();
     // The original is outside the loaded history; page around it by sequence.
-    if (reply.sequence === undefined || reply.sequence === 0) return;
+    if (!target.sequence) return;
     atBottom.current = false;
-    pendingReply.current = id;
-    loadSequence(reply.sequence);
+    pendingReply.current = target;
+    loadSequence(target.sequence);
   });
   useLayoutEffect(() => {
-    const id = pendingReply.current;
-    if (id === null) return;
-    if (reveal(id)) {
+    const target = pendingReply.current;
+    if (!target) return;
+    const entry = findTarget(entries, target);
+    if (entry?.kind !== "message") return;
+    if (reveal(`message-${entry.message.id}`)) {
       pendingReply.current = null;
       return;
     }
-    const entry = entries.find(
-      (entry) =>
-        entry.kind === "message" && `message-${entry.message.id}` === id,
-    );
-    if (entry?.kind !== "message") return;
     atBottom.current = false;
     virtualTimeline.current?.scrollToSequence(entry.message.sequence);
   }, [

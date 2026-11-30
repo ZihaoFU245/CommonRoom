@@ -54,7 +54,7 @@ Successful browser preflights advertise `Access-Control-Max-Age: 600`, allowing
 the browser to reuse method/header approval for ten minutes per URL and origin.
 Rejected preflights and actual API responses do not advertise this lifetime.
 Successful browser reads of `/api/me`, `/api/history`, `/api/bot-commands`,
-`/api/library` and `/api/media/config` use a content-derived weak `ETag` and
+`/api/library`, `/api/media` and `/api/media/config` use a content-derived weak `ETag` and
 `Cache-Control: private, no-cache`. Every revalidation checks the current
 origin, session and permissions. A matching `If-None-Match` returns a bodyless
 `304 Not Modified` with the cache headers. Representations vary by Origin and
@@ -432,10 +432,27 @@ quota/rate checks; rejected allocations leave no pair behind.
 | Endpoint | Request | Response |
 | --- | --- | --- |
 | `GET /api/media/config` | Authenticated same-origin request | `{enabled,max_size}` |
+| `GET /api/media?view=…` | Same view and read permission as history, optional `cursor`, `limit`, and `kind` | `{items,next_cursor}` |
 | `POST /api/media/uploads` | `{conversation_id,filename,size,hints?}` | `{media_id,upload:{method:"PUT",url,headers,expires_in}}` |
 | `POST /api/media/uploads/{id}/complete` | `{}` | `{media_id,path,filename,content_type,size}` |
 | `POST /api/media/uploads/{id}/abandon` | `{}` | `{ok:true}`; marks an owned unpublished upload for cleanup |
 | `GET /api/media/{id}/file` | Session plus current conversation read permission | 307 redirect to a 60-second signed GET; `no-store` |
+
+The media list returns one item per attachment reference in a retained room or
+direct message. It includes `media_id`, `filename`, `content_type`, `size`, `sender`,
+`message_sequence`, `sent_at` (the message's Unix timestamp in seconds), and
+`expires_at` (Unix seconds, or `null` for permanent files). It excludes expired
+or unavailable attachments, library assets, and unpublished uploads. The
+default page size is 30 eligible attachments, with a range of 1–100. Results
+are newest first by message sequence and descending media ID within a message.
+Pass the opaque `next_cursor` as `cursor` for older files. A null cursor means
+the end of the list. Keep the same `kind` while paging. `kind=media` includes
+image, video and audio MIME types. `kind=docs` includes other attachments.
+Omitting `kind` (or using `kind=all`) returns both. Current conversation access is
+checked on every request, including ETag revalidation. The browser loads the
+recent media strip in Chat Info and loads documents when the Docs tab is opened.
+The Docs tab opens recognized PDFs in a browser tab through the authorized
+media cache and renders Markdown previews with raw HTML disabled.
 
 The client sends the file directly to `upload.url` with the returned headers and
 without chat cookies. The browser sets Content-Length from the selected file;

@@ -32,11 +32,16 @@ export function mediaFileUrl(href: string, base?: string) {
 }
 
 /** Keep download navigations inside the UI worker's scope on every deployment. */
-export function mediaDownloadUrl(href: string, base: string): string {
+export function mediaDownloadUrl(
+  href: string,
+  base: string,
+  pdf = false,
+): string {
   const file = mediaFileUrl(href);
   if (file?.kind !== "media") throw new Error("Invalid attachment URL.");
   const route = new URL("media-download", base);
   route.searchParams.set("file", new URL(file.url.pathname, file.url).href);
+  if (pdf) route.searchParams.set("preview", "pdf");
   return route.href;
 }
 
@@ -53,10 +58,16 @@ export function mediaRequestUrl(
       return null;
     const file = mediaFileUrl(url.searchParams.get("file") ?? "");
     if (file?.kind !== "media") return null;
-    file.url.search = "?download=true";
+    file.url.search =
+      url.searchParams.get("preview") === "pdf"
+        ? "?preview=pdf"
+        : "?download=true";
     return file.url;
   }
-  return mediaFileUrl(url.href)?.url ?? null;
+  const file = mediaFileUrl(url.href);
+  if (file?.url.searchParams.has("preview"))
+    file.url.searchParams.delete("preview");
+  return file?.url ?? null;
 }
 
 export function isFileLink(

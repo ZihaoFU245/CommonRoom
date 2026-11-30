@@ -1,9 +1,16 @@
 import { mediaResolution } from "../../tests/helpers/mediaResolve.js";
 import { h, render } from "preact";
+import { useState } from "preact/hooks";
 import { MediaCache } from "../../src/features/conversation/mediaCache.ts";
 import { mediaStatusCache } from "../../src/features/conversation/mediaStatusCache.ts";
 import { ManagedAttachment } from "../../src/components/ManagedAttachment.tsx";
 import { CollapsibleMessage } from "../../src/components/CollapsibleMessage.tsx";
+import {
+  ConversationMedia,
+  RecentMedia,
+  useAttachmentFeed,
+} from "../../src/components/ConversationMedia.tsx";
+import { ConversationMediaViewer } from "../../src/components/ConversationMediaViewer.tsx";
 import { ExternalImage } from "../../src/components/ExternalImage.tsx";
 import { MarkdownContent } from "../../src/components/MarkdownContent.tsx";
 import { markdownNodes } from "../../src/features/conversation/markdown.ts";
@@ -19,6 +26,349 @@ import {
 } from "./harness.mjs";
 
 export async function mediaRegressions() {
+  await test("Media and Docs tabs, viewer, and cached media reopening", async () => {
+    const original = api.attachmentShares;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const cursor = "older";
+    const view = "@direct:bob";
+    const cacheKey = "test-shared-media";
+    const first = {
+      media_id: "d5cd8a44-d8b7-4c63-91fe-3cc63f106178",
+      filename: "Shared audio.mp3",
+      content_type: "audio/mpeg",
+      sender: "bob",
+      size: 894,
+      message_sequence: 25,
+      sent_at: new Date(2026, 6, 14, 0, 5).getTime() / 1000,
+      expires_at: null,
+    };
+    const requests = [];
+    const reopened = deferred();
+    let jumped;
+    api.attachmentShares = async (requestedView, after, _, kind) => {
+      check(requestedView === view, "attachments use the selected direct view");
+      requests.push([kind, after]);
+      if (kind === "docs")
+        return {
+          items: [
+            {
+              ...first,
+              filename: "Notes.pdf",
+              content_type: "application/pdf",
+              size: 298630,
+            },
+            {
+              ...first,
+              filename: "Notes.md",
+              content_type: "text/markdown",
+              message_sequence: 24,
+            },
+          ],
+          next_cursor: null,
+        };
+      if (after === cursor)
+        return {
+          items: [
+            { ...first, filename: "Older audio.mp3", message_sequence: 16 },
+            {
+              ...first,
+              filename: "Previous day.mp3",
+              message_sequence: 15,
+              sent_at: first.sent_at - 10 * 60,
+            },
+          ],
+          next_cursor: null,
+        };
+      if (requests.filter(([type]) => type === "media").length > 1)
+        return reopened.promise;
+      return { items: [first], next_cursor: cursor };
+    };
+    function Browser() {
+      const media = useAttachmentFeed(view, cacheKey, "media", true);
+      const [file, setFile] = useState();
+      return [
+        h(ConversationMedia, { view, cacheKey, media, onOpen: setFile }),
+        file &&
+          h(ConversationMediaViewer, {
+            file,
+            onClose: () => setFile(undefined),
+            onJump: (sequence) => {
+              jumped = sequence;
+            },
+          }),
+      ];
+    }
+    const open = () => render(h(Browser), host);
+    const dialog = () => host.querySelector("dialog[open]");
+    const mediaButton = () =>
+      host.querySelector('button[aria-label="Open Shared audio.mp3"]');
+    try {
+      open();
+      await until(mediaButton, "shared files");
+      check(
+        requests.length === 1 && requests[0][0] === "media",
+        "Docs waits for tab activation",
+      );
+      mediaButton().click();
+      await until(dialog);
+      check(
+        dialog().querySelector("time").dateTime ===
+          new Date(first.sent_at * 1000).toISOString() &&
+          dialog().querySelector("strong").textContent === "bob" &&
+          dialog().querySelector('[aria-label="Download Shared audio.mp3"]'),
+        "the viewer identifies the sender, shows the send time and offers download",
+      );
+      dialog()
+        .querySelector('button[aria-label="Close media preview"]')
+        .click();
+      await until(() => !host.querySelector("dialog"));
+      mediaButton().click();
+      await until(dialog);
+      dialog().querySelector('button[aria-label="Go to message"]').click();
+      await until(() => !host.querySelector("dialog"));
+      check(
+        jumped === first.message_sequence,
+        "the viewer targets the source sequence",
+      );
+
+      const [mediaTab, docsTab] = host.querySelectorAll('[role="tab"]');
+      mediaTab.focus();
+      mediaTab.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+      );
+      if (!("focusGroup" in HTMLElement.prototype))
+        check(
+          document.activeElement === docsTab,
+          "arrow keys move focus to Docs",
+        );
+      check(
+        docsTab.getAttribute("aria-selected") === "false",
+        "focus alone leaves Docs inactive",
+      );
+      docsTab.click();
+      await until(() =>
+        host.querySelector('[aria-label="Download Notes.pdf"]'),
+      );
+      check(
+        docsTab.getAttribute("aria-selected") === "true" &&
+          !mediaButton() &&
+          requests[1][0] === "docs",
+        "Docs loads its own rows and download actions",
+      );
+      check(
+        host.querySelector('[aria-label="Preview Notes.pdf"]') &&
+          host.textContent.includes("299 KB") &&
+          host.querySelector(".conversation-media-filename span:last-child")
+            .textContent === ".pdf",
+        "PDF rows show a preview control, rounded size, and separate extension",
+      );
+      const preview = host.querySelector('[aria-label="Preview Notes.md"]');
+      const row = preview.closest("li");
+      const download = row.querySelector('[aria-label="Download Notes.md"]');
+      const hit = (element) => {
+        const box = element.getBoundingClientRect();
+        return document.elementFromPoint(
+          box.x + box.width / 2,
+          box.y + box.height / 2,
+        );
+      };
+      check(
+        download.contains(hit(download)),
+        "the download remains a separate action",
+      );
+      preview.focus();
+      check(
+        getComputedStyle(preview.querySelector(".picker-icon")).opacity === "1",
+        "the eye is visible on keyboard focus",
+      );
+      const rowHit = hit(row.querySelector(".conversation-media-document"));
+      check(rowHit === preview, "the preview action covers the row content");
+      rowHit.click();
+      await until(dialog);
+      check(
+        dialog().getAttribute("aria-label") === "Notes.md",
+        "the row opens its preview",
+      );
+      dialog()
+        .querySelector('button[aria-label="Close media preview"]')
+        .click();
+      await until(() => !host.querySelector("dialog"));
+      mediaTab.click();
+      await until(mediaButton);
+      host.querySelector(".conversation-media-more").click();
+      await until(
+        () => host.textContent.includes("Older audio.mp3"),
+        "older files",
+      );
+      check(requests[2][1] === cursor, "older media loads on request");
+      const days = host.querySelectorAll(".conversation-media-day");
+      const dateLabel = new Intl.DateTimeFormat(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+      });
+      check(
+        days.length === 2 &&
+          days[0].querySelectorAll("li").length === 2 &&
+          days[0].querySelector("h2").textContent ===
+            dateLabel.format(new Date(first.sent_at * 1000)) &&
+          days[1].querySelector("h2").textContent ===
+            dateLabel.format(new Date((first.sent_at - 10 * 60) * 1000)) &&
+          !host.querySelector(".conversation-media-thumbnail time"),
+        "paging preserves day headings and leaves the gallery tiles free of timestamps",
+      );
+      render(null, host);
+      open();
+      check(
+        mediaButton(),
+        "cached metadata renders as soon as the list reopens",
+      );
+      await until(() => requests.length === 4, "cached page revalidation");
+      reopened.reject(new ApiError(403, "Conversation unavailable."));
+      await until(
+        () => host.textContent.includes("Conversation unavailable."),
+        "access failure",
+      );
+      check(!mediaButton(), "a denied revalidation clears the file list");
+    } finally {
+      render(null, host);
+      host.remove();
+      api.attachmentShares = original;
+    }
+  });
+
+  await test("media wall packs varied tile ratios and grows on wider screens", async () => {
+    const host = document.createElement("div");
+    host.style.width = "717px";
+    document.body.append(host);
+    const original = api.attachmentShares;
+    api.attachmentShares = async () => ({
+      items: Array.from({ length: 8 }, (_, index) => ({
+        media_id: "d5cd8a44-d8b7-4c63-91fe-3cc63f106178",
+        filename: `Recording ${index}.mp3`,
+        content_type: "audio/mpeg",
+        sender: "bob",
+        size: 900,
+        sent_at: 1784000000,
+        message_sequence: 25 - index,
+      })),
+      next_cursor: null,
+    });
+    function Wall() {
+      const media = useAttachmentFeed("room", "test-media-wall", "media", true);
+      return [
+        h(RecentMedia, { feed: media, onOpen() {} }),
+        h(ConversationMedia, {
+          view: "room",
+          cacheKey: "test-media-wall",
+          media,
+          onOpen() {},
+        }),
+      ];
+    }
+    const grid = () => host.querySelector(".conversation-media-grid");
+    const columns = () =>
+      getComputedStyle(grid()).gridTemplateColumns.split(" ").length;
+    try {
+      render(h(Wall), host);
+      await until(grid);
+      const strip = host.querySelector(".conversation-media-strip");
+      strip.scrollLeft = 60;
+      check(
+        getComputedStyle(strip).scrollbarWidth === "none" &&
+          strip.scrollLeft > 0,
+        "the recent strip can scroll with its scrollbar hidden",
+      );
+      const tiles = grid().querySelectorAll("button");
+      tiles[0].style.setProperty("--media-ratio", "0.65");
+      tiles[1].style.setProperty("--media-ratio", "2");
+      tiles[2].style.setProperty("--media-ratio", "1.8");
+      await until(() => {
+        const short = tiles[1].getBoundingClientRect();
+        const tall = tiles[0].getBoundingClientRect();
+        const next = tiles[3].getBoundingClientRect();
+        return (
+          Math.abs(short.width / short.height - 2) < 0.02 &&
+          next.top > short.bottom &&
+          next.top < tall.bottom
+        );
+      });
+      check(columns() === 3, "the commented viewport fits three columns");
+      host.style.width = "1200px";
+      await until(() => columns() === 5);
+    } finally {
+      render(null, host);
+      host.remove();
+      api.attachmentShares = original;
+    }
+  });
+
+  await test("Markdown attachments render inside the preview dialog", async () => {
+    const serviceWorker = Object.getOwnPropertyDescriptor(
+      navigator,
+      "serviceWorker",
+    );
+    const originalFetch = window.fetch;
+    const originalFileLink = api.fileLink;
+    const remote = new URL("/fixtures/attachment-source", location.origin).href;
+    const id = "d5cd8a44-d8b7-4c63-91fe-3cc63f106179";
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: undefined,
+    });
+    api.fileLink = async () => ({ url: remote });
+    window.fetch = async (address, options) =>
+      String(address) === remote
+        ? new Response(
+            "# Preview heading\n\n**Formatted text**\n\n<details>Literal HTML</details>",
+          )
+        : mediaResolution(address, options, {
+            filename: "notes.md",
+            content_type: "application/octet-stream",
+          });
+    try {
+      render(
+        h(ConversationMediaViewer, {
+          file: {
+            media_id: id,
+            filename: "notes.md",
+            content_type: "application/octet-stream",
+            size: 80,
+            sender: "bob",
+            sent_at: 1784000000,
+            message_sequence: 20,
+          },
+          onClose() {},
+          onJump() {},
+        }),
+        tests,
+      );
+      await until(
+        () =>
+          tests.querySelector(".conversation-media-markdown h1")
+            ?.textContent === "Preview heading",
+      );
+      const article = tests.querySelector(".conversation-media-markdown");
+      check(
+        article.querySelector("strong").textContent === "Formatted text",
+        "Markdown renders through the existing parser",
+      );
+      check(
+        !article.querySelector("details") &&
+          article.textContent.includes("<details>"),
+        "raw HTML stays text",
+      );
+    } finally {
+      render(null, tests);
+      window.fetch = originalFetch;
+      api.fileLink = originalFileLink;
+      if (serviceWorker)
+        Object.defineProperty(navigator, "serviceWorker", serviceWorker);
+      else delete navigator.serviceWorker;
+    }
+  });
+
   await test("real CacheStorage shares fills and rechecks access", async () => {
     await caches.delete("commonroom-media");
     const url = new URL(

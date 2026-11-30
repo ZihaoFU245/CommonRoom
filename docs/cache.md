@@ -28,6 +28,14 @@ deletions retain conservative revision invalidation. Failed or unknown commits
 never refresh caches. Identity/permission and database health are rechecked
 before cached content is delivered.
 
+Conversation attachment lists share a bounded cache of 128 serialized pages
+and their ETags, filled on demand and keyed by stable conversation, cursor,
+limit, and attachment kind. A conversation revision change or the earliest expiry in a page and its
+lookahead makes that entry ineligible for reuse. Requests for the same
+conversation are ordered with message writes, so a queued request can reuse a
+completed fill. The server checks current access before serving a cached page
+or 304.
+
 The defaults are 32 MiB of conservative history accounting, 10,000 message
 entries, 256 pages and 1,000 entries per conversation. Unread results default to
 4,096 entries. Serialized snapshots default to 32 MiB and 128 entries by

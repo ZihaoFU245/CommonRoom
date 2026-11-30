@@ -1,6 +1,12 @@
 import type { TimelineEntry } from "../features/conversation/console.ts";
 import { DisplayName } from "./DisplayName.tsx";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "preact/hooks";
 import { useHtmlGates } from "../hooks/useHtmlGates.ts";
 import { useReplyJump } from "../hooks/useReplyJump.ts";
 import { HtmlGateContext } from "./HtmlGateContext.ts";
@@ -42,6 +48,8 @@ interface Props {
   onReply: (message: Message) => void;
   onDelete: (message: Message) => void;
   loadSequence: (sequence: number) => void;
+  mediaJump?: { sequence: number } | undefined;
+  onMediaJumpHandled?: () => void;
   historyElement: RefObject<HTMLElement>;
   virtualTimeline: RefObject<VirtualTimelineHandle>;
   end: RefObject<HTMLDivElement>;
@@ -69,6 +77,8 @@ export const MessageList = memo(function MessageList({
   onReply,
   onDelete,
   loadSequence,
+  mediaJump,
+  onMediaJumpHandled,
   historyElement,
   virtualTimeline,
   end,
@@ -138,6 +148,12 @@ export const MessageList = memo(function MessageList({
     loadSequence,
     virtualWindow,
   );
+  useLayoutEffect(() => {
+    if (mediaJump) {
+      jumpToReply(mediaJump);
+      onMediaJumpHandled?.();
+    }
+  }, [mediaJump, jumpToReply, onMediaJumpHandled]);
   const renderedEntries = virtualWindow.visible.map((entry, localIndex) => {
     const index = virtualWindow.start + localIndex;
     if (entry.kind !== "message")
