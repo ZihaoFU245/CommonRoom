@@ -5,9 +5,11 @@ use super::*;
 use crate::engine::EngineError;
 use crate::engine::sudo_command;
 use axum::http::HeaderMap;
+pub(super) use credentials::change_password;
 use serde::Deserialize;
 
 #[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Input {
     pub(crate) id: u64,
     pub(crate) room: Option<String>,
@@ -15,6 +17,45 @@ pub(crate) struct Input {
     #[serde(default)]
     pub(crate) markdown: bool,
 }
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum BrowserInput {
+    Operation(super::browser_messages::Input),
+    Text(Input),
+}
+
+impl BrowserInput {
+    pub(super) fn id(&self) -> u64 {
+        match self {
+            Self::Operation(input) => input.id,
+            Self::Text(input) => input.id,
+        }
+    }
+
+    pub(super) async fn execute(
+        self,
+        app: &App,
+        headers: &HeaderMap,
+        user: &str,
+    ) -> Result<(String, Option<Change>), String> {
+        match self {
+            Self::Text(input) => execute_input(app, headers, user, &input).await,
+            Self::Operation(input) => {
+                let permit = app.io_permit()?;
+                let app = app.clone();
+                let headers = headers.clone();
+                let user = user.to_owned();
+                super::admission::spawn_io(permit, async move {
+                    super::browser_messages::execute_operation(&app, headers, user, input).await
+                })
+                .await
+                .map_err(EngineError::unavailable)?
+                .map_err(String::from)
+            }
+        }
+    }
+}
+
 pub(crate) async fn execute_input(
     app: &App,
     headers: &HeaderMap,
@@ -49,7 +90,7 @@ async fn dispatch(
             return super::cleanup_commands::execute(app, headers, user, input).await;
         }
         crate::commands::Execution::Message => {
-            return execute_message(app, headers, user, input).await;
+            return super::browser_messages::execute_text(app, headers, user, input).await;
         }
         _ => {}
     }
@@ -70,14 +111,6 @@ async fn dispatch(
     Ok((reply, None))
 }
 
-enum PreparedWrite {
-    Message(Box<crate::engine::PendingMessage>),
-    History(crate::engine::PendingHistory),
-}
-enum MessagePlan {
-    Append(String),
-    Action(crate::engine::BrowserActionPlan),
-}
 /// Elevation lasts only for this synchronous phase. Every preparation phase
 /// checks the credential and sudo grant again; owned plans carry no authority.
 pub(super) fn phase<T>(
@@ -105,21 +138,7 @@ pub(super) async fn capture<T: Send + 'static>(
 ) -> Result<(auth::Identity, T), EngineError> {
     let config = app.config.clone();
     let input = input.clone();
-    let identify = move |engine: &Engine| -> Result<auth::Identity, EngineError> {
-        if identity(engine, &config, &headers).as_deref() != Some(&user) {
-            return Err("Please log in.".into());
-        }
-        let account = engine
-            .active_account_id(&user)
-            .ok_or("Account unavailable.")?
-            .to_owned();
-        Ok(auth::Identity {
-            headers,
-            user,
-            account,
-            config,
-        })
-    };
+    let identify = move |engine: &Engine| identify_browser(engine, config, headers, user);
     if sudo_command(&input.text)?.is_some() {
         let ordering = app.mutations.conversations(vec![]).await?;
         app.with_conversation(&ordering, move |engine| {
@@ -140,232 +159,152 @@ pub(super) async fn capture<T: Send + 'static>(
     }
 }
 
-// Keep accepted native writes alive through publication if the socket closes.
-async fn execute_message(
-    app: &App,
+pub(super) fn identify_browser(
+    engine: &Engine,
+    config: std::sync::Arc<Config>,
     headers: HeaderMap,
     user: String,
-    input: Input,
-) -> Result<(String, Option<Change>), EngineError> {
-    let (identity, (captured_revision, plan)) = capture(app, headers, user.clone(), &input, {
-        let view = input.room.clone();
-        move |engine, text| {
-            let plan = if matches!(
-                text.split_whitespace().next(),
-                Some("/reply" | "/edit" | "/react" | "/retract")
-            ) {
-                engine
-                    .browser_action_plan(&user, view.as_deref(), text)
-                    .map(MessagePlan::Action)
-            } else {
-                engine
-                    .browser_message_conversation(&user, view.as_deref(), text)
-                    .map(MessagePlan::Append)
-            }?;
-            Ok((engine.revision, plan))
-        }
+) -> Result<auth::Identity, EngineError> {
+    if identity(engine, &config, &headers).as_deref() != Some(&user) {
+        return Err("Please log in.".into());
+    }
+    let account = engine
+        .active_account_id(&user)
+        .ok_or("Account unavailable.")?
+        .to_owned();
+    Ok(auth::Identity {
+        headers,
+        user,
+        account,
+        config,
     })
-    .await?;
-    let _account_permit = app
-        .admission
-        .http(identity.account.clone())
-        .map_err(EngineError::Unavailable)?;
-    let mut resolved_original = None;
-    let id = match &plan {
-        MessagePlan::Append(id) => id.clone(),
-        MessagePlan::Action(plan) => match &plan.conversation {
-            Some(id) => id.clone(),
-            None => {
-                let (id, message) = plan
-                    .history
-                    .locate_async(&plan.action.id)
-                    .await?
-                    .ok_or("Message not found in this conversation.")?;
-                resolved_original = Some(message);
-                id
-            }
-        },
-    };
-    let ordering = app.mutations.conversation(id.clone()).await?;
-    let _audit = if matches!(&plan, MessagePlan::Action(plan) if plan.action.is_retraction()) {
-        Some(app.mutations.audit().await?)
-    } else {
-        None
-    };
-    let media_input = input.clone();
-    let (pending, reply) = match plan {
-        MessagePlan::Append(_) => {
-            app.with_conversation(&ordering, {
-                let identity = identity.clone();
-                move |engine| -> Result<_, EngineError> {
-                    phase(engine, &identity, &input, |engine, text| {
-                        let pending = engine.prepare_browser_message(
-                            &identity.user,
-                            input.room.as_deref(),
-                            text,
-                            input.markdown,
-                        )?;
-                        if pending.conversation != id {
-                            return Err(EngineError::Conflict(
-                                "Conversation changed; retry the operation.".into(),
-                            ));
-                        }
-                        let reply = if text.split_whitespace().next() == Some("/tell") {
-                            format!(
-                                "Private message sent to {}.",
-                                pending
-                                    .message
-                                    .to
-                                    .as_deref()
-                                    .ok_or("Private message has no recipient.")?
-                            )
-                        } else {
-                            String::new()
-                        };
-                        Ok((Some(PreparedWrite::Message(Box::new(pending))), reply))
-                    })
-                }
-            })
-            .await?
-        }
-        MessagePlan::Action(plan) => {
-            let unchanged = app
-                .with_conversation(&ordering, {
-                    let identity = identity.clone();
-                    let action = plan.action.clone();
-                    let input = input.clone();
-                    let id = id.clone();
-                    move |engine| -> Result<_, EngineError> {
-                        phase(engine, &identity, &input, |engine, _| {
-                            engine.authorize_browser_action(
-                                &identity.user,
-                                input.room.as_deref(),
-                                &action,
-                                &id,
-                            )?;
-                            Ok(engine.revision == captured_revision)
-                        })
-                    }
-                })
-                .await?;
-            let original = match resolved_original.filter(|_| unchanged) {
-                Some(original) => original,
-                None => plan
-                    .history
-                    .locate_async(&plan.action.id)
-                    .await?
-                    .filter(|(conversation, _)| conversation == &id)
-                    .map(|(_, message)| message)
-                    .ok_or("Message not found in this conversation (it may have expired).")?,
-            };
-            app.with_conversation(&ordering, {
-                let identity = identity.clone();
-                move |engine| -> Result<_, EngineError> {
-                    phase(engine, &identity, &input, |engine, _| {
-                        if plan.action.is_retraction() {
-                            engine
-                                .prepare_browser_retraction(
-                                    &identity.user,
-                                    input.room.as_deref(),
-                                    &plan.action,
-                                    &id,
-                                    &original,
-                                )
-                                .map(|pending| {
-                                    (
-                                        Some(PreparedWrite::History(pending)),
-                                        "Message deleted.".into(),
-                                    )
-                                })
-                        } else {
-                            engine
-                                .prepare_browser_action(
-                                    &identity.user,
-                                    input.room.as_deref(),
-                                    plan.action,
-                                    &id,
-                                    original,
-                                    input.markdown,
-                                )
-                                .map(|(pending, reply)| {
-                                    (
-                                        pending.map(|pending| {
-                                            PreparedWrite::Message(Box::new(pending))
-                                        }),
-                                        reply,
-                                    )
-                                })
-                        }
-                    })
-                }
-            })
-            .await?
-        }
-    };
-    let Some(pending) = pending else {
-        return Ok((reply, None));
-    };
-    commit_write(app, &ordering, identity, media_input, pending, reply).await
 }
 
-async fn commit_write(
-    app: &App,
-    ordering: &mutations::ConversationPermit,
-    identity: auth::Identity,
-    media_input: Input,
-    pending: PreparedWrite,
-    reply: String,
-) -> Result<(String, Option<Change>), EngineError> {
-    let pending = match pending {
-        PreparedWrite::Message(pending) => *pending,
-        PreparedWrite::History(pending) => {
-            pending.save().await?;
-            let changes = app.changes.clone();
-            return app
-                .with_conversation(ordering, move |engine| -> Result<_, EngineError> {
-                    let effect = engine.publish_history(pending)?;
-                    if let Some(change) = Change::command(effect) {
-                        let _ = changes.send(change);
-                    }
-                    identity.verify(engine)?;
-                    Ok((reply, None))
-                })
-                .await;
-        }
-    };
-    let media = pending.media_records().await?;
-    let pending = if media.is_empty() {
-        pending
-    } else {
-        app.with_conversation(ordering, {
-            let identity = identity.clone();
-            move |engine| -> Result<_, EngineError> {
-                phase(engine, &identity, &media_input, |engine, _| {
-                    engine.validate_append_media(&pending, &media)?;
-                    Ok(pending)
-                })
-            }
-        })
-        .await?
-    };
-    let commit = pending.save(None).await?;
-    let changes = app.changes.clone();
-    app.with_conversation(ordering, move |engine| -> Result<_, EngineError> {
-        let id = pending.conversation.clone();
-        let created = pending.creates_conversation();
-        engine.publish_message(pending, commit)?;
-        let change = if created {
-            Change::Metadata(engine.metadata_change())
-        } else {
-            Change::Conversation(id)
-        };
-        let _ = changes.send(change);
-        identity.verify(engine)?;
-        Ok((reply, None))
-    })
-    .await
-}
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "elevated_write_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod operation_tests {
+    use super::*;
+    use crate::web::media::tests::app;
+
+    #[tokio::test]
+    async fn browser_operations_use_action_grants_and_keep_text_commands_separate() {
+        let app = app(Engine::open(std::path::Path::new(":memory:")).unwrap());
+        {
+            let mut engine = app.engine().unwrap();
+            engine.execute(None, None, "/room new lobby").unwrap();
+            engine
+                .execute(Some("alice"), None, "/tell bob existing")
+                .unwrap();
+            engine.execute(None, None, "/revoke bob user").unwrap();
+            for permission in [
+                "r:message.read",
+                "w:message.create",
+                "w:message.edit.own",
+                "w:message.retract.own",
+                "w:message.react",
+            ] {
+                engine
+                    .execute(None, None, &format!("/grant bob #lobby {permission}"))
+                    .unwrap();
+            }
+            for permission in ["r:message.read", "w:message.create"] {
+                engine
+                    .execute(
+                        None,
+                        None,
+                        &format!("/grant bob @private:alice:bob {permission}"),
+                    )
+                    .unwrap();
+            }
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            "chat_session=bob".parse().unwrap(),
+        );
+        let execute = |value| {
+            let input: BrowserInput = serde_json::from_value(value).unwrap();
+            let app = &app;
+            let headers = &headers;
+            async move { input.execute(app, headers, "bob").await }
+        };
+        let send = |room, operation| execute(json!({"id":1, "room":room, "operation":operation}));
+        send(
+            "lobby",
+            json!({"kind":"send", "text":"/tell alice literal content"}),
+        )
+        .await
+        .unwrap();
+        let original = app
+            .engine_read()
+            .unwrap()
+            .history("bob", "lobby")
+            .unwrap()
+            .messages[0]
+            .clone();
+        assert_eq!(original.text, "/tell alice literal content");
+        assert!(
+            execute(
+                json!({"id":2, "room":"lobby", "text":format!("/edit {} denied", original.id)})
+            )
+            .await
+            .is_err()
+        );
+        for operation in [
+            json!({"kind":"edit", "id":original.id, "text":"updated"}),
+            json!({"kind":"react", "id":original.id, "reaction":"👍"}),
+            json!({"kind":"reply", "id":original.id, "text":"reply"}),
+        ] {
+            assert!(send("@direct:alice", operation.clone()).await.is_err());
+            send("lobby", operation).await.unwrap();
+        }
+        {
+            let engine = app.engine_read().unwrap();
+            let history = engine.history("bob", "lobby").unwrap();
+            assert_eq!(history.messages[0].text, "updated");
+            assert!(history.messages[0].reactions["👍"].contains("bob"));
+            assert_eq!(history.messages[1].reply.as_ref().unwrap().id, original.id);
+        }
+        send("lobby", json!({"kind":"retract", "id":original.id}))
+            .await
+            .unwrap();
+        send(
+            "@direct:alice",
+            json!({"kind":"send", "text":"private", "recipient":"alice"}),
+        )
+        .await
+        .unwrap();
+        let new_direct = json!({"kind":"send", "text":"first direct message", "recipient":"carol"});
+        assert!(send("@direct:carol", new_direct.clone()).await.is_err());
+        {
+            let mut engine = app.engine().unwrap();
+            for permission in ["w:private.create", "w:message.create"] {
+                engine
+                    .execute(None, None, &format!("/grant bob @global {permission}"))
+                    .unwrap();
+            }
+        }
+        send("@direct:carol", new_direct).await.unwrap();
+        let engine = app.engine_read().unwrap();
+        assert_eq!(engine.history("bob", "lobby").unwrap().messages.len(), 1);
+        assert_eq!(
+            engine
+                .history("bob", "@direct:alice")
+                .unwrap()
+                .messages
+                .last()
+                .unwrap()
+                .text,
+            "private"
+        );
+        assert_eq!(
+            engine.history("carol", "@direct:bob").unwrap().messages[0].text,
+            "first direct message",
+        );
+    }
+}

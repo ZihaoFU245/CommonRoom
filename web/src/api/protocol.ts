@@ -42,6 +42,10 @@ export interface Room {
   members: string[];
   is_member?: boolean;
   can_mention_all?: boolean;
+  can_add_members?: boolean;
+  can_kick_members?: boolean;
+  can_rename_room?: boolean;
+  can_leave_room?: boolean;
   messages: Message[];
   /** Room-scoped overrides of the snapshot's global `colors`. */
   colors?: Record<string, string>;
@@ -210,12 +214,18 @@ export type ServerFrame =
   | { kind: "resumed" }
   | { kind: "presence"; online: string[] }
   | { kind: "read"; unread: Record<string, Unread> };
-export interface ClientFrame {
+type MessageOperation =
+  | { kind: "send"; text: string; recipient?: string }
+  | { kind: "reply" | "edit"; id: string; text: string }
+  | { kind: "react"; id: string; reaction: string }
+  | { kind: "retract"; id: string };
+
+export type ClientPayload = {
   markdown?: boolean;
-  id: number;
   room: string | null;
-  text: string;
-}
+} & ({ text: string } | { operation: MessageOperation });
+
+export type ClientFrame = ClientPayload & { id: number };
 // Generous wire budgets independent of the smaller display/cache windows.
 // Check raw bytes before JSON.parse too; guards cannot undo JSON allocation.
 export const MAX_JSON_BYTES = 32 * 1024 * 1024;
@@ -418,6 +428,14 @@ export const isSnapshot = (v: unknown): v is Snapshot =>
       (r.is_member === undefined || typeof r.is_member === "boolean") &&
       (r.can_mention_all === undefined ||
         typeof r.can_mention_all === "boolean") &&
+      (r.can_add_members === undefined ||
+        typeof r.can_add_members === "boolean") &&
+      (r.can_kick_members === undefined ||
+        typeof r.can_kick_members === "boolean") &&
+      (r.can_rename_room === undefined ||
+        typeof r.can_rename_room === "boolean") &&
+      (r.can_leave_room === undefined ||
+        typeof r.can_leave_room === "boolean") &&
       messages(r.messages) &&
       (r.display_names === undefined || displayNameMap(r.display_names)) &&
       (r.colors === undefined || colorMap(r.colors)) &&

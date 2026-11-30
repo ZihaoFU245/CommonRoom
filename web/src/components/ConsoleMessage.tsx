@@ -17,6 +17,7 @@ import {
 } from "../features/conversation/interactions.ts";
 import type { MessageDate } from "../features/conversation/messages.ts";
 import { useMessageEditorLayout } from "../hooks/useMessageEditorLayout.ts";
+import { useEvent } from "../hooks/useEvent.ts";
 import { useReactionPlacement } from "../hooks/useReactionPlacement.ts";
 import { Mention } from "./Mention.tsx";
 import { useNameColor } from "./NameColorContext.ts";
@@ -76,6 +77,11 @@ export const ConsoleMessage = memo(function ConsoleMessage({
   onDelete: (message: Message) => void;
   onJumpToReply: (reply: Reply) => void;
 }) {
+  const [imageOnlyText, setImageOnlyText] = useState<string>();
+  const onImageOnly = useEvent((text: string, imageOnly: boolean) =>
+    setImageOnlyText(imageOnly ? text : undefined),
+  );
+  const imageOnly = !!message.markdown && imageOnlyText === message.text;
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState("");
@@ -346,6 +352,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
             </>
           ) : (
             <CollapsibleMessage
+              imageOnly={imageOnly}
               expanded={expanded}
               onExpandedChange={(next) => onExpandedChange(message, next)}
             >
@@ -370,6 +377,8 @@ export const ConsoleMessage = memo(function ConsoleMessage({
                     mentionAll={mentionAll}
                     allowHtml={allowHtml}
                     latex={latex}
+                    imageOnly={imageOnly}
+                    onImageOnly={onImageOnly}
                   />
                 </StickerActionsContext.Provider>
               ) : (

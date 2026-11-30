@@ -125,13 +125,7 @@ export function Settings(
             </div>
             {tab === "account" ? (
               <>
-                <AccountEditor
-                  key="account"
-                  state={state}
-                  pending={props.pending}
-                  onAccountCommand={props.onAccountCommand}
-                  section="account"
-                />
+                <AccountEditor key="account" state={state} section="account" />
                 <StickerSettings
                   key={state.username}
                   account={state.username}

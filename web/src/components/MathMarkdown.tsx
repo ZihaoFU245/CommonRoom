@@ -1,4 +1,3 @@
-import type { AttachmentContext } from "./Attachment.tsx";
 import { useMemo } from "preact/hooks";
 import { mathMarkdownNodes } from "../features/conversation/mathMarkdown.ts";
 import { MarkdownContent } from "./MarkdownContent.tsx";
@@ -12,15 +11,17 @@ export function MathMarkdown({
   mentions,
   mentionAll,
   fragments = [],
+  layoutPending = false,
   renderHtml,
-  attachmentContext,
+  allowAttachmentHtml = false,
 }: {
   text: string;
   mentions: string[];
   mentionAll: boolean;
   fragments?: HtmlFragment[];
+  layoutPending?: boolean;
   renderHtml?: (source: string, index: number) => ComponentChildren;
-  attachmentContext?: AttachmentContext;
+  allowAttachmentHtml?: boolean;
 }) {
   const nodes = useMemo(
     () => restoreHtmlFragments(mathMarkdownNodes(text), fragments),
@@ -29,10 +30,11 @@ export function MathMarkdown({
   return (
     <MarkdownContent
       nodes={nodes}
+      layoutPending={layoutPending}
       mentions={mentions}
       mentionAll={mentionAll}
       {...(renderHtml ? { renderHtml } : {})}
-      {...(attachmentContext ? { attachmentContext } : {})}
+      allowAttachmentHtml={allowAttachmentHtml}
     />
   );
 }

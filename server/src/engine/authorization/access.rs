@@ -379,9 +379,7 @@ impl Engine {
         actor: Option<&str>,
         scope: &Scope,
     ) -> Result<(), EngineError> {
-        let own = self.effective(actor, scope);
-        let member = member_rights();
-        if member.actions & !own.actions != 0 || member.commands & !own.commands != 0 {
+        if !self.effective(actor, scope).can_delegate_members() {
             return Err(EngineError::Forbidden(format!(
                 "Inviting or assigning the user group requires authority to delegate every participant permission in {}. Ask the room owner to add you with /room add first; /room add also requires x:member.add and the /room command grant.",
                 match scope {

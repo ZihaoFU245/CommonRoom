@@ -1,4 +1,4 @@
-import type { Message } from "../../api/protocol.ts";
+import type { ClientPayload, Message } from "../../api/protocol.ts";
 import { commandText } from "./console.ts";
 
 export type ReplyTarget = Message & { view: string };
@@ -27,19 +27,19 @@ export function deletionKind(text: string): "message" | "resource" | null {
       ? "message"
       : null;
 }
-export function submissionFrame(submission: Readonly<ComposerSubmission>) {
-  const { text, peer, replyId, selected } = submission;
-  const message = !text.startsWith("/");
-  return {
-    ...(submission.markdown === undefined
-      ? {}
-      : { markdown: submission.markdown }),
+export function submissionFrame(
+  submission: Readonly<ComposerSubmission>,
+): ClientPayload {
+  const { text, peer, replyId, selected, markdown } = submission;
+  const context = {
+    ...(markdown === undefined ? {} : { markdown }),
     room: selected || null,
-    text:
-      message && replyId
-        ? `/reply ${replyId} ${text}`
-        : message && peer
-          ? `/tell ${peer} ${text}`
-          : text,
+  };
+  if (text.startsWith("/")) return { ...context, text };
+  return {
+    ...context,
+    operation: replyId
+      ? { kind: "reply", id: replyId, text }
+      : { kind: "send", text, ...(peer ? { recipient: peer } : {}) },
   };
 }

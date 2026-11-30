@@ -226,10 +226,27 @@ export function managedMediaLink(href: string, base: string) {
 
 export const previewLimit = 1024 * 1024;
 // Read a bounded document only after a click, through the managed byte cache.
-export async function documentSource(
+export function documentSource(
   path: string,
   signal: AbortSignal,
   resolvedUrl?: string,
+): Promise<string> {
+  return readDocumentSource(path, signal, resolvedUrl);
+}
+
+export async function hasAsciiAttachmentPrefix(
+  path: string,
+  resolvedUrl: string,
+): Promise<boolean> {
+  const prefix = await readDocumentSource(path, undefined, resolvedUrl, 4096);
+  return /^[\t\n\r\f -~]+$/u.test(prefix);
+}
+
+async function readDocumentSource(
+  path: string,
+  signal: AbortSignal | undefined,
+  resolvedUrl: string | undefined,
+  prefixLimit?: number,
 ): Promise<string> {
   const base = serverBaseUrl();
   const file = mediaFileUrl(path, base);
@@ -247,18 +264,25 @@ export async function documentSource(
     const response = await fetch(sourceUrl, {
       credentials: managed ? "include" : "omit",
       cache: "no-store",
+      ...(prefixLimit
+        ? { headers: { Range: `bytes=0-${prefixLimit - 1}` } }
+        : {}),
       signal: cancellation.signal,
     });
     if (!response.ok || !response.body)
       throw new Error("Unable to load preview.");
     const reader = response.body.getReader();
-    const decoder = new TextDecoder("utf-8", { fatal: true });
+    const decoder = new TextDecoder("utf-8", { fatal: !prefixLimit });
     let size = 0;
     let source = "";
     try {
       for (;;) {
         const chunk = await reader.read();
         if (chunk.done) break;
+        if (prefixLimit && size + chunk.value.byteLength >= prefixLimit) {
+          source += decoder.decode(chunk.value.subarray(0, prefixLimit - size));
+          return source;
+        }
         size += chunk.value.byteLength;
         if (size > previewLimit)
           throw new Error(

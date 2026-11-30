@@ -8,16 +8,19 @@ import { useMessageExpansionMotion } from "../hooks/useMessageExpansionMotion.ts
 /** Fold the rendered body, including fenced code and asynchronously loaded media. */
 export function CollapsibleMessage({
   children,
+  imageOnly = false,
   expanded,
   onExpandedChange,
 }: {
   children: ComponentChildren;
+  imageOnly?: boolean;
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
 }) {
   const id = useId();
   const [previewHeight] = useMessagePreviewHeight();
-  const limit = previewHeight === messagePreviewMax ? null : previewHeight;
+  const limit =
+    imageOnly || previewHeight === messagePreviewMax ? null : previewHeight;
   const showFull = expanded || limit === null;
   const { panel, content, toggle, overflows, prepareTransition } =
     useMessageExpansionMotion(limit);
@@ -58,7 +61,7 @@ export function CollapsibleMessage({
             {children}
           </div>
         </div>
-        {overflows && (
+        {limit !== null && overflows && (
           <button
             ref={toggle}
             type="button"

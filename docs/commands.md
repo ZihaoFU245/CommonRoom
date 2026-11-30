@@ -178,6 +178,9 @@ Explicit room scopes require `#name`. Listing shows global rooms you can discove
 New rooms are invitation-only, with ownership and participant/management grants
 assigned to the creator. Each operation requires its matching action grant. `/room add bob` invites Bob
 to the selected room; `/room add bob #support` names a target explicitly.
+Room info offers a batch Add member picker to users with the room's add grant.
+Users with the room's remove grant can choose Kick from a member's action menu
+and confirm removal. The room owner is protected from removal.
 `add`, `kick`, `owner` and `leave` all allow the room argument to be omitted.
 Ordinary joins open authorized rooms; su and sudo joins also save membership.
 Owners must transfer before leaving or being removed. Rename preserves identity,
@@ -337,6 +340,10 @@ and `contains_media` (managed attachments). Roles resolve using global and
 conversation assignments. Keyword matching is case-sensitive.
 `/notifications filter user_is:alice contains_keyword:incident; mentions_me #ops`
 alerts on Alice's messages containing “incident” and on mentions of you.
+Room and contact info expose the same custom matcher syntax under Notifications.
+Add filter rule builds a matcher, including an optional keyword for actor
+matchers. Each saved rule is removable. The page's reset clears the
+conversation overrides and restores global inheritance.
 Tab completes notification operations, matchers, actor names and roles, and scopes.
 
 Composer suggestions show one level at a time: `/u` offers `/user`,

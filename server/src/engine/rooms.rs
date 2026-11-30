@@ -16,7 +16,8 @@ impl Engine {
         new_name: &str,
         command: &str,
     ) -> Result<String, EngineError> {
-        let Some(plan) = self.room_rename_plan(actor, name, new_name, command)? else {
+        self.require_target_command(actor, &self.room_scope(name)?, command)?;
+        let Some(plan) = self.room_rename_plan(actor, name, new_name)? else {
             return Ok("Room name unchanged.".into());
         };
         let (reply, before, _, _) = self.apply_room_rename(actor, plan);
@@ -51,10 +52,8 @@ impl Engine {
         actor: Option<&str>,
         name: &str,
         new_name: &str,
-        command: &str,
     ) -> Result<Option<RoomRenamePlan>, EngineError> {
         let scope = self.room_scope(name)?;
-        self.require_target_command(actor, &scope, command)?;
         self.require(actor, &scope, Action::RenameRoom)?;
         if !valid_name(new_name) {
             return Err("Names must contain 1–32 Unicode characters without whitespace, controls or ASCII punctuation other than _ and -.".into());
@@ -102,6 +101,97 @@ impl Engine {
             format!("room:{}", plan.name),
             format!("room:{}", plan.new_name),
         )
+    }
+
+    pub(super) fn change_room_member(
+        &mut self,
+        actor: Option<&str>,
+        room: &str,
+        name: &str,
+        add: bool,
+    ) -> Result<(), EngineError> {
+        let scope = self.room_scope(room)?;
+        self.require(
+            actor,
+            &scope,
+            if add { Action::Invite } else { Action::Kick },
+        )?;
+        let id = self
+            .data
+            .users
+            .get(name)
+            .filter(|user| !user.disabled)
+            .ok_or_else(|| EngineError::NotFound("User not found.".into()))?
+            .id
+            .clone();
+        if add {
+            self.require_member_delegation(actor, &scope)?;
+            if self
+                .data
+                .rooms
+                .get_mut(room)
+                .ok_or("Room not found.")?
+                .members
+                .insert(name.into())
+            {
+                self.add_member_color_grant(id.clone(), scope.clone());
+            }
+            self.assign(id, Group::User, scope);
+        } else {
+            if self.data.rooms[room].owner_id == id {
+                return Err("Transfer ownership before removing the owner.".into());
+            }
+            self.remove_room_member(room, name, &id, &scope)?;
+        }
+        self.audit(
+            actor,
+            if add { "/add" } else { "/kick" },
+            &format!("{name} {room}"),
+        );
+        Ok(())
+    }
+
+    pub(super) fn leave_room(&mut self, user: &str, room: &str) -> Result<(), EngineError> {
+        let scope = self.room_scope(room)?;
+        let id = self
+            .data
+            .users
+            .get(user)
+            .ok_or_else(|| EngineError::Forbidden("Account unavailable.".into()))?
+            .id
+            .clone();
+        if self.data.rooms[room].owner_id == id {
+            return Err("Transfer ownership before leaving your room.".into());
+        }
+        self.remove_room_member(room, user, &id, &scope)
+    }
+
+    fn remove_room_member(
+        &mut self,
+        room: &str,
+        user: &str,
+        id: &str,
+        scope: &Scope,
+    ) -> Result<(), EngineError> {
+        self.metadata_dirty |= self
+            .data
+            .rooms
+            .get_mut(room)
+            .ok_or_else(|| EngineError::NotFound("Room not found.".into()))?
+            .members
+            .remove(user);
+        let assignments = self.data.policy.assignments.len();
+        let grants = self.data.policy.grants.len();
+        self.data
+            .policy
+            .assignments
+            .retain(|a| !(a.account_id == id && &a.scope == scope));
+        self.data.policy.grants.retain(|g| {
+            !(matches!(&g.subject, Subject::Account(account) if account == id) && &g.scope == scope)
+        });
+        self.metadata_dirty |= assignments != self.data.policy.assignments.len()
+            || grants != self.data.policy.grants.len();
+        Ok(())
     }
 
     pub(super) fn apply_rooms(
@@ -159,15 +249,6 @@ impl Engine {
                         parts[0].trim_start_matches('/')
                     )));
                 }
-                let name = parts[1];
-                let id = self
-                    .data
-                    .users
-                    .get(name)
-                    .filter(|u| !u.disabled)
-                    .ok_or_else(|| EngineError::NotFound("User not found.".into()))?
-                    .id
-                    .clone();
                 let room = parts
                     .get(2)
                     .map(|v| v.trim_start_matches('#'))
@@ -175,47 +256,10 @@ impl Engine {
                     .ok_or("Specify a room.")?;
                 let scope = self.room_scope(room)?;
                 self.require_target_command(actor, &scope, context.command)?;
-                self.require(
-                    actor,
-                    &scope,
-                    if parts[0] == "/add" {
-                        Action::Invite
-                    } else {
-                        Action::Kick
-                    },
-                )?;
-                if parts[0] == "/add" {
-                    self.require_member_delegation(actor, &scope)?;
-                }
-                if parts[0] == "/kick"
-                    && self.data.rooms.get(room).is_some_and(|r| r.owner_id == id)
-                {
-                    return Err("Transfer ownership before removing the owner.".into());
-                }
-                let target = self
-                    .data
-                    .rooms
-                    .get_mut(room)
-                    .ok_or_else(|| EngineError::NotFound("Room not found.".into()))?;
-                if parts[0] == "/add" {
-                    let added = target.members.insert(name.into());
-                    if added {
-                        self.add_member_color_grant(id.clone(), scope.clone());
-                    }
-                    self.assign(id, Group::User, scope);
-                } else {
-                    target.members.remove(name);
-                    self.data
-                        .policy
-                        .assignments
-                        .retain(|a| !(a.account_id == id && a.scope == scope));
-                    self.data.policy.grants.retain(|g| {
-                        !(g.subject == Subject::Account(id.clone()) && g.scope == scope)
-                    });
-                }
-                self.audit(actor, parts[0], &format!("{name} {room}"));
+                self.change_room_member(actor, room, parts[1], parts[0] == "/add")?;
                 Ok(format!(
-                    "{name} {} #{room}.",
+                    "{} {} #{room}.",
+                    parts[1],
                     if parts[0] == "/add" {
                         "added to"
                     } else {
@@ -264,34 +308,7 @@ impl Engine {
                         self.assign(id, Group::User, scope);
                     }
                 } else {
-                    let id = self
-                        .data
-                        .users
-                        .get(user)
-                        .ok_or_else(|| EngineError::Forbidden("Account unavailable.".into()))?
-                        .id
-                        .clone();
-                    if self.data.rooms.get(name).is_some_and(|r| r.owner_id == id) {
-                        return Err("Transfer ownership before leaving your room.".into());
-                    }
-                    self.metadata_dirty |= self
-                        .data
-                        .rooms
-                        .get_mut(name)
-                        .ok_or_else(|| EngineError::NotFound("Room not found.".into()))?
-                        .members
-                        .remove(user);
-                    let assignment_count = self.data.policy.assignments.len();
-                    let grant_count = self.data.policy.grants.len();
-                    self.data
-                        .policy
-                        .assignments
-                        .retain(|a| !(a.account_id == id && a.scope == scope));
-                    self.data.policy.grants.retain(|g| {
-                        !(g.subject == Subject::Account(id.clone()) && g.scope == scope)
-                    });
-                    self.metadata_dirty |= assignment_count != self.data.policy.assignments.len()
-                        || grant_count != self.data.policy.grants.len();
+                    self.leave_room(user, name)?;
                 }
                 Ok(format!(
                     "{} #{name}.",

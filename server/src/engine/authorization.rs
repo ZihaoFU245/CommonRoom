@@ -148,6 +148,10 @@ impl Rights {
     pub(in crate::engine) fn command(self, command: &str) -> bool {
         command_bit(command).is_some_and(|b| self.commands & b != 0)
     }
+    pub(in crate::engine) fn can_delegate_members(self) -> bool {
+        let member = member_rights();
+        member.actions & !self.actions == 0 && member.commands & !self.commands == 0
+    }
     fn insert(&mut self, name: &str) -> Result<(), EngineError> {
         if let Some(action) = Action::parse(name) {
             self.actions |= action.bit();

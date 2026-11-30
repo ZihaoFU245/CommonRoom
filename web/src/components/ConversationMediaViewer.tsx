@@ -35,18 +35,23 @@ export function AttachmentTime({ sentAt }: { sentAt: number }) {
   return <time dateTime={date.toISOString()}>{dateFormat.format(date)}</time>;
 }
 
-function mediaHref(file: AttachmentShare): string {
+type PreviewFile = Pick<
+  AttachmentShare,
+  "media_id" | "filename" | "content_type" | "size"
+>;
+
+function mediaHref(file: Pick<PreviewFile, "media_id">): string {
   return new URL(`api/media/${file.media_id}/file`, serverBaseUrl()).href;
 }
 
-function isMarkdownAttachment(file: AttachmentShare): boolean {
+function isMarkdownAttachment(file: PreviewFile): boolean {
   return (
     file.content_type === "text/markdown" ||
     /\.(?:md|markdown)$/iu.test(file.filename)
   );
 }
 
-function isPlainTextAttachment(file: AttachmentShare): boolean {
+function isPlainTextAttachment(file: PreviewFile): boolean {
   const type = file.content_type.toLowerCase();
   return (
     type.startsWith("text/") ||
@@ -54,7 +59,7 @@ function isPlainTextAttachment(file: AttachmentShare): boolean {
       type,
     ) ||
     (type === "application/octet-stream" &&
-      (/\.(?:txt|text|log|sh|bash|zsh|fish|ps1|bat|cmd|rs|ts|tsx|js|jsx|mjs|cjs|py|rb|php|go|java|kt|c|h|cc|cpp|hpp|cs|swift|lua|pl|r|html|htm|css|scss|json|jsonl|xml|csv|tsv|toml|yaml|yml|ini|cfg|conf|sql|diff|patch|vue|svelte|srt|vtt)$/iu.test(
+      (/\.(?:txt|text|log|sh|bash|zsh|fish|ps1|bat|cmd|rs|ts|tsx|js|jsx|mjs|cjs|py|rb|php|go|java|kt|c|h|cc|cpp|hpp|cs|swift|lua|pl|r|html|htm|css|scss|json|jsonl|xml|csv|tsv|toml|yaml|yml|ini|cfg|conf|properties|sql|diff|patch|vue|svelte|srt|vtt)$/iu.test(
         file.filename,
       ) ||
         /^(?:dockerfile|makefile|readme|license|copying|\.env(?:\.[^.]+)?|\.gitignore|\.editorconfig)$/iu.test(
@@ -63,19 +68,37 @@ function isPlainTextAttachment(file: AttachmentShare): boolean {
   );
 }
 
-export function DocumentPreview({
+function isPdfAttachment(file: PreviewFile) {
+  return (
+    file.content_type === "application/pdf" ||
+    (file.content_type !== "text/html" && /\.pdf$/iu.test(file.filename))
+  );
+}
+
+export function isPreviewableDocument(file: PreviewFile) {
+  return (
+    isPdfAttachment(file) ||
+    isMarkdownAttachment(file) ||
+    isPlainTextAttachment(file)
+  );
+}
+
+export function DocumentPreview<T extends PreviewFile>({
   file,
   onOpen,
+  buttonClass,
 }: {
-  file: AttachmentShare;
-  onOpen: (file: AttachmentShare) => void;
+  file: T;
+  onOpen: (file: T) => void;
+  buttonClass?: string;
 }) {
   const [error, setError] = useState("");
   const label = `Preview ${file.filename}`;
-  const pdf =
-    file.content_type === "application/pdf" || /\.pdf$/iu.test(file.filename);
-  if (!pdf && !isMarkdownAttachment(file) && !isPlainTextAttachment(file))
-    return null;
+  const pdf = isPdfAttachment(file);
+  if (!isPreviewableDocument(file)) return null;
+  const buttonContent = buttonClass ? "Preview" : <PickerIcon name="eye" />;
+  const className =
+    buttonClass ?? "conversation-media-icon conversation-media-doc-preview";
   const href = mediaHref(file);
   const preview = mediaDownloadUrl(href, document.baseURI, true);
   async function openPdf() {
@@ -121,17 +144,17 @@ export function DocumentPreview({
     <>
       {pdf && mediaCacheReady() ? (
         <a
-          class="conversation-media-icon conversation-media-doc-preview"
+          class={className}
           aria-label={label}
           href={preview}
           target="_blank"
           rel="noopener noreferrer"
         >
-          <PickerIcon name="eye" />
+          {buttonContent}
         </a>
       ) : (
         <button
-          class="conversation-media-icon conversation-media-doc-preview"
+          class={className}
           type="button"
           aria-label={label}
           aria-haspopup={pdf ? undefined : "dialog"}
@@ -143,7 +166,7 @@ export function DocumentPreview({
               );
           }}
         >
-          <PickerIcon name="eye" />
+          {buttonContent}
         </button>
       )}
       {error && (
@@ -159,7 +182,7 @@ export function AttachmentDownload({
   file,
   className,
 }: {
-  file: AttachmentShare;
+  file: Pick<PreviewFile, "media_id" | "filename">;
   className?: string;
 }) {
   const href = mediaHref(file);
@@ -336,19 +359,24 @@ function ViewerHint({
 export function ConversationMediaViewer({
   file,
   avatar,
+  allowHtml = false,
   onClose,
   onJump,
 }: {
-  file: AttachmentShare;
-  avatar: string | undefined;
+  file: AttachmentShare | PreviewFile;
+  avatar?: string | undefined;
+  allowHtml?: boolean;
   onClose: () => void;
-  onJump: (sequence: number) => void;
+  onJump?: (sequence: number) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const origin = "sender" in file ? file : undefined;
   const image = file.content_type.startsWith("image/");
   const video = file.content_type.startsWith("video/");
+  const html = file.content_type === "text/html";
   const markdown =
     isMarkdownAttachment(file) &&
+    !html &&
     !image &&
     !video &&
     !file.content_type.startsWith("audio/");
@@ -359,6 +387,12 @@ export function ConversationMediaViewer({
   });
   const [failed, setFailed] = useState(false);
   const [showSource, setShowSource] = useState(false);
+  const [loadedHtmlSource, setLoadedHtmlSource] = useState<string>();
+  const [renderHtml, setRenderHtml] = useState(false);
+  const canRenderHtml = html && allowHtml;
+  const htmlReady =
+    !!source.url && source.url === loadedHtmlSource && !source.error;
+  const switchLabel = markdown ? "Markdown source" : "Render HTML";
   const [hintsDismissed, setHintsDismissed] = useState(false);
   const fail = () => setFailed(true);
   const loading = (
@@ -367,6 +401,7 @@ export function ConversationMediaViewer({
   useLayoutEffect(() => {
     if (dialog.current && !dialog.current.open) dialog.current.showModal();
   }, []);
+  useLayoutEffect(() => setRenderHtml(false), [canRenderHtml, source.url]);
 
   return (
     <dialog
@@ -406,44 +441,56 @@ export function ConversationMediaViewer({
       }}
     >
       <header class="conversation-media-viewer-bar">
-        <div class="conversation-media-sender">
-          <div class="conversation-media-sender-avatar" aria-hidden="true">
-            <span>{Array.from(file.sender)[0]?.toUpperCase()}</span>
-            <Avatar name={file.sender} url={avatar} />
+        {origin ? (
+          <div class="conversation-media-sender">
+            <div class="conversation-media-sender-avatar" aria-hidden="true">
+              <span>{Array.from(origin.sender)[0]?.toUpperCase()}</span>
+              <Avatar name={origin.sender} url={avatar} />
+            </div>
+            <div class="conversation-media-sender-details">
+              <strong>
+                <DisplayName name={origin.sender} />
+              </strong>
+              <AttachmentTime sentAt={origin.sent_at} />
+            </div>
           </div>
-          <div class="conversation-media-sender-details">
-            <strong>
-              <DisplayName name={file.sender} />
-            </strong>
-            <AttachmentTime sentAt={file.sent_at} />
-          </div>
-        </div>
+        ) : (
+          <strong class="conversation-media-preview-filename">
+            {file.filename}
+          </strong>
+        )}
         <div
           class="conversation-media-viewer-actions"
           onPointerOver={() => setHintsDismissed(false)}
           onFocusIn={() => setHintsDismissed(false)}
         >
-          <ViewerHint label="Go to message">
-            <button
-              class="conversation-media-icon"
-              type="button"
-              aria-label="Go to message"
-              onClick={() => {
-                dialog.current?.close();
-                onJump(file.message_sequence);
-              }}
-            >
-              <PickerIcon name="message" />
-            </button>
-          </ViewerHint>
-          {markdown && (
-            <ViewerHint label="Markdown source">
+          {origin && onJump && (
+            <ViewerHint label="Go to message">
               <button
                 class="conversation-media-icon"
                 type="button"
-                aria-label="Markdown source"
-                aria-pressed={showSource}
-                onClick={() => setShowSource((shown) => !shown)}
+                aria-label="Go to message"
+                onClick={() => {
+                  dialog.current?.close();
+                  onJump(origin.message_sequence);
+                }}
+              >
+                <PickerIcon name="message" />
+              </button>
+            </ViewerHint>
+          )}
+          {(markdown || canRenderHtml) && (
+            <ViewerHint label={switchLabel}>
+              <button
+                class="conversation-media-icon"
+                type="button"
+                aria-label={switchLabel}
+                aria-pressed={markdown ? showSource : renderHtml && htmlReady}
+                disabled={html && !htmlReady}
+                onClick={() => {
+                  if (markdown) setShowSource((shown) => !shown);
+                  else setRenderHtml((rendered) => !rendered);
+                }}
               >
                 <span
                   class="conversation-media-switch-icon"
@@ -491,6 +538,8 @@ export function ConversationMediaViewer({
               href={href}
               source={source.url}
               markdown={markdown}
+              renderHtml={canRenderHtml && htmlReady && renderHtml}
+              onSourceReady={html ? setLoadedHtmlSource : undefined}
               showSource={showSource}
             />
           ) : (

@@ -2,6 +2,15 @@
 use super::*;
 use database::{MetadataOp, MetadataWrite};
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum RoomUpdate {
+    Add { username: String },
+    Kick { username: String },
+    Rename { name: String },
+    Leave,
+}
+
 pub(crate) enum MetadataPreparation {
     Ready(String, Option<Box<PendingMetadata>>),
     Rename(super::accounts::AccountRenameRead),
@@ -175,7 +184,8 @@ impl Engine {
                     crate::commands::RENAME_USAGE
                 )));
             };
-            let Some(plan) = self.room_rename_plan(actor, name, new_name, command)? else {
+            self.require_target_command(actor, &self.room_scope(name)?, command)?;
+            let Some(plan) = self.room_rename_plan(actor, name, new_name)? else {
                 return Ok(("Room name unchanged.".into(), None));
             };
             Some(plan)
@@ -194,24 +204,91 @@ impl Engine {
             let before = self.command_metadata_change(view, &parts);
             (self.apply_metadata(actor, view, input), before, vec![])
         };
-        let result = (|| {
-            let reply = reply?;
-            if !self.metadata_dirty {
-                return Ok((reply, None));
-            }
-            if self.data.policy.assignments != before.policy.assignments
-                || self.data.policy.grants != before.policy.grants
-                || self.data.policy.media_revocations != before.policy.media_revocations
-            {
-                self.data.policy.revision = before.policy.revision.wrapping_add(1);
-            }
-            self.capture_metadata(&before, renamed_cursors)
-                .map(|pending| (reply, Some(pending)))
-        })();
+        let result = reply.and_then(|reply| {
+            self.finish_metadata_preparation(&before, renamed_cursors)
+                .map(|pending| (reply, pending))
+        });
         before.restore(&mut self.data);
         self.metadata_dirty = dirty;
         result
     }
+
+    pub(crate) fn prepare_room_update(
+        &mut self,
+        actor: &str,
+        room_id: &str,
+        update: RoomUpdate,
+    ) -> Result<Option<PendingMetadata>, EngineError> {
+        let (room, target) = self
+            .data
+            .rooms
+            .iter()
+            .find(|(_, room)| room.id == room_id)
+            .ok_or_else(|| EngineError::NotFound("Room not found.".into()))?;
+        let room = room.clone();
+        let scope = authorization::Scope::Room(room_id.into());
+        self.require(Some(actor), &scope, authorization::Action::Read)?;
+        if matches!(&update, RoomUpdate::Leave) && !target.members.contains(actor) {
+            return Ok(None);
+        }
+        let rename = match &update {
+            RoomUpdate::Rename { name } => {
+                let Some(plan) = self.room_rename_plan(Some(actor), &room, name)? else {
+                    return Ok(None);
+                };
+                Some(plan)
+            }
+            _ => None,
+        };
+        let dirty = self.metadata_dirty;
+        self.metadata_dirty = false;
+        let (result, before, renamed_cursors) = if let Some(plan) = rename {
+            let (_, before, old, new) = self.apply_room_rename(Some(actor), plan);
+            (Ok(()), before, vec![(old, new)])
+        } else {
+            let before = MetadataChange::keyed(
+                &self.data,
+                changes::DirtyKeys {
+                    rooms: [room.clone()].into(),
+                    ..Default::default()
+                },
+            );
+            let result = match update {
+                RoomUpdate::Add { username } => {
+                    self.change_room_member(Some(actor), &room, &username, true)
+                }
+                RoomUpdate::Kick { username } => {
+                    self.change_room_member(Some(actor), &room, &username, false)
+                }
+                RoomUpdate::Leave => self.leave_room(actor, &room),
+                RoomUpdate::Rename { .. } => unreachable!("rename has a plan"),
+            };
+            (result, before, vec![])
+        };
+        let result =
+            result.and_then(|()| self.finish_metadata_preparation(&before, renamed_cursors));
+        before.restore(&mut self.data);
+        self.metadata_dirty = dirty;
+        result
+    }
+
+    fn finish_metadata_preparation(
+        &mut self,
+        before: &MetadataChange,
+        renamed_cursors: Vec<(String, String)>,
+    ) -> Result<Option<PendingMetadata>, EngineError> {
+        if !self.metadata_dirty {
+            return Ok(None);
+        }
+        if self.data.policy.assignments != before.policy.assignments
+            || self.data.policy.grants != before.policy.grants
+            || self.data.policy.media_revocations != before.policy.media_revocations
+        {
+            self.data.policy.revision = before.policy.revision.wrapping_add(1);
+        }
+        self.capture_metadata(before, renamed_cursors).map(Some)
+    }
+
     pub(super) fn capture_metadata(
         &self,
         before: &MetadataChange,

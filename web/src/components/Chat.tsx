@@ -4,6 +4,7 @@ import {
   setClientDisplayScope,
 } from "../api/clientMetrics.ts";
 import { readStorage, writeStorage } from "../api/browserStorage.ts";
+import { serverBaseUrl } from "../api/server.ts";
 import { useChatListPreferences } from "../hooks/useChatListPreferences.ts";
 import { UserCards } from "./UserCard.tsx";
 import { resolveDisplayNames } from "../features/preferences/displayNames.ts";
@@ -528,6 +529,11 @@ export function Chat({
   } = useReadTracking({
     selected,
     conversationId: room?.id ?? state.private_access[selected]?.id,
+    positionScope: JSON.stringify([
+      serverBaseUrl(),
+      state.account_access.id,
+      state.sync?.instance,
+    ]),
     unread,
     messages,
     historyReady,
@@ -562,20 +568,46 @@ export function Chat({
     sequence: number;
   }>();
   const finishMediaJump = useEvent(() => setMediaJump(undefined));
-  const previousScroll = useRef<{ view: string; top: number } | null>(null);
+  const previousScroll = useRef<{
+    view: string;
+    top: number;
+    extent: number;
+  } | null>(null);
+  const scrollInput = useRef<{ view: string; time: number }>();
+  const noteScrollInput = useEvent(() => {
+    scrollInput.current = { view: selected, time: performance.now() };
+  });
   const handleScroll = useEvent(() => {
     const element = historyElement.current;
     const scrolling = virtualTimeline.current?.isScrolling?.() ?? false;
     if (element) {
-      const previous = previousScroll.current;
-      atBottom.current =
+      const previous =
+        previousScroll.current?.view === selected
+          ? previousScroll.current
+          : null;
+      const extent = element.scrollHeight - element.clientHeight;
+      const following = atBottom.current === true;
+      const input = scrollInput.current;
+      const userScrolling =
+        input?.view === selected && performance.now() - input.time < 250;
+      const bottom =
+        !scrolling && timelineAtBottom(element, following, previous?.top);
+      // A preview can resize after the browser queues a scroll event for the
+      // old bottom. Preserve following across that reflow unless the user moved.
+      const reflow =
         !scrolling &&
-        timelineAtBottom(
-          element,
-          atBottom.current === true,
-          previous?.view === selected ? previous.top : undefined,
-        );
-      previousScroll.current = { view: selected, top: element.scrollTop };
+        !bottom &&
+        following &&
+        !userScrolling &&
+        previous !== null &&
+        previous.extent !== extent;
+      atBottom.current = bottom || reflow;
+      previousScroll.current = {
+        view: selected,
+        top: element.scrollTop,
+        extent,
+      };
+      if (reflow) virtualTimeline.current?.scrollToBottom?.();
     }
     rememberPosition();
     acknowledgeVisible();
@@ -669,8 +701,6 @@ export function Chat({
       {settingsOpen && (
         <Settings
           state={state}
-          pending={commands.pending}
-          onAccountCommand={commands.accountCommand}
           aliases={commands.aliases}
           onSaveAlias={commands.saveAliasMapping}
           onRemoveAlias={commands.removeAliasMapping}
@@ -788,7 +818,6 @@ export function Chat({
                   allowHtml={allowHtml}
                   latex={latex}
                   permissions={commands.permissions}
-                  commands={commands.serverCommands}
                   entries={entries}
                   username={state.username}
                   pending={pending}
@@ -808,6 +837,7 @@ export function Chat({
                   historyElement={historyElement}
                   end={end}
                   onScroll={handleScroll}
+                  onScrollInput={noteScrollInput}
                 />
               </LibrarySourceContext.Provider>
               <div class="bot-progress-area" ref={activityArea}>
@@ -920,6 +950,7 @@ export function Chat({
                     chatListPreferences.pinPosition(infoSelected) !== undefined
                   }
                   showNameColors={showNameColors}
+                  allowHtml={allowHtml}
                   onPin={
                     !contact || peers.includes(contact)
                       ? () =>
@@ -943,7 +974,6 @@ export function Chat({
                     dismissInfo();
                   }}
                   onExit={finishConversationExit}
-                  onCommand={commands.accountCommand}
                   onNameColorChange={changeNameColor}
                 />
               </DisplayNamesContext.Provider>

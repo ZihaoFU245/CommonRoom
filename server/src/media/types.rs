@@ -41,8 +41,8 @@ pub(super) fn content_type(bytes: &[u8]) -> &'static str {
     } else if bytes.get(4..8) == Some(b"ftyp") {
         bmff(bytes)
     } else {
-        let source = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-        let source = source.trim_ascii_start();
+        let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        let source = text.trim_ascii_start();
         let source = if source.starts_with(b"<?xml") {
             source
                 .windows(2)
@@ -82,6 +82,12 @@ pub(super) fn content_type(bytes: &[u8]) -> &'static str {
                 .is_some_and(|s| s.eq_ignore_ascii_case(b"<!doctype html"))
         {
             "text/html"
+        } else if !text.is_empty()
+            && text
+                .iter()
+                .all(|byte| matches!(byte, b' '..=b'~' | b'\t' | b'\n' | b'\r' | 0x0c))
+        {
+            "text/plain"
         } else {
             "application/octet-stream"
         }
@@ -158,10 +164,12 @@ mod tests {
             ),
             (b"\xef\xbb\xbf  <!DOCTYPE html><html>", "text/html"),
             (b"<?xml version='1.0'?>\n<svg xmlns='x'>", "image/svg+xml"),
-            (b"<svg-malicious>", "application/octet-stream"),
+            (b"<svg-malicious>", "text/plain"),
             (b"ID3\xff", "application/octet-stream"),
             (b"\xff\xff\xff\xff", "application/octet-stream"),
-            (b"arbitrary text or executable", "application/octet-stream"),
+            (b"arbitrary ASCII text", "text/plain"),
+            (b"key=value\r\nnext=tab\tvalue", "text/plain"),
+            (b"printable prefix\0binary data", "application/octet-stream"),
         ] {
             assert_eq!(content_type(bytes), expected);
         }

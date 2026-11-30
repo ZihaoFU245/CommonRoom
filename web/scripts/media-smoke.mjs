@@ -476,7 +476,7 @@ try {
     downloaded.headers.get("x-amz-meta-client-content-type"),
     "text/html",
   );
-  assert.equal(media.content_type, "application/octet-stream");
+  assert.equal(media.content_type, "text/plain");
   assert.match(downloaded.headers.get("content-disposition"), /^attachment;/);
   assert.equal((await request(path, eve)).status, 404);
   assert.equal((await request(path, null)).status, 401);

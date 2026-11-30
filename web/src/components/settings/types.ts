@@ -1,4 +1,4 @@
-import type { Snapshot, Acknowledgement } from "../../api/protocol.ts";
+import type { Snapshot } from "../../api/protocol.ts";
 import type { Aliases } from "../../features/conversation/aliases.ts";
 import type { NameColor } from "../../features/preferences/nameColors.ts";
 import type {
@@ -9,8 +9,6 @@ import type {
 
 export interface SettingsProps {
   state: Snapshot;
-  pending: boolean;
-  onAccountCommand: (text: string) => Promise<Acknowledgement>;
   aliases: Aliases;
   onSaveAlias: (name: string, target: string) => void;
   onRemoveAlias: (name: string) => void;

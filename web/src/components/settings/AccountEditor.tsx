@@ -14,10 +14,8 @@ import type { SettingsProps } from "./types.ts";
 
 export function AccountEditor({
   state,
-  pending,
-  onAccountCommand,
   section,
-}: Pick<SettingsProps, "state" | "pending" | "onAccountCommand"> & {
+}: Pick<SettingsProps, "state"> & {
   section: "account" | "security";
 }) {
   useEffect(
@@ -84,8 +82,7 @@ export function AccountEditor({
   const [confirmation, setConfirmation] = useState("");
   const [feedback, setFeedback] = useState("");
   const [failed, setFailed] = useState(false);
-  const canCommand = (command: string) =>
-    state.account_access.commands.some((item) => item.name === command);
+  const [pending, setPending] = useState(false);
   useEffect(() => setName(state.username), [state.username]);
   useEffect(() => {
     if (!displayNameEdited.current && displayNameScopeAvailable)
@@ -97,14 +94,12 @@ export function AccountEditor({
       focusControl(editorInput.current, { preventScroll: true });
     }
   }, [savingDisplayName]);
-  const canRename =
-    canCommand("/user") &&
-    state.account_access.permissions.some((permission) =>
-      ["w:account.rename.own", "x:account.rename.any"].includes(permission),
-    );
-  const canChangePassword =
-    canCommand("/user") &&
-    state.account_access.permissions.includes("w:account.password.own");
+  const canRename = state.account_access.permissions.some((permission) =>
+    ["w:account.rename.own", "x:account.rename.any"].includes(permission),
+  );
+  const canChangePassword = state.account_access.permissions.includes(
+    "w:account.password.own",
+  );
   function clearPassword() {
     setOldPassword("");
     setNewPassword("");
@@ -131,29 +126,31 @@ export function AccountEditor({
     const animation = autoAnimate(content.current, controlMotion);
     return () => animation.destroy?.();
   }, [section]);
-  function submit(text: string, password = false) {
+  function submit(save: () => Promise<unknown>, password = false) {
+    if (pending) return;
     const currentOperation = ++operation.current;
     setFeedback("");
-    onAccountCommand(text)
-      .then((result) => {
-        if (currentOperation !== operation.current) return;
-        setFailed(result.kind === "error");
-        setFeedback(
-          result.kind === "error"
-            ? saveErrorMessage(new Error(result.text))
-            : result.text,
-        );
-        if (result.kind !== "error") {
+    setPending(true);
+    save()
+      .then(
+        () => {
+          if (currentOperation !== operation.current) return;
+          setFailed(false);
+          setFeedback(password ? "Password changed." : "Username changed.");
           if (password) clearPassword();
           restoreEditorFocus.current = true;
           setEditor(null);
-        }
-      })
-      .catch((error: unknown) => {
-        if (currentOperation !== operation.current) return;
-        setFailed(true);
-        setFeedback(saveErrorMessage(error));
-      });
+        },
+        (error: unknown) => {
+          if (currentOperation !== operation.current) return;
+          setFailed(true);
+          setFeedback(saveErrorMessage(error));
+        },
+      )
+      .finally(() => setPending(false))
+      .catch((error: unknown) =>
+        console.error("Account form update failed.", error),
+      );
   }
   function updateDisplayName(
     value: string | null,
@@ -234,7 +231,7 @@ export function AccountEditor({
                   setFeedback("Username cannot contain whitespace.");
                   return;
                 }
-                submit(`/user rename ${name}`);
+                submit(() => api.renameAccount(name));
               }}
             >
               <label for="account-name">Username</label>
@@ -427,12 +424,10 @@ export function AccountEditor({
                   setFeedback("New passwords do not match.");
                   return;
                 }
-                if (/\s/u.test(oldPassword + newPassword)) {
-                  setFailed(true);
-                  setFeedback("Password commands cannot contain whitespace.");
-                  return;
-                }
-                submit(`/user passwd ${oldPassword} ${newPassword}`, true);
+                submit(
+                  () => api.changePassword(oldPassword, newPassword),
+                  true,
+                );
               }}
             >
               <label for="account-old-password">Current password</label>

@@ -8,6 +8,7 @@ All paths are relative to the configured `base_url`. Nginx serves web assets and
 | `POST /api/login` | `{username,password}` | `{ok:true}` and HttpOnly session cookie |
 | `POST /api/logout` | `{}` | `{ok:true}` and cleared cookie |
 | `GET /api/session` | Cookie credential | `{ok:true}` or 401; lightweight reconnect authentication |
+| `POST /api/account` | Cookie credential | Self-service username or password update |
 | `GET /api/me?room=...` | Session cookie, optional preferred room view and `colors=0|1` | Authorized `Snapshot` with the preferred visible tail prioritized |
 | `GET /api/history?view=...` | View + sequence cursors/range + limit | `{view,messages,revision,has_before,has_after,name_colors}` |
 | `POST /api/read` | `{view,through}` | `{ok:true}`; targeted read update if cursor advanced |
@@ -131,11 +132,24 @@ scalar values; metadata values and upload hints retain their byte limits.
 
 ## Frames
 
-The web sends `{id:number, room:string|null, text:string, markdown?:boolean}`.
-The optional `markdown` flag defaults to false and applies only to newly created
-messages, including `/tell` and `/reply`. `/markdown on|off` is handled locally
-in the browser. Browser aliases expand locally before sending; `/alias` is never sent to the server. Web `/user delete`, `/room delete`, and `/retract` commands wait for local confirmation. Private views send
-`@direct:peer` or `@private:a:b` in `room` so command gates apply to that context. IDs correlate acknowledgements within the requesting socket. `room` is null for the command console; ordinary private sends use `/tell`. The server returns one of:
+Browser chat controls send `{id:number, room:string|null, operation, markdown?:boolean}`.
+The operation is one of:
+
+- `{kind:"send",text,recipient?}` sends a message. The optional recipient
+  identifies a direct conversation, including one created by the send.
+- `{kind:"reply",id,text}` posts a reply to a message in the selected conversation.
+- `{kind:"edit",id,text}`, `{kind:"react",id,reaction}`, and
+  `{kind:"retract",id}` update a retained message in the selected conversation.
+
+The server authorizes typed operations with effective action grants. The
+optional `markdown` flag defaults to false and applies to newly created messages.
+User-entered slash commands use `{id:number, room:string|null, text:string, markdown?:boolean}`
+and still require their command grants in addition to action grants.
+`/markdown on|off` and aliases are handled locally. Browser
+`/user delete`, `/room delete`, and `/retract` commands wait for confirmation.
+Private views send `@direct:peer` or `@private:a:b` in `room`.
+`room` is null for the command console. IDs correlate acknowledgements
+within the requesting socket. The server returns one of:
 
 - `{kind:"notice",id,text}` or `{kind:"error",id,text}`: output for that request, visible only to its socket.
 - `Snapshot`: `{kind:"snapshot",username,admin,groups,permissions,account_access,private_access,private_permissions,private_commands,policy_revision,users,online,colors,color_version,rooms,direct,private_peers,commands,available_rooms,unread}`.
@@ -174,8 +188,18 @@ Room views contain stable `id`, `name`, `owner`, effective `permissions`, permit
 `commands`, filtered `members`, and up to 50 latest messages (1,000 tail messages globally per snapshot; some tails may be empty). Read grants govern
 which views/messages/unread metadata appear; member lists have a separate grant.
 Room views also report `is_member` for the current viewer independently of the
-member list and `can_mention_all` for composer completion. Private views set
-both flags to false.
+member list and `can_mention_all` for composer completion. They also report
+`can_add_members`, `can_kick_members`, `can_rename_room`, and
+`can_leave_room` for the room update API. Adding members also requires
+participant delegation rights. Leaving requires membership and is unavailable
+to the owner. Private views report false for room management capabilities.
+
+`POST /api/rooms/{id}` accepts `{"action":"add","username":"bob"}`,
+`{"action":"kick","username":"bob"}`, `{"action":"rename","name":"support"}`,
+or `{"action":"leave"}`. The ID is the stable room ID from the snapshot.
+The server checks current permissions for every request. Kick and Leave
+preserve the current ownership requirement. A successful response is
+`{"ok":true}`. Room state changes arrive through the normal snapshot update.
 `private_access` maps ordinary private views to stable IDs and exact effective
 permissions/command lists. `private_permissions` and `private_commands` provide
 the defaults for starting a new pair.
@@ -302,7 +326,13 @@ structured text format as manuals. Command metadata includes optional string
 `requirements` for documentation and completion; older snapshots may omit it.
 This field describes action requirements and never authorizes an operation.
 
-`account_access` contains the signed-in account’s stable ID, effective account-scope permissions and target-authorized commands. Account settings use it for rename/password controls, including account-scoped grants.
+`account_access` contains the signed-in account’s stable ID, effective
+account-scope permissions and target-authorized commands. Settings use the
+permissions to enable username and password changes. `POST /api/account`
+accepts `{"action":"rename","name":"new-name"}` or
+`{"action":"change_password","old_password":"…","new_password":"…"}`
+and returns `{"ok":true}` on success. A password change revokes other sessions
+and keeps the current session.
 
 ## Bot API
 

@@ -42,7 +42,12 @@ export async function composerRegressions() {
           id: "team-id",
           members: ["alice"],
           messages: [],
-          permissions: ["w:message.create"],
+          permissions: [
+            "w:message.create",
+            "w:message.edit.own",
+            "w:message.retract.own",
+            "w:message.react",
+          ],
           commands: [],
         },
       ],
@@ -100,6 +105,42 @@ export async function composerRegressions() {
         p.current.draft === "/markdown invalid",
         "invalid local preferences keep their draft for correction",
       );
+      const original = message(1);
+      const acknowledge = async (operation, count) => {
+        await until(() => frames.length === count);
+        const frame = frames.at(-1);
+        check(
+          frame.room === "team" &&
+            !("text" in frame) &&
+            JSON.stringify(frame.operation) === JSON.stringify(operation),
+          `${operation.kind} sends its own typed operation without a slash command`,
+        );
+        p.current.receive({ kind: "notice", id: frame.id, text: "" });
+      };
+      p.current.setReplyTarget({ ...original, view: "team" });
+      p.current.edit("reply body");
+      await until(() => p.current.draft === "reply body");
+      p.current.send(new Event("submit"));
+      await acknowledge(
+        { kind: "reply", id: original.id, text: "reply body" },
+        3,
+      );
+      const edit = p.current.editMessage(original, "edited body");
+      await acknowledge(
+        { kind: "edit", id: original.id, text: "edited body" },
+        4,
+      );
+      check(
+        await edit,
+        "the typed edit resolves only after its acknowledgement",
+      );
+      p.current.reactTo(original, "👍");
+      await acknowledge({ kind: "react", id: original.id, reaction: "👍" }, 5);
+      p.current.retract(original);
+      await until(() => p.current.deleteConfirmation === "message");
+      check(frames.length === 5, "delete waits for confirmation");
+      p.current.confirmDelete();
+      await acknowledge({ kind: "retract", id: original.id }, 6);
     } finally {
       p.close();
     }
@@ -763,7 +804,8 @@ export async function composerRegressions() {
         await submit(nextText);
         await until(() => frames.length === 1);
         check(
-          frames[0].text.includes(nextText),
+          frames[0].operation?.kind === "send" &&
+            frames[0].operation.text === nextText,
           "submission sends after rejection",
         );
       } finally {

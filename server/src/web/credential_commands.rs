@@ -9,7 +9,7 @@ use crate::web::auth::token;
 
 #[derive(Clone)]
 pub(super) struct Request {
-    command: String,
+    command: Option<String>,
     view: Option<String>,
     sudo: bool,
     passwd: bool,
@@ -32,7 +32,7 @@ pub(super) fn parse(input: &Input) -> Result<Option<Request>, EngineError> {
         return Err("Usage: /user passwd old new".into());
     }
     Ok(Some(Request {
-        command: text.split_whitespace().next().unwrap_or("").into(),
+        command: text.split_whitespace().next().map(str::to_owned),
         view: input.room.clone(),
         sudo: elevated.is_some(),
         passwd,
@@ -46,14 +46,20 @@ pub(super) fn parse(input: &Input) -> Result<Option<Request>, EngineError> {
 }
 impl Request {
     fn authorize(&self, engine: &Engine, user: &str) -> Result<Option<String>, EngineError> {
-        engine.require_command(Some(user), self.view.as_deref(), &self.command)?;
+        if let Some(command) = &self.command {
+            engine.require_command(Some(user), self.view.as_deref(), command)?;
+        }
         if self.passwd {
             let scope = engine.account_target(Some(user), user, Action::Password)?;
-            engine.require_target_command(Some(user), &scope, &self.command)?;
+            if let Some(command) = &self.command {
+                engine.require_target_command(Some(user), &scope, command)?;
+            }
             Ok(None)
         } else if self.reset {
             let scope = engine.account_target(Some(user), &self.name, Action::Reset)?;
-            engine.require_target_command(Some(user), &scope, &self.command)?;
+            if let Some(command) = &self.command {
+                engine.require_target_command(Some(user), &scope, command)?;
+            }
             Ok(Some(
                 engine
                     .account_id(&self.name)
@@ -61,7 +67,8 @@ impl Request {
                     .into(),
             ))
         } else {
-            engine.require_target_command(Some(user), &Scope::Server, &self.command)?;
+            let command = self.command.as_deref().ok_or("Missing account command.")?;
+            engine.require_target_command(Some(user), &Scope::Server, command)?;
             engine.require(Some(user), &Scope::Server, Action::CreateAccount)?;
             if self.admin {
                 engine.require(Some(user), &Scope::Server, Action::AssignAdmin)?;
@@ -70,6 +77,32 @@ impl Request {
         }
     }
 }
+pub(crate) async fn change_password(
+    app: &App,
+    headers: HeaderMap,
+    user: String,
+    old: String,
+    new: String,
+) -> Result<String, EngineError> {
+    let (reply, _) = execute(
+        app,
+        headers,
+        user,
+        Request {
+            command: None,
+            view: None,
+            sudo: false,
+            passwd: true,
+            reset: false,
+            admin: false,
+            name: old,
+            password: new,
+        },
+    )
+    .await?;
+    Ok(reply)
+}
+
 pub(super) async fn execute(
     app: &App,
     headers: HeaderMap,

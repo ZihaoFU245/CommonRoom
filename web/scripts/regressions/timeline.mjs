@@ -8,6 +8,7 @@ import { ConsoleMessage } from "../../src/components/ConsoleMessage.tsx";
 import { useState } from "preact/hooks";
 import { Chat } from "../../src/components/Chat.tsx";
 import { messageDate } from "../../src/features/conversation/messages.ts";
+import { mediaStatusCache } from "../../src/features/conversation/mediaStatusCache.ts";
 import { api } from "../../src/api/client.ts";
 import { defaultSeeds } from "../../src/features/preferences/palette.ts";
 import {
@@ -23,6 +24,209 @@ import {
 } from "./harness.mjs";
 
 export async function timelineRegressions() {
+  for (const { arrived, older } of [
+    { arrived: false, older: false },
+    { arrived: false, older: true },
+    { arrived: true, older: false },
+    { arrived: true, older: true },
+  ]) {
+    await test(`chat reload preserves the viewport ${arrived ? "with" : "without"} new messages ${older ? "while reading older history" : "from the bottom"}`, async () => {
+      const url = location.href;
+      const entryState = history.state;
+      const positionKey = "commonroom-reading-position";
+      const savedPosition = sessionStorage.getItem(positionKey);
+      const entriesByType = performance.getEntriesByType;
+      const OriginalSocket = window.WebSocket;
+      const loaded = [];
+
+      const messages = Array.from({ length: 160 }, (_, index) => ({
+        ...message(index + 1),
+        text: `Message ${index + 1}`,
+        time: 1784000000 + index * 120,
+      }));
+      const state = (through) => ({
+        ...empty,
+        rooms: [
+          {
+            id: "reload-room",
+            name: "reload",
+            owner: "alice",
+            members: ["alice"],
+            permissions: ["r:message.read"],
+            commands: [],
+            messages: messages.slice(through - 20, through),
+          },
+        ],
+        unread: {
+          reload: {
+            revision: through,
+            oldest: 1,
+            through,
+            count: Math.max(0, through - 80),
+            first: through > 80 ? 81 : null,
+          },
+        },
+      });
+      let snapshot = state(80);
+      window.WebSocket = class {
+        static OPEN = 1;
+        readyState = 1;
+        constructor() {
+          queueMicrotask(() => this.onopen?.());
+        }
+        send() {}
+        close() {
+          this.readyState = 3;
+        }
+      };
+      api.me = async () => snapshot;
+      api.read = async () => ({ ok: true });
+      api.mediaConfig = async () => ({ enabled: false, max_size: 0 });
+      api.botCommands = async (id) => ({ conversation_id: id, bots: [] });
+      api.history = async (view, _signal, range) => {
+        loaded.push(range);
+        const { through, revision } = snapshot.unread[view];
+        const start =
+          range.around === undefined
+            ? through - 40
+            : Math.max(0, range.around - 20);
+        const batch = messages.slice(start, Math.min(through, start + 40));
+        return {
+          view,
+          revision,
+          messages: batch,
+          has_before: start > 0,
+          has_after: batch.at(-1).sequence < through,
+        };
+      };
+      const mount = () =>
+        render(
+          h(Chat, {
+            initial: snapshot,
+            onLogout() {},
+            appearance: {
+              theme: "light",
+              seeds: defaultSeeds,
+              setTheme() {},
+              setSeeds() {},
+            },
+          }),
+          tests,
+        );
+      const viewport = () => tests.querySelector(".message-list");
+      const bottomGap = () =>
+        viewport().scrollHeight -
+        viewport().clientHeight -
+        viewport().scrollTop;
+      const row = (sequence) =>
+        viewport()
+          .querySelector(`[data-sequence="${sequence}"]`)
+          ?.closest("[data-virtual-key]");
+      const offset = (sequence) =>
+        row(sequence).getBoundingClientRect().top -
+        viewport().getBoundingClientRect().top;
+      try {
+        history.replaceState(null, "", "#room=reload");
+        sessionStorage.removeItem(positionKey);
+        mount();
+        await until(() => row(80) && bottomGap() < 1);
+        if (older) {
+          viewport().dispatchEvent(
+            new WheelEvent("wheel", { deltaY: -120, bubbles: true }),
+          );
+          viewport().scrollTop -= viewport().clientHeight * 1.5;
+          viewport().dispatchEvent(new Event("scroll"));
+        }
+        await sleep(120);
+        const visible = [
+          ...viewport().querySelectorAll("[data-sequence]"),
+        ].find(
+          (element) =>
+            element.getBoundingClientRect().bottom >
+            viewport().getBoundingClientRect().top,
+        );
+        const sequence = Number(visible.dataset.sequence);
+        const previousOffset = offset(sequence);
+        if (older) {
+          // A settled scroll survives even when the browser skips pagehide.
+          await until(
+            () =>
+              JSON.parse(sessionStorage.getItem(positionKey))?.bottom === false,
+          );
+        } else {
+          window.dispatchEvent(new Event("pagehide"));
+        }
+        const saved = JSON.parse(sessionStorage.getItem(positionKey));
+        const savedSequence = saved?.sequence;
+        render(null, tests);
+        if (arrived) snapshot = state(160);
+        performance.getEntriesByType = (type) =>
+          type === "navigation"
+            ? [{ type: "reload" }]
+            : entriesByType.call(performance, type);
+        mount();
+        await until(
+          () =>
+            row(sequence) && Math.abs(offset(sequence) - previousOffset) < 2,
+          () =>
+            JSON.stringify({
+              sequence,
+              previousOffset,
+              actual: row(sequence) ? offset(sequence) : null,
+              top: viewport().scrollTop,
+              gap: bottomGap(),
+              first:
+                viewport().querySelector("[data-sequence]")?.dataset.sequence,
+              saved,
+              nearby: row(sequence + 1) ? offset(sequence + 1) : null,
+              loaded,
+            }),
+        );
+        if (arrived) {
+          check(
+            loaded.some(({ around }) => around === savedSequence),
+            "fetches the old reading position outside the latest history window",
+          );
+        }
+        await sleep(150);
+        check(
+          Math.abs(offset(sequence) - previousOffset) < 2,
+          "the restored position stays stable after layout",
+        );
+        if (!older && !arrived) {
+          check(bottomGap() < 1, "an unchanged tail stays at the bottom");
+          const last = row(80);
+          last.style.minHeight = `${last.getBoundingClientRect().height + 240}px`;
+          viewport().dispatchEvent(new Event("scroll"));
+          await until(
+            () => bottomGap() < 1,
+            () =>
+              `the unchanged tail moved ${bottomGap()}px from the bottom when a preview grew`,
+          );
+          viewport().dispatchEvent(
+            new WheelEvent("wheel", { deltaY: -10, bubbles: true }),
+          );
+          last.style.minHeight = `${last.getBoundingClientRect().height + 120}px`;
+          const moved = viewport().scrollTop - 10;
+          viewport().scrollTop = moved;
+          viewport().dispatchEvent(new Event("scroll"));
+          await sleep(120);
+          check(
+            viewport().scrollTop <= moved + 1,
+            "an upward wheel wins over a simultaneous reflow",
+          );
+        }
+      } finally {
+        render(null, tests);
+        performance.getEntriesByType = entriesByType;
+        window.WebSocket = OriginalSocket;
+        history.replaceState(entryState, "", url);
+        if (savedPosition === null) sessionStorage.removeItem(positionKey);
+        else sessionStorage.setItem(positionKey, savedPosition);
+      }
+    });
+  }
+
   await test("real Preact clears cancelled loading when switching to cached history", async () => {
     const tail = [message(1)];
     const state = {
@@ -1322,6 +1526,181 @@ export async function timelineRegressions() {
       window.WebSocket = originalSocket;
     }
   });
+
+  for (const kind of ["image", "legacy file"]) {
+    await test(`scrolling up from the bottom restores cached ${kind} geometry`, async () => {
+      const tall = document.createElement("canvas");
+      tall.width = 140;
+      tall.height = 650;
+      tall.getContext("2d").fillRect(0, 0, tall.width, tall.height);
+      const id = "d5cd8a44-d8b7-4c63-91fe-3cc63f106191";
+      const href = new URL(`api/media/${id}/file`, document.baseURI);
+      const source = new URL("./legacy-source-fixture", document.baseURI);
+      const file = {
+        media_id: id,
+        path: href.pathname,
+        filename: "older.custom",
+        content_type: "application/octet-stream",
+        size: 18,
+        expires: null,
+        expired: false,
+      };
+      const sequence = 42;
+      const entries = Array.from({ length: 70 }, (_, index) => {
+        const item = message(index + 1);
+        if (item.sequence === sequence)
+          Object.assign(item, {
+            markdown: true,
+            text:
+              kind === "image"
+                ? `![Tall image](${tall.toDataURL()})`
+                : `[Older source](${href.pathname})`,
+          });
+        return {
+          key: item.id,
+          kind: "message",
+          order: item.sequence,
+          message: item,
+        };
+      });
+      const orig = {
+        fetch: window.fetch,
+        status: api.mediaStatus,
+        peek: api.cachedMediaStatus,
+        link: api.fileLink,
+      };
+      const serviceWorker = Object.getOwnPropertyDescriptor(
+        navigator,
+        "serviceWorker",
+      );
+      const delayed = deferred();
+      let probes = 0;
+      if (kind === "legacy file") {
+        Object.defineProperty(navigator, "serviceWorker", {
+          configurable: true,
+          value: undefined,
+        });
+        api.mediaStatus = async () => file;
+        api.cachedMediaStatus = () => file;
+        api.fileLink = async () => ({ url: source.href });
+        window.fetch = async (address, options) => {
+          if (String(address) !== source.href)
+            return orig.fetch(address, options);
+          if (new Headers(options?.headers).has("Range") && ++probes > 1)
+            await delayed.promise;
+          return new Response("key=older-content");
+        };
+      }
+      const timeline = { current: null };
+      const historyElement = { current: null };
+      const atBottom = { current: false };
+      const row = () =>
+        tests.querySelector(`[data-virtual-key="m-${sequence}"]`);
+      const content = () =>
+        kind === "image"
+          ? row()?.querySelector(".message-preview.expanded img")?.complete
+          : row()?.querySelector(".attachment-document");
+      try {
+        render(
+          h(
+            "div",
+            { style: "display:flex;height:360px;width:560px" },
+            h(MessageList, {
+              motionScope: `cached-scroll-${kind}`,
+              revision: 1,
+              historyReady: true,
+              entries,
+              username: "alice",
+              permissions: [],
+              commands: [],
+              unreadBoundary: null,
+              atBottom,
+              historyElement,
+              virtualTimeline: timeline,
+              end: { current: null },
+              onScroll() {},
+              onReact() {},
+              onEdit: async () => true,
+              onReply() {},
+              onDelete() {},
+              loadSequence() {
+                throw new Error("the fixture already has the full history");
+              },
+            }),
+          ),
+          tests,
+        );
+        timeline.current.scrollToSequence(sequence);
+        await until(content);
+        await until(
+          () =>
+            !row().querySelector(".collapsible-message").getAnimations()
+              .length &&
+            Math.abs(
+              row().getBoundingClientRect().height -
+                (timeline.current.offsetForSequence(sequence + 1) -
+                  timeline.current.offsetForSequence(sequence)),
+            ) < 1,
+        );
+        const height = row().getBoundingClientRect().height;
+        const viewport = historyElement.current;
+        const upFromBottom = async () => {
+          timeline.current.scrollToBottom();
+          await until(() => !row());
+          atBottom.current = false;
+          const target =
+            viewport.scrollTop +
+            timeline.current.offsetForSequence(sequence) +
+            (kind === "image" ? 375 : height + 20);
+          viewport.scrollTop = target;
+          await until(row);
+          return target;
+        };
+        const staysAnchored = async (target) => {
+          for (let frame = 0; frame < 15; frame++) {
+            await new Promise(requestAnimationFrame);
+            const actual = row()?.getBoundingClientRect().height;
+            check(
+              Math.abs(actual - height) < 1 &&
+                Math.abs(viewport.scrollTop - target) < 1,
+              `cached ${kind} shifted during upward remount (row ${height} → ${actual}, top ${target} → ${viewport.scrollTop})`,
+            );
+          }
+        };
+
+        await staysAnchored(await upFromBottom());
+        if (kind === "legacy file") {
+          check(probes === 1, "scrolling reuses the completed text check");
+          mediaStatusCache.clear([id]);
+          const target = await upFromBottom();
+          await until(
+            () => probes === 2 && row()?.hasAttribute("data-layout-restoring"),
+          );
+          check(
+            !content(),
+            "the preview remains unresolved while the second read is held",
+          );
+          await staysAnchored(target);
+          delayed.resolve();
+          await until(content);
+          await staysAnchored(target);
+        }
+      } finally {
+        delayed.resolve();
+        render(null, tests);
+        if (kind === "legacy file") {
+          mediaStatusCache.clear([id]);
+          api.mediaStatus = orig.status;
+          api.cachedMediaStatus = orig.peek;
+          api.fileLink = orig.link;
+          window.fetch = orig.fetch;
+          if (serviceWorker)
+            Object.defineProperty(navigator, "serviceWorker", serviceWorker);
+          else delete navigator.serviceWorker;
+        }
+      }
+    });
+  }
 
   await test("mounted reply jumps release bottom following and clean up motion", async () => {
     const original = window.matchMedia;

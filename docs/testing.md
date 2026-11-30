@@ -272,7 +272,9 @@ browser preflights, including wildcard origins; rejected/Bot/actual requests omi
 `timelineScroll.test.js` covers
 temporary animation overflow retaining bottom intent, slow upward movement and
 duplicate scroll events. The visible-image browser regression checks small upward
-scrolls while preview dimensions change.
+scrolls while preview dimensions change. Reload regressions restore the same
+message and offset from the bottom and from older history, with or without new
+messages, including an anchor outside the newest page and late preview reflow.
 
 Browser command-output regressions submit `/debug on` without a command grant in
 rooms and private chats, then verify that `/clear` dismisses the error, preserves

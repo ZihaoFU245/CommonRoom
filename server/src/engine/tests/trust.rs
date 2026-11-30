@@ -635,8 +635,30 @@ fn user_room_creator_can_delegate_invites_to_an_admin_and_revoke_them() {
     assert!(error.contains("every participant permission"));
     assert!(error.contains("Ask the room owner to add you"));
     assert!(e.data == before);
+    e.execute(None, None, "/grant alice #private r:message.read")
+        .unwrap();
+    assert!(
+        !e.snapshot("alice")
+            .unwrap()
+            .rooms
+            .iter()
+            .find(|room| room.name == "private")
+            .unwrap()
+            .can_add_members
+    );
+
     e.execute(Some("bob"), Some("private"), "/add alice")
         .unwrap();
+    assert!(
+        e.snapshot("alice")
+            .unwrap()
+            .rooms
+            .iter()
+            .find(|room| room.name == "private")
+            .unwrap()
+            .can_add_members
+    );
+
     e.execute(Some("alice"), Some("private"), "/add eve")
         .unwrap();
     e.execute(Some("eve"), None, "/join #private").unwrap();
@@ -650,6 +672,16 @@ fn user_room_creator_can_delegate_invites_to_an_admin_and_revoke_them() {
         )
         .unwrap();
         let before = e.data.clone();
+        assert_eq!(
+            e.snapshot("alice")
+                .unwrap()
+                .rooms
+                .iter()
+                .find(|room| room.name == "private")
+                .unwrap()
+                .can_add_members,
+            permission == "/add",
+        );
         assert!(
             e.execute(Some("alice"), Some("private"), "/add mallory")
                 .is_err()

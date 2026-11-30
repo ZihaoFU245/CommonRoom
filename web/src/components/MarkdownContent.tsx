@@ -1,9 +1,8 @@
 import { serverBaseUrl } from "../api/server.ts";
-import type { AttachmentContext } from "./Attachment.tsx";
 import { ExternalImage } from "./ExternalImage.tsx";
 import { MediaDownload } from "./MediaDownload.tsx";
 import { ManagedAttachment } from "./ManagedAttachment.tsx";
-import { attachmentLink, managedMediaLink } from "../api/media.ts";
+import { attachmentKind, managedMediaLink } from "../api/media.ts";
 import { createElement } from "preact";
 import type { ComponentChildren } from "preact";
 import { lazy, memo, Suspense } from "preact/compat";
@@ -12,6 +11,11 @@ import { mentionedText } from "../features/conversation/interactions.ts";
 import { Mention } from "./Mention.tsx";
 const Attachment = lazy(() =>
   import("./Attachment.tsx").then((module) => ({ default: module.Attachment })),
+);
+const DocumentAttachment = lazy(() =>
+  import("./DocumentAttachment.tsx").then((module) => ({
+    default: module.DocumentAttachment,
+  })),
 );
 const Math = lazy(() =>
   import("./Math.tsx")
@@ -22,16 +26,18 @@ const Math = lazy(() =>
 );
 export const MarkdownContent = memo(function MarkdownContent({
   nodes,
+  layoutPending = false,
   mentions,
   mentionAll,
   renderHtml,
-  attachmentContext,
+  allowAttachmentHtml = false,
 }: {
   nodes: MarkdownNode[];
+  layoutPending?: boolean;
   mentions: string[];
   mentionAll: boolean;
   renderHtml?: (source: string, index: number) => ComponentChildren;
-  attachmentContext?: AttachmentContext;
+  allowAttachmentHtml?: boolean;
 }) {
   function render(nodes: MarkdownNode[], code = false): ComponentChildren {
     return nodes.map((node, index) => {
@@ -59,87 +65,102 @@ export const MarkdownContent = memo(function MarkdownContent({
             <Math source={node.math.source} display={node.math.display} />
           </Suspense>
         );
-      const attachment =
-        node.href && node.title
-          ? attachmentLink(node.href, node.title, serverBaseUrl())
-          : null;
       const managed = managedMediaLink(
         node.image?.src ?? node.href ?? "",
         serverBaseUrl(),
       );
-      function wrap(content: ComponentChildren) {
+      if (node.image) {
+        const image = (
+          <ExternalImage src={node.image.src} alt={node.image.alt} />
+        );
         return managed ? (
           <ManagedAttachment key={`${index}:${managed.id}`} id={managed.id}>
-            {content}
+            {image}
           </ManagedAttachment>
         ) : (
-          content
+          image
         );
       }
-      if (attachment) {
-        const fallback = (
-          <MediaDownload
-            href={new URL(node.href ?? attachment.path, serverBaseUrl()).href}
-          >
-            {render(node.children)}
-          </MediaDownload>
-        );
-        return wrap(
-          <Suspense key={attachment.id + attachment.kind} fallback={fallback}>
-            <Attachment
-              id={attachment.id}
-              href={new URL(node.href ?? attachment.path, serverBaseUrl()).href}
-              kind={attachment.kind}
-              {...(attachmentContext ? { context: attachmentContext } : {})}
-            >
-              {render(node.children)}
-            </Attachment>
-          </Suspense>,
+      if (managed && node.href && node.tag === "a") {
+        const href = new URL(node.href, serverBaseUrl()).href;
+        const children = render(node.children);
+        const fallback = <MediaDownload href={href}>{children}</MediaDownload>;
+        return (
+          <ManagedAttachment
+            key={`${index}:${managed.id}`}
+            id={managed.id}
+            renderContent={(info) => {
+              if (
+                !info ||
+                node.children.some(
+                  (child) => typeof child !== "string" && child.image,
+                )
+              )
+                return fallback;
+              const kind = attachmentKind(info.content_type);
+              if (kind === "svg")
+                return (
+                  <ExternalImage
+                    src={href}
+                    alt={info.filename}
+                    cacheImage={false}
+                  />
+                );
+              if (info.content_type.startsWith("image/")) return fallback;
+              return (
+                <Suspense fallback={fallback}>
+                  {kind === "audio" || kind === "video" ? (
+                    <Attachment href={href} kind={kind}>
+                      {children}
+                    </Attachment>
+                  ) : (
+                    <DocumentAttachment
+                      file={info}
+                      href={href}
+                      allowHtml={allowAttachmentHtml}
+                      fallback={fallback}
+                    />
+                  )}
+                </Suspense>
+              );
+            }}
+          />
         );
       }
-      if (node.image)
-        return wrap(
-          <ExternalImage
-            key={`${index}:${node.image.src}`}
-            src={node.image.src}
-            alt={node.image.alt}
-          />,
+      const attachmentParagraph =
+        node.tag === "p" &&
+        node.children.some(
+          (child) =>
+            typeof child !== "string" &&
+            child.href &&
+            managedMediaLink(child.href, serverBaseUrl()),
         );
-      if (managed && node.href && node.tag === "a")
-        return wrap(
-          <MediaDownload href={new URL(node.href, serverBaseUrl()).href}>
-            {render(node.children)}
-          </MediaDownload>,
-        );
-      return wrap(
-        createElement(
-          node.tag === "p" &&
-            node.children.some(
-              (child) =>
-                typeof child !== "string" && child.title?.startsWith("media:"),
-            )
-            ? "div"
-            : node.tag,
-          {
-            key: index,
-            ...(node.href
-              ? {
-                  href: managed
-                    ? new URL(node.href, serverBaseUrl()).href
-                    : node.href,
-                  target: "_blank",
-                  rel: "noopener noreferrer",
-                }
-              : {}),
-            ...(node.start ? { start: node.start } : {}),
-          },
-          render(node.children, code || node.tag === "code"),
-        ),
+      return createElement(
+        attachmentParagraph ? "div" : node.tag,
+        {
+          key: index,
+          ...(attachmentParagraph
+            ? { class: "markdown-attachment-paragraph" }
+            : {}),
+          ...(node.href
+            ? {
+                href: node.href,
+                target: "_blank",
+                rel: "noopener noreferrer",
+              }
+            : {}),
+          ...(node.start ? { start: node.start } : {}),
+        },
+        render(node.children, code || node.tag === "code"),
       );
     });
   }
   return (
-    <div dir="auto" class="message-markdown">
+    <div
+      dir="auto"
+      class="message-markdown"
+      data-layout-pending={layoutPending ? "" : undefined}
+    >
       {render(nodes)}
     </div>
   );

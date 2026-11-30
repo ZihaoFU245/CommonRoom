@@ -413,6 +413,11 @@ impl Engine {
                 can_mention_all: rights.has(Action::MentionAll)
                     && rights.has(Action::Send)
                     && !room.members.contains(helpers::ROOM_MENTION_ALL),
+                can_add_members: rights.has(Action::Invite) && rights.can_delegate_members(),
+                can_kick_members: rights.has(Action::Kick),
+                can_rename_room: rights.has(Action::RenameRoom),
+                can_leave_room: room.members.contains(name)
+                    && self.room_owner_name(&room.owner_id) != name,
                 members: if rights.has(Action::Members) {
                     room.members.clone()
                 } else {
@@ -461,6 +466,10 @@ impl Engine {
                     commands,
                     is_member: false,
                     can_mention_all: false,
+                    can_add_members: false,
+                    can_kick_members: false,
+                    can_rename_room: false,
+                    can_leave_room: false,
                     members: if rights.has(Action::Members) {
                         key.split(':').map(str::to_owned).collect()
                     } else {

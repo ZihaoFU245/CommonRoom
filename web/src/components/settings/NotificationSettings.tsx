@@ -17,6 +17,7 @@ import {
   notificationScopes,
   type NotificationScopes,
 } from "../../features/preferences/notificationDefaults.ts";
+import { NotificationRules } from "./NotificationRules.tsx";
 import { ScopePicker } from "./ScopePicker.tsx";
 import { ResetDefaultsDialog } from "../ResetDefaultsDialog.tsx";
 
@@ -76,10 +77,12 @@ export function NotificationDefaults({
   context,
   fixedScope,
   resetDialog,
+  users = [],
 }: {
   context: NotificationScopes;
   fixedScope?: NotificationScope;
   resetDialog?: RefObject<HTMLDialogElement>;
+  users?: string[];
 }) {
   const effective = useSyncExternalStore(subscribePreferences, () =>
     optimisticPreferences(context.preferences ?? emptyPreferences),
@@ -141,7 +144,7 @@ export function NotificationDefaults({
           </div>
         </>
       )}
-      {(!fixedScope || customScope || customGlobal) && (
+      {(!fixedScope || (!customScope && customGlobal)) && (
         <p class="account-summary">
           {customScope || customGlobal ? (
             <>
@@ -199,13 +202,20 @@ export function NotificationDefaults({
           Use global defaults
         </button>
       )}
+      {fixedScope && (
+        <NotificationRules
+          value={effective[customKey]}
+          users={users}
+          onSave={(value) =>
+            queueAccountPreferenceSave({ [customKey]: value }, api.preferences)
+          }
+        />
+      )}
       {resetDialog && (
         <ResetDefaultsDialog
           dialog={resetDialog}
-          description="This conversation will follow your global notification settings."
-          onConfirm={() =>
-            reset(customScope ? [...overrides, customKey] : overrides)
-          }
+          description="This clears this conversation’s custom filters and settings. It will follow your global notification settings."
+          onConfirm={() => reset([...overrides, customKey])}
         />
       )}
       {error && (

@@ -16,7 +16,7 @@ pub(crate) struct AccountRenameRead {
     name: String,
     new_name: String,
     account: String,
-    command: String,
+    command: Option<String>,
 }
 pub(crate) struct AccountRenameReferences {
     request: AccountRenameRead,
@@ -41,7 +41,7 @@ impl Engine {
         new_name: &str,
         command: &str,
     ) -> Result<String, EngineError> {
-        if !self.validate_account_rename(actor, name, new_name, command)? {
+        if !self.validate_account_rename(actor, name, new_name, Some(command))? {
             return Ok("Username unchanged.".into());
         }
         let affected = self.account_reference_ids(name).map_err(|error| {
@@ -51,7 +51,7 @@ impl Engine {
         let AccountRename {
             before,
             conversations,
-        } = self.apply_account_rename(actor, name, new_name, command, &affected)?;
+        } = self.apply_account_rename(actor, name, new_name, Some(command), &affected)?;
         if let Err(error) = self.store_account_rename(name, new_name, &conversations, &before) {
             before.restore(&mut self.data);
             tracing::error!(error = %error, "Account rename failed");
@@ -88,7 +88,7 @@ impl Engine {
         actor: Option<&str>,
         name: &str,
         new_name: &str,
-        command: &str,
+        command: Option<&str>,
     ) -> Result<bool, EngineError> {
         let own_scope = self
             .data
@@ -104,7 +104,9 @@ impl Engine {
             authorization::Action::RenameAny
         };
         let scope = self.account_target(actor, name, action)?;
-        self.require_target_command(actor, &scope, command)?;
+        if let Some(command) = command {
+            self.require_target_command(actor, &scope, command)?;
+        }
         if !valid_name(new_name) {
             return Err("Names must contain 1–32 Unicode characters without whitespace, controls or ASCII punctuation other than _ and -.".into());
         }
@@ -124,7 +126,7 @@ impl Engine {
         actor: Option<&str>,
         name: &str,
         new_name: &str,
-        command: &str,
+        command: Option<&str>,
         affected: &BTreeSet<String>,
     ) -> Result<AccountRename, EngineError> {
         if !self.validate_account_rename(actor, name, new_name, command)? {
@@ -228,6 +230,24 @@ impl Engine {
             [_, new_name] => (actor.ok_or_else(usage)?, *new_name),
             _ => return Err(usage()),
         };
+        self.read_account_rename(actor, name, new_name, Some(command))
+    }
+
+    pub(crate) fn read_self_rename(
+        &self,
+        user: &str,
+        new_name: &str,
+    ) -> Result<Option<AccountRenameRead>, EngineError> {
+        self.read_account_rename(Some(user), user, new_name, None)
+    }
+
+    fn read_account_rename(
+        &self,
+        actor: Option<&str>,
+        name: &str,
+        new_name: &str,
+        command: Option<&str>,
+    ) -> Result<Option<AccountRenameRead>, EngineError> {
         if !self.validate_account_rename(actor, name, new_name, command)? {
             return Ok(None);
         }
@@ -236,7 +256,7 @@ impl Engine {
             name: name.into(),
             new_name: new_name.into(),
             account: self.account_id(name).ok_or("User not found.")?.into(),
-            command: command.into(),
+            command: command.map(str::to_owned),
         }))
     }
     pub(crate) fn prepare_referenced_rename(
@@ -258,7 +278,7 @@ impl Engine {
             actor,
             &request.name,
             &request.new_name,
-            &request.command,
+            request.command.as_deref(),
             &references.affected,
         )?;
         let pending = self

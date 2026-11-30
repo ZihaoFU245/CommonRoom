@@ -802,16 +802,14 @@ button.conversation-appearance-action:hover:enabled,
   align-items: center;
   gap: 12px;
   min-block-size: 52px;
-  padding: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
   overflow-wrap: anywhere;
-}
-.conversation-notification-row + .conversation-notification-row {
-  border-block-start: 1px solid var(--line);
 }
 .conversation-notification-row:has(input:enabled) {
   cursor: pointer;
 }
-.conversation-notification-row:has(input:enabled):hover {
+.conversation-notification-row:is(:hover, :focus-within) {
   background: var(--wash);
 }
 .conversation-notification-row input {
@@ -890,7 +888,7 @@ button.conversation-appearance-action:hover:enabled,
 .conversation-exit-confirmation::backdrop {
   overflow: hidden;
 }
-.conversation-exit-confirmation .confirm-exit {
+.delete-confirmation .confirm-exit {
   background: color-mix(in srgb, var(--danger) 14%, var(--paper));
   border-color: var(--danger);
   color: var(--danger);
@@ -1049,4 +1047,95 @@ button.conversation-appearance-action:hover:enabled,
       }
     }
   }
+}
+
+.conversation-add-avatar {
+  background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+}
+.conversation-add-avatar svg {
+  inline-size: 22px;
+  block-size: 22px;
+}
+.conversation-management-dialog:modal,
+.conversation-management-dialog::backdrop {
+  overscroll-behavior: contain;
+}
+.conversation-management-dialog::backdrop {
+  overflow: hidden;
+}
+.conversation-management-dialog h1 {
+  margin: 0 0 12px;
+  font-size: 1.28571rem;
+}
+.conversation-member-picker {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  max-block-size: min(50dvh, 24rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.conversation-member-picker-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.conversation-member-picker-row:is(:hover, :focus-within, :has(:checked)) {
+  background: var(--wash);
+}
+.conversation-member-picker-row input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.conversation-member-picker-row small {
+  display: block;
+  color: var(--muted);
+}
+.conversation-notification-rules {
+  margin-block-start: 20px;
+}
+.conversation-notification-rules p {
+  margin: 0 0 8px;
+}
+.conversation-rule-remove,
+.conversation-notification-row
+  > .conversation-rule-remove:is(:hover, :focus-visible):enabled {
+  color: var(--danger);
+}
+@media (hover: hover) and (pointer: fine) {
+  html:not([data-touch-input]) .conversation-rule-remove {
+    opacity: 0;
+  }
+  html:not([data-touch-input])
+    .conversation-notification-row:is(:hover, :focus-within)
+    .conversation-rule-remove {
+    opacity: 1;
+  }
+}
+.conversation-rule-fields {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.conversation-rule-fields label {
+  display: grid;
+  gap: 4px;
+}
+.conversation-rule-fields :is(input, select) {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.conversation-media-preview-filename {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
 }

@@ -1,6 +1,6 @@
 import { HtmlSource } from "./HtmlSource.tsx";
 import type { ComponentChildren } from "preact";
-import { useContext, useEffect, useRef } from "preact/hooks";
+import { useContext } from "preact/hooks";
 import { HtmlGateContext, type HtmlGateMode } from "./HtmlGateContext.ts";
 
 export interface HtmlCoverProps {
@@ -9,31 +9,17 @@ export interface HtmlCoverProps {
   choiceKey?: string;
   consentText?: string;
   children?: ComponentChildren;
-  label?: ComponentChildren;
-  allowRender?: boolean;
-  textStatus?: ComponentChildren;
-  onModeChange?: (mode: HtmlGateMode) => void;
 }
 export function HtmlCover({
   text,
   messageKey,
   children,
-  label = "HTML content",
   choiceKey = messageKey,
   consentText = text,
-  allowRender = true,
-  textStatus,
-  onModeChange,
 }: HtmlCoverProps) {
   const gates = useContext(HtmlGateContext);
   const choice = gates?.choices.get(choiceKey);
-  const selected = choice?.text === consentText ? choice.mode : null;
-  const mode = selected === "render" && !allowRender ? null : selected;
-  const modeChanged = useRef(onModeChange);
-  modeChanged.current = onModeChange;
-  useEffect(() => {
-    modeChanged.current?.(mode);
-  }, [mode]);
+  const mode = choice?.text === consentText ? choice.mode : null;
   function select(next: HtmlGateMode) {
     gates?.change(
       choiceKey,
@@ -45,7 +31,7 @@ export function HtmlCover({
   return (
     <div class="html-gate">
       <div class="html-gate-controls" role="group" aria-label="HTML content">
-        <span>{label}</span>
+        <span class="html-gate-label">HTML content</span>
         <div class="html-gate-actions">
           <button
             type="button"
@@ -54,21 +40,19 @@ export function HtmlCover({
           >
             Show text
           </button>
-          {allowRender && (
-            <button
-              type="button"
-              class="primary"
-              aria-expanded={mode === "render"}
-              onClick={() => select("render")}
-            >
-              Render HTML
-            </button>
-          )}
+          <button
+            type="button"
+            class="primary"
+            aria-expanded={mode === "render"}
+            onClick={() => select("render")}
+          >
+            Render HTML
+          </button>
         </div>
       </div>
       <div class="html-gate-panel">
         <div class="html-gate-content">
-          {mode === "text" && (textStatus ?? <HtmlSource text={text} />)}
+          {mode === "text" && <HtmlSource text={text} />}
           {mode === "render" && (
             <div class="html-gate-preview">
               {children ?? <p role="status">Loading HTML preview…</p>}

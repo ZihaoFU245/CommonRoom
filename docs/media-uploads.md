@@ -50,13 +50,17 @@ verify size again and classify at most 4 KiB of the file. Raster images
 MP3/AAC/M4A/Ogg/WebM/WAV/FLAC audio use native browser players. The container's
 codec must still be supported by the receiving browser; unsupported files retain
 a download link. No decoding, transcoding, thumbnail generation or new decoder
-dependency is involved. Unknown signatures remain application/octet-stream.
-This is signature classification, not a full decode or malware scan.
+dependency is involved. A printable ASCII prefix is classified as plain text
+and gets a Preview action regardless of filename. Other unknown signatures
+remain application/octet-stream. Plain-text previews validate the entire
+bounded source before displaying it. The transcript uses a bounded prefix read
+to identify older unclassified text attachments within the preview size limit.
 
-Audio/video and HTML/SVG use ordinary Markdown links with a display-hint title
-(e.g. `"media:video"`). Only exact same-origin, base-path-correct media links
-can activate attachment controls. Hints never authorize access or determine the
-trusted MIME. Document preview resolves trusted metadata through the shared read
+Audio/video and HTML/SVG attachments can appear as ordinary Markdown links
+with a display-hint title (e.g. `"media:video"`). Only exact same-origin,
+base-path-correct media links can activate attachment controls. The browser
+uses server metadata to select the attachment controls, including for older
+links. Document preview resolves trusted metadata through the shared read
 resolver, which checks publication, expiry and current conversation read
 permission without S3 I/O. Audio/video use canonical file URLs through the same
 worker and validated read leases on same-origin and remote deployments. With a
@@ -76,14 +80,19 @@ playback stop with Retry/download controls. Seeking uses S3 range requests.
 `?download=true` requests attachment disposition for the original file instead
 of inline playback.
 
-HTML and SVG remain attachment downloads and are never navigated as inline
-application documents. Each file shows its name beside Show text/Render HTML;
-either action fetches at most 1 MiB of UTF-8 text and opens the chosen view in
-one click. Switching views reuses the source. The download link stays below the
-preview. Rendering respects the browser-local Allow HTML setting and uses the
-same sandbox and network-denying CSP. The main app never inserts uploaded HTML/SVG as
-DOM markup. Preview source is released when the virtual row unmounts. Older
-uploads retain their stored classification; re-upload to use new formats.
+Image-only messages display without a Show more control. Mixed messages still
+follow the configured message preview height. SVG attachments display inline as images. Navigation
+to an SVG file still uses attachment disposition. PDF attachments open in the
+browser's PDF viewer in a new tab, with a separate Download action in the chat.
+Markdown and text attachments offer Download and Preview. Preview opens the
+same viewer as Media and Docs, with rendered Markdown and a source toggle for
+Markdown files.
+
+HTML attachments use the same Download and Preview actions. Preview opens
+with source code each time. With Allow HTML enabled in Security, the viewer
+offers a Render HTML switch beside Download. Rendering uses the existing
+isolated frame and network-denying CSP. The viewer limits decoded source to 1 MiB of UTF-8. The main app never inserts uploaded HTML
+or SVG as DOM markup.
 
 The copy prevents a reused upload URL overwriting a published attachment.
 Completion and cleanup serialize mutation of the same object; engine locks are released

@@ -16,7 +16,7 @@ import fileSearchIcon from "../assets/file-search-alt-svgrepo-com.svg";
 import { api } from "../api/client.ts";
 import type { AttachmentShare } from "../api/attachmentShares.ts";
 import { serverBaseUrl } from "../api/server.ts";
-import type { Acknowledgement, Room, Snapshot } from "../api/protocol.ts";
+import type { Room, Snapshot } from "../api/protocol.ts";
 import {
   canSetRoomDisplayName,
   configuredName,
@@ -28,6 +28,7 @@ import {
 import { focusControl } from "../features/preferences/inputFocus.ts";
 import { saveErrorMessage } from "../features/preferences/saveFeedback.ts";
 import { useChatRowMenu } from "../hooks/useChatRowMenu.ts";
+import { MemberManagement } from "./MemberManagement.tsx";
 import { MessageActionMenu } from "./MessageActionMenu.tsx";
 import { ChatActionIcon } from "./ChatSwipeRow.tsx";
 import { PickerIcon } from "./PickerIcon.tsx";
@@ -100,83 +101,142 @@ function ConversationMembers({
     ...room.members.filter((name) => name !== state.username),
   ];
   const target = actions.menu;
+  const kickDialog = useRef<HTMLDialogElement>(null);
+  const kickTitle = useId();
+  const [kickTarget, setKickTarget] = useState("");
+  const [kicking, setKicking] = useState(false);
+  const [kickError, setKickError] = useState("");
+  const [kickFeedback, setKickFeedback] = useState("");
+  function canKick(name: string) {
+    return !direct && name !== room.owner && room.can_kick_members === true;
+  }
+
+  async function kick() {
+    if (kicking || !canKick(kickTarget) || !members.includes(kickTarget))
+      return;
+    setKicking(true);
+    setKickError("");
+    setKickFeedback("");
+    try {
+      await api.updateRoom(room.id, { action: "kick", username: kickTarget });
+      setKickFeedback(`@${kickTarget} was removed.`);
+    } finally {
+      setKicking(false);
+    }
+  }
+
   const menuMember =
     target && members.includes(target.view) ? target.view : undefined;
 
   return (
     <section class="conversation-info-group">
       <h3>{direct ? "Participants" : "Members"}</h3>
-      {members.length > 0 && (
-        <ul class="conversation-info-members">
-          {members.map((name) => {
-            const self = name === state.username;
-            const label = configuredName(names, name) ?? name;
-            const groups = self ? state.groups : state.user_groups?.[name];
-            const open = menuMember === name;
-            return (
-              <li
-                key={name}
-                class="conversation-member-row"
-                data-menu-open={open ? "" : undefined}
+      <ul class="conversation-info-members">
+        {members.map((name) => {
+          const self = name === state.username;
+          const label = configuredName(names, name) ?? name;
+          const groups = self ? state.groups : state.user_groups?.[name];
+          const open = menuMember === name;
+          return (
+            <li
+              key={name}
+              class="conversation-member-row"
+              data-menu-open={open ? "" : undefined}
+            >
+              <button
+                type="button"
+                class="conversation-member-contact"
+                data-contact={name}
+                aria-label={
+                  self
+                    ? "View your contact info"
+                    : `View ${label}’s contact info`
+                }
+                onClick={() => onContact(name)}
               >
-                <button
-                  type="button"
-                  class="conversation-member-contact"
-                  data-contact={name}
-                  aria-label={
-                    self
-                      ? "View your contact info"
-                      : `View ${label}’s contact info`
-                  }
-                  onClick={() => onContact(name)}
-                >
-                  <span class="conversation-member-avatar" aria-hidden="true">
-                    <span>{Array.from(label)[0]?.toUpperCase()}</span>
-                    <Avatar url={state.avatars?.[name]} name={name} />
+                <span class="conversation-member-avatar" aria-hidden="true">
+                  <span>{Array.from(label)[0]?.toUpperCase()}</span>
+                  <Avatar url={state.avatars?.[name]} name={name} />
+                </span>
+                <strong>{self ? "You" : label}</strong>
+                <span class="conversation-member-details">
+                  <span class="conversation-member-tags">
+                    <span class="conversation-member-tag">Member</span>
+                    {room.owner === name && (
+                      <span class="conversation-member-tag owner">Owner</span>
+                    )}
+                    {groups?.some(
+                      (group) => group === "admin" || group === "su",
+                    ) && (
+                      <span class="conversation-member-tag admin">Admin</span>
+                    )}
                   </span>
-                  <strong>{self ? "You" : label}</strong>
-                  <span class="conversation-member-details">
-                    <span class="conversation-member-tags">
-                      <span class="conversation-member-tag">Member</span>
-                      {room.owner === name && (
-                        <span class="conversation-member-tag owner">Owner</span>
-                      )}
-                      {groups?.some(
-                        (group) => group === "admin" || group === "su",
-                      ) && (
-                        <span class="conversation-member-tag admin">Admin</span>
-                      )}
-                    </span>
-                    <span class="conversation-member-handle">@{name}</span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  class="chat-row-more"
-                  aria-label={`Actions for ${self ? "you" : label}`}
-                  aria-haspopup="menu"
-                  aria-expanded={open}
-                  aria-controls={open ? menuId : undefined}
-                  onClick={(event) =>
-                    actions.openFromButton(
-                      name,
-                      event.currentTarget,
-                      !event.detail,
-                    )
-                  }
-                  onKeyDown={(event) => {
-                    if (event.key !== "ArrowDown") return;
-                    event.preventDefault();
-                    actions.openFromButton(name, event.currentTarget, true);
-                  }}
-                >
-                  <Chevron />
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+                  <span class="conversation-member-handle">@{name}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                class="chat-row-more"
+                aria-label={`Actions for ${self ? "you" : label}`}
+                aria-haspopup="menu"
+                aria-expanded={open}
+                aria-controls={open ? menuId : undefined}
+                onClick={(event) =>
+                  actions.openFromButton(
+                    name,
+                    event.currentTarget,
+                    !event.detail,
+                  )
+                }
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowDown") return;
+                  event.preventDefault();
+                  actions.openFromButton(name, event.currentTarget, true);
+                }}
+              >
+                <Chevron />
+              </button>
+            </li>
+          );
+        })}
+        {!direct && room.can_add_members === true && (
+          <MemberManagement room={room} state={state} />
+        )}
+      </ul>
+      {kickError && (
+        <p class="account-error" role="alert">
+          {kickError}
+        </p>
       )}
+      {kickFeedback && (
+        <p class="account-summary" role="status">
+          {kickFeedback}
+        </p>
+      )}
+      <dialog
+        ref={kickDialog}
+        class="delete-confirmation conversation-management-dialog"
+        aria-labelledby={kickTitle}
+        onClose={(event) => {
+          const confirmed = event.currentTarget.returnValue === "kick";
+          event.currentTarget.returnValue = "";
+          if (confirmed)
+            kick().catch((cause: unknown) =>
+              setKickError(saveErrorMessage(cause)),
+            );
+        }}
+      >
+        <h1 id={kickTitle}>Kick @{kickTarget}?</h1>
+        <p>They’ll lose the access granted by their membership.</p>
+        <form method="dialog" class="delete-confirmation-actions">
+          <button type="submit" value="cancel" autoFocus>
+            Cancel
+          </button>
+          <button type="submit" value="kick" class="confirm-exit">
+            Kick
+          </button>
+        </form>
+      </dialog>
       {target && menuMember && (
         <MessageActionMenu
           id={menuId}
@@ -192,6 +252,21 @@ function ConversationMembers({
               disabled: false,
               run: () => onMessage(menuMember),
             },
+            ...(canKick(menuMember)
+              ? [
+                  {
+                    label: "Kick",
+                    accessibleLabel: `Kick @${menuMember}`,
+                    destructive: true,
+                    disabled: kicking,
+                    run: () => {
+                      setKickTarget(menuMember);
+                      setKickError("");
+                      kickDialog.current?.showModal();
+                    },
+                  },
+                ]
+              : []),
           ]}
         />
       )}
@@ -214,12 +289,10 @@ function SettingsIcon({ src }: { src: string }) {
 function ExitGroup({
   room,
   username,
-  onCommand,
   onExit,
 }: {
   room: Room;
   username: string;
-  onCommand: (text: string, room: string) => Promise<Acknowledgement>;
   onExit: (roomId: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -227,25 +300,19 @@ function ExitGroup({
   const descriptionId = useId();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const command = room.commands.some(({ name }) => name === "/room")
-    ? "/room leave"
-    : room.commands.some(({ name }) => name === "/leave")
-      ? "/leave"
-      : undefined;
   const blocked =
     room.owner === username
       ? "Transfer ownership before exiting this group."
-      : !command
+      : room.can_leave_room !== true
         ? "You don’t have permission to exit this group."
         : "";
 
   async function exit() {
-    if (!command || blocked || saving) return;
+    if (blocked || saving) return;
     setSaving(true);
     setError("");
     try {
-      const result = await onCommand(command, room.name);
-      if (result.kind === "error") throw new Error(result.text);
+      await api.updateRoom(room.id, { action: "leave" });
       onExit(room.id);
     } catch (cause) {
       setError(saveErrorMessage(cause));
@@ -314,6 +381,7 @@ export function ConversationInfo({
   peer,
   pinned,
   showNameColors,
+  allowHtml,
   onPin,
   page,
   onOpenPage,
@@ -323,7 +391,6 @@ export function ConversationInfo({
   onClose,
   onMessage,
   onContact,
-  onCommand,
   onNameColorChange,
   onJumpToMessage,
 }: {
@@ -334,6 +401,7 @@ export function ConversationInfo({
   peer: string | null;
   pinned: boolean;
   showNameColors: boolean;
+  allowHtml: boolean;
   onPin: (() => void) | undefined;
   page: ConversationInfoPage | undefined;
   onOpenPage: (page: ConversationInfoPage) => void;
@@ -343,7 +411,6 @@ export function ConversationInfo({
   onClose: () => void;
   onMessage: (name: string) => void;
   onContact: (name: string) => void;
-  onCommand: (text: string, room: string) => Promise<Acknowledgement>;
   onNameColorChange: (
     color: NameColor | null,
     room: string | null,
@@ -579,7 +646,7 @@ export function ConversationInfo({
               </div>
             )}
             {roomChat ? (
-              <RoomTitleEditor room={room} onCommand={onCommand} />
+              <RoomTitleEditor room={room} />
             ) : (
               <h2>{peer ? <DisplayName name={peer} interactive /> : title}</h2>
             )}
@@ -620,6 +687,7 @@ export function ConversationInfo({
               state={state}
               direct={direct}
               onMessage={onMessage}
+
               onContact={(name) => {
                 roomScrollTop.current = overview.current?.scrollTop ?? 0;
                 onContact(name);
@@ -688,7 +756,7 @@ export function ConversationInfo({
                 <ExitGroup
                   room={room}
                   username={state.username}
-                  onCommand={onCommand}
+
                   onExit={onExit}
                 />
               )}
@@ -712,6 +780,7 @@ export function ConversationInfo({
               <NotificationDefaults
                 key={id}
                 context={state}
+                users={state.users}
                 resetDialog={notificationReset}
                 fixedScope={{
                   id,
@@ -774,6 +843,7 @@ export function ConversationInfo({
         <ConversationMediaViewer
           key={`${previewFile.message_sequence}:${previewFile.media_id}`}
           file={previewFile}
+          allowHtml={allowHtml}
           avatar={state.avatars?.[previewFile.sender]}
           onClose={() => setPreview(undefined)}
           onJump={(sequence) => {

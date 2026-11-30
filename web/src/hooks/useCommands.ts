@@ -117,7 +117,7 @@ export function useCommands({
     logout,
   });
   const outbox = useOutgoingMessages();
-  const { lifecycle, pending, accountCommand } = useCommandRequests(socket);
+  const { lifecycle, pending } = useCommandRequests(socket);
   const {
     draft,
     draftRef,
@@ -157,7 +157,6 @@ export function useCommands({
   const { retract, editMessage, reactTo } = useMessageActions({
     permissions,
     username: state.username,
-    canExecute,
     lifecycle,
     socket,
     selected,
@@ -334,7 +333,7 @@ export function useCommands({
       return;
     }
     if (direct && !peer && !text.startsWith("/")) {
-      append(text, "Use /tell user message for private messages.", true);
+      append(text, "Select a recipient to send a private message.", true);
       return;
     }
     const submission = captureSubmission({
@@ -421,9 +420,7 @@ export function useCommands({
     aliases,
     saveAliasMapping,
     removeAliasMapping,
-    accountCommand,
     permissions,
-    serverCommands,
     debug: navigation.debug,
     draft,
     pending:

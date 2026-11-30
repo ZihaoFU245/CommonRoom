@@ -91,6 +91,10 @@ pub struct RoomView {
     pub messages: super::history::MessagePage,
     pub is_member: bool,
     pub can_mention_all: bool,
+    pub can_add_members: bool,
+    pub can_kick_members: bool,
+    pub can_rename_room: bool,
+    pub can_leave_room: bool,
     /// Room-scoped color overrides; the snapshot's global `colors` apply otherwise.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub colors: BTreeMap<String, String>,

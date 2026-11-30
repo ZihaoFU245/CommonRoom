@@ -62,6 +62,17 @@ impl Engine {
         if text.split_whitespace().next() == Some("/tell") {
             return self.prepare_browser_tell(user, view, text, markdown);
         }
+        self.prepare_browser_text(user, view, text, markdown)
+    }
+    pub(crate) fn prepare_browser_text(
+        &self,
+        user: &str,
+        view: Option<&str>,
+        text: &str,
+        markdown: bool,
+    ) -> Result<PendingMessage, EngineError> {
+        let text = text.trim();
+        crate::limits::validate_input(text).map_err(EngineError::Invalid)?;
         if !self.active(user) {
             return Err(EngineError::Forbidden("Account unavailable.".into()));
         }
@@ -89,7 +100,7 @@ impl Engine {
         let scope = if input.split_whitespace().next() == Some("/tell") {
             self.require_command(Some(user), view, "/tell")?;
             let (recipient, _) = tell_content(input)?;
-            self.browser_tell_target(user, recipient)?.1
+            self.browser_tell_target(user, recipient, true)?.1
         } else {
             self.browser_text_target(user, view.ok_or("Select a room first.")?)?
                 .0
@@ -103,6 +114,7 @@ impl Engine {
         &self,
         user: &str,
         recipient: &str,
+        command: bool,
     ) -> Result<(String, authorization::Scope, Option<u64>), EngineError> {
         use authorization::{Action, Scope};
         if !self.active(recipient) {
@@ -110,7 +122,9 @@ impl Engine {
         }
         let key = private_key(user, recipient);
         let scope = self.private_scope(&key);
-        self.require_target_command(Some(user), &scope, "/tell")?;
+        if command {
+            self.require_target_command(Some(user), &scope, "/tell")?;
+        }
         let revision = self.data.private.get(&key).map(|chat| chat.revision);
         if revision.is_none() {
             self.require(Some(user), &Scope::Server, Action::Direct)?;
@@ -127,7 +141,41 @@ impl Engine {
     ) -> Result<PendingMessage, EngineError> {
         self.require_command(Some(user), view, "/tell")?;
         let (recipient, text) = tell_content(input)?;
-        let (key, scope, revision) = self.browser_tell_target(user, recipient)?;
+        self.prepare_browser_direct(user, recipient, text, markdown, true)
+    }
+    pub(crate) fn browser_send_conversation(
+        &self,
+        user: &str,
+        view: Option<&str>,
+        recipient: Option<&str>,
+    ) -> Result<String, EngineError> {
+        let scope = match recipient {
+            Some(recipient) => self.browser_tell_target(user, recipient, false)?.1,
+            None => {
+                self.browser_text_target(user, view.ok_or("Select a room first.")?)?
+                    .0
+            }
+        };
+        match scope {
+            authorization::Scope::Room(id) | authorization::Scope::Private(id) => Ok(id),
+            _ => Err("Invalid message scope.".into()),
+        }
+    }
+
+    pub(crate) fn prepare_browser_direct(
+        &self,
+        user: &str,
+        recipient: &str,
+        text: &str,
+        markdown: bool,
+        command: bool,
+    ) -> Result<PendingMessage, EngineError> {
+        let text = text.trim();
+        crate::limits::validate_input(text).map_err(EngineError::Invalid)?;
+        if text.chars().count() > crate::limits::MAX_MESSAGE_CHARS {
+            return Err("Messages support at most 4000 characters.".into());
+        }
+        let (key, scope, revision) = self.browser_tell_target(user, recipient, command)?;
         if !has_message_content(text) {
             return Err("Messages cannot be blank.".into());
         }

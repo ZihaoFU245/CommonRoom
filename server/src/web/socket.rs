@@ -1,4 +1,4 @@
-use super::commands::{Input, execute_input};
+use super::commands::BrowserInput;
 use super::security::check_origin;
 use super::*;
 use axum::{
@@ -518,8 +518,8 @@ pub(crate) async fn connection(
                         // Do not discard a command whose acknowledgement the
                         // caller is awaiting. Report its normal retryable error.
                         if let Message::Text(raw) = &message {
-                            let id = serde_json::from_str::<Input>(raw)
-                                .map(|input| input.id)
+                            let id = serde_json::from_str::<BrowserInput>(raw)
+                                .map(|input| input.id())
                                 .unwrap_or(0);
                             let reply = json!({"kind":"error","id":id,"text":"Storage unavailable; retry shortly."});
                             if !send(&mut socket, Message::Text(reply.to_string().into())).await {
@@ -540,13 +540,13 @@ pub(crate) async fn connection(
                             }
                             continue;
                         }
-                        let parsed = serde_json::from_str::<Input>(&raw);
+                        let parsed = serde_json::from_str::<BrowserInput>(&raw);
                         let (id, result) = match parsed {
                             Ok(input) if admitted => {
-                                (input.id, execute_input(&app, &headers, &user, &input).await)
+                                (input.id(), input.execute(&app, &headers, &user).await)
                             }
                             Ok(input) => (
-                                input.id,
+                                input.id(),
                                 Err("Slow down; at most 30 messages per 10 seconds.".into()),
                             ),
                             Err(_) => (0, Err("Invalid message format.".into())),

@@ -246,6 +246,7 @@ export type MessageAction = {
   description?: string | undefined;
   icon?: VNode;
   disabled: boolean;
+  destructive?: boolean;
   run: () => void;
 };
 
@@ -513,7 +514,9 @@ export function MessageActionMenu({
               role={nativeFocus ? undefined : "menuitem"}
               tabIndex={nativeFocus ? undefined : -1}
               disabled={action.disabled}
-              data-destructive={action.label === "Delete" ? "" : undefined}
+              data-destructive={
+                action.destructive || action.label === "Delete" ? "" : undefined
+              }
               aria-label={
                 action.description
                   ? `${action.accessibleLabel}. ${action.description}`

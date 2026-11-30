@@ -15,11 +15,19 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 const dimensions = new Map<string, { width: number; height: number }>();
 
 /** Consent is scoped to this exact URL, never to an entire remote host. */
-export function ExternalImage({ src, alt }: { src: string; alt: string }) {
+export function ExternalImage({
+  src,
+  alt,
+  cacheImage = true,
+}: {
+  src: string;
+  alt: string;
+  cacheImage?: boolean;
+}) {
   const [approved, setApproved] = useState<string | null>(null);
   const base = new URL(serverBaseUrl());
   const url = new URL(src, base);
-  const file = useFileUrl(url.href, { image: true });
+  const file = useFileUrl(url.href, { image: cacheImage });
   const [loaded, setLoaded] = useState<{
     href: string;
     width: number;
@@ -93,7 +101,9 @@ export function ExternalImage({ src, alt }: { src: string; alt: string }) {
         referrerPolicy="no-referrer"
       />
     ) : (
-      <span role="status">Loading image…</span>
+      <span role="status" data-layout-pending="">
+        Loading image…
+      </span>
     );
   return (
     <span class="external-image">

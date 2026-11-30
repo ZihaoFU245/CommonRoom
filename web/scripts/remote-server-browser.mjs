@@ -674,7 +674,7 @@ export async function runRemoteServer({ command, sessionId, fixture, events }) {
     return;
   }
   await wait(
-    '[...document.querySelectorAll("a")].some((anchor)=>anchor.textContent==="remote-note.txt" && anchor.href.includes("media-download"))',
+    `document.querySelector('[aria-label="remote-note.txt"] a')?.href.includes("media-download")`,
     "attachment history",
   );
   await wait(
@@ -856,11 +856,14 @@ export async function runRemoteServer({ command, sessionId, fixture, events }) {
     "session cookie retains the deployment-appropriate security attributes",
   );
   await evaluate(
-    '[...document.querySelectorAll(".html-gate button")].find((button)=>button.textContent==="Show text").click()',
+    `document.querySelector('button[aria-label="Preview remote-preview.html"]').click()`,
   );
   await wait(
-    'document.body.textContent.includes("Remote preview verified")',
+    'document.querySelector("dialog[open] pre code")?.textContent.includes("Remote preview verified")',
     "remote HTML text preview",
+  );
+  await evaluate(
+    `document.querySelector('dialog[open] button[aria-label="Close media preview"]').click()`,
   );
   await wait('!!document.querySelector("audio[src]")', "signed audio source");
   await evaluate('document.querySelector("audio").play()');
@@ -971,7 +974,7 @@ export async function runRemoteServer({ command, sessionId, fixture, events }) {
     ),
   );
   await evaluate(
-    '[...document.querySelectorAll("a")].find((anchor)=>anchor.textContent==="remote-note.txt").click()',
+    `document.querySelector('[aria-label="remote-note.txt"] a').click()`,
   );
   await until(
     () =>
@@ -1007,7 +1010,7 @@ export async function runRemoteServer({ command, sessionId, fixture, events }) {
     ).length;
   const downloadsBefore = completedDownloads();
   await evaluate(
-    '[...document.querySelectorAll("a")].find(anchor => anchor.textContent === "remote-note.txt").click()',
+    `document.querySelector('[aria-label="remote-note.txt"] a').click()`,
   );
   await until(
     () => completedDownloads() > downloadsBefore,
@@ -1183,11 +1186,14 @@ async function runHttpDebug({ fixture, events, evaluate, wait, pressEnter }) {
   );
 
   await evaluate(
-    '[...document.querySelectorAll(".html-gate button")].find(button => button.textContent === "Show text").click()',
+    `document.querySelector('button[aria-label="Preview remote-preview.html"]').click()`,
   );
   await wait(
-    'document.body.textContent.includes("Remote preview verified")',
+    'document.querySelector("dialog[open] pre code")?.textContent.includes("Remote preview verified")',
     "HTTP HTML text preview",
+  );
+  await evaluate(
+    `document.querySelector('dialog[open] button[aria-label="Close media preview"]').click()`,
   );
   await wait('!!document.querySelector("audio[src]")', "HTTP audio source");
   await evaluate('document.querySelector("audio").play()');
@@ -1196,11 +1202,11 @@ async function runHttpDebug({ fixture, events, evaluate, wait, pressEnter }) {
     "HTTP audio playback",
   );
   await wait(
-    `[...document.querySelectorAll("a")].some(anchor => anchor.textContent === "remote-note.txt" && new URL(anchor.href).origin === ${JSON.stringify(fixture.storageOrigin)})`,
+    `document.querySelector('[aria-label="remote-note.txt"] a')?.origin === ${JSON.stringify(fixture.storageOrigin)}`,
     "HTTP direct download link",
   );
   await evaluate(
-    '[...document.querySelectorAll("a")].find(anchor => anchor.textContent === "remote-note.txt").click()',
+    `document.querySelector('[aria-label="remote-note.txt"] a').click()`,
   );
   await until(
     () =>

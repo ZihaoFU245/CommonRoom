@@ -16,7 +16,7 @@ import { useVirtualTimeline } from "../hooks/useVirtualTimeline.ts";
 import { useTimelineMotion } from "../hooks/useTimelineMotion.ts";
 import { ContentMotionContext } from "../hooks/useContentResizeMotion.ts";
 import { memo } from "preact/compat";
-import type { Command, Message } from "../api/protocol.ts";
+import type { Message } from "../api/protocol.ts";
 import {
   messageDate,
   groupedMessage,
@@ -41,7 +41,6 @@ interface Props {
   allowHtml: boolean;
   latex: boolean;
   permissions: string[];
-  commands: Command[];
   unreadBoundary: number | null;
   onReact: (message: Message, value: string) => void;
   onEdit: (message: Message, value: string) => Promise<boolean>;
@@ -54,6 +53,7 @@ interface Props {
   virtualTimeline: RefObject<VirtualTimelineHandle>;
   end: RefObject<HTMLDivElement>;
   onScroll: () => void;
+  onScrollInput?: () => void;
 }
 export const MessageList = memo(function MessageList({
   motionScope,
@@ -70,7 +70,6 @@ export const MessageList = memo(function MessageList({
   allowHtml,
   latex,
   permissions,
-  commands,
   unreadBoundary,
   onReact,
   onEdit,
@@ -83,6 +82,7 @@ export const MessageList = memo(function MessageList({
   virtualTimeline,
   end,
   onScroll,
+  onScrollInput,
 }: Props) {
   const announcementWatermark = useRef<{
     scope: string;
@@ -165,12 +165,7 @@ export const MessageList = memo(function MessageList({
           />
         </div>
       );
-    const actions = messageActions(
-      entry.message,
-      username,
-      permissions,
-      commands,
-    );
+    const actions = messageActions(entry.message, username, permissions);
     const date = messageDate(entry.message.time);
     const previous = entries[index - 1];
     const newDay =
@@ -236,6 +231,25 @@ export const MessageList = memo(function MessageList({
         <section
           ref={historyElement}
           onScroll={onScroll}
+          onWheelCapture={onScrollInput}
+          onTouchMoveCapture={onScrollInput}
+          onPointerDownCapture={(event) => {
+            if (event.target === event.currentTarget) onScrollInput?.();
+          }}
+          onKeyDownCapture={(event) => {
+            if (
+              [
+                "ArrowUp",
+                "ArrowDown",
+                "PageUp",
+                "PageDown",
+                "Home",
+                "End",
+                " ",
+              ].includes(event.key)
+            )
+              onScrollInput?.();
+          }}
           class="message-list console-history"
           aria-label="Conversation history"
           tabIndex={0}

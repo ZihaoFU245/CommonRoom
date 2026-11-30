@@ -1,7 +1,9 @@
+mod account_updates;
 pub(crate) mod admission;
 mod attachments;
 pub(crate) mod auth;
 pub(crate) mod avatars;
+mod browser_messages;
 mod client_metrics;
 pub(crate) mod colors;
 mod display_names;
@@ -14,6 +16,7 @@ pub(crate) mod principal;
 mod profiles;
 mod query_commands;
 mod revalidation;
+mod rooms;
 pub(crate) use error::{ApiError, error};
 pub(crate) mod bot_commands;
 mod cleanup_commands;
@@ -281,6 +284,8 @@ pub fn router(app: App) -> Router {
         .route(path("/api/register"), post(auth::register))
         .route(path("/api/logout"), post(auth::logout))
         .route(path("/api/me"), get(auth::me))
+        .route(path("/api/account"), post(account_updates::update))
+        .route(path("/api/rooms/{id}"), post(rooms::update))
         .route(path("/api/session"), get(auth::session_status))
         .route(path("/api/history"), get(history::history))
         .route(path("/api/read"), post(history::read))

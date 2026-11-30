@@ -2,15 +2,29 @@ import { recordClientMetric } from "../../api/clientMetrics.ts";
 import { metric } from "../../api/clientMetricSchema.ts";
 import type { MediaInfo } from "../../api/media.ts";
 
+interface AsciiCheck {
+  value?: boolean;
+  pending?: Promise<boolean>;
+}
+
 interface Entry {
   info?: MediaInfo;
   pending?: Promise<MediaInfo>;
+  ascii?: AsciiCheck;
 }
 
 // Presentation metadata only. Never use these records to authorize file bytes.
 // Keep in-flight ownership here so virtual unmounts cannot restart the request.
 class MediaStatusCache {
   private readonly entries = new Map<string, Entry>();
+
+  private retain(key: string, entry: Entry) {
+    if (!this.entries.delete(key) && this.entries.size >= 128) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest !== undefined) this.entries.delete(oldest);
+    }
+    this.entries.set(key, entry);
+  }
 
   clear(ids?: readonly string[]) {
     for (const key of this.entries.keys()) {
@@ -29,6 +43,29 @@ class MediaStatusCache {
       : undefined;
   }
 
+  peekAscii(key: string): boolean | undefined {
+    return this.entries.get(key)?.ascii?.value;
+  }
+
+  loadAscii(key: string, readPrefix: () => Promise<boolean>): Promise<boolean> {
+    const entry = this.entries.get(key) ?? {};
+    this.retain(key, entry);
+    const ascii = (entry.ascii ??= {});
+    if (ascii.value !== undefined) return Promise.resolve(ascii.value);
+    if (ascii.pending) return ascii.pending;
+    // The bounded read can finish across virtual unmounts. Only the prefix
+    // classification is retained, and media invalidation drops it with metadata.
+    ascii.pending = readPrefix()
+      .then((value) => {
+        ascii.value = value;
+        return value;
+      })
+      .finally(() => {
+        delete ascii.pending;
+      });
+    return ascii.pending;
+  }
+
   load(
     key: string,
     fetchInfo: () => Promise<MediaInfo>,
@@ -42,15 +79,13 @@ class MediaStatusCache {
     const info = this.peek(key);
     if (!refresh && info) {
       recordClientMetric(metric.mediaStatusReused);
-      this.entries.delete(key);
-      this.entries.set(key, { info });
+      this.retain(key, { ...previous, info });
       return Promise.resolve(info);
     }
-    if (!previous && this.entries.size >= 128) {
-      const oldest = this.entries.keys().next().value;
-      if (oldest !== undefined) this.entries.delete(oldest);
-    }
-    const entry: Entry = previous?.info ? { info: previous.info } : {};
+    const entry: Entry = {
+      ...(previous?.info ? { info: previous.info } : {}),
+      ...(previous?.ascii ? { ascii: previous.ascii } : {}),
+    };
     recordClientMetric(metric.mediaStatusFetched);
     const pending = fetchInfo().then(
       (value) => {
@@ -66,8 +101,7 @@ class MediaStatusCache {
       },
     );
     entry.pending = pending;
-    this.entries.delete(key);
-    this.entries.set(key, entry);
+    this.retain(key, entry);
     return pending;
   }
 }

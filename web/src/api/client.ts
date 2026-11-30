@@ -229,6 +229,21 @@ export const api = {
   setDisplayName: (value: string | null, room?: string) =>
     request("displayname", isOk, { value, room }),
   setAvatar: (url: string | null) => request("avatars", isOk, { url }),
+  renameAccount: (name: string) =>
+    request("account", isOk, { action: "rename", name }),
+  changePassword: (oldPassword: string, newPassword: string) =>
+    request("account", isOk, {
+      action: "change_password",
+      old_password: oldPassword,
+      new_password: newPassword,
+    }),
+  updateRoom: (
+    id: string,
+    update:
+      | { action: "add" | "kick"; username: string }
+      | { action: "rename"; name: string }
+      | { action: "leave" },
+  ) => request(`rooms/${encodeURIComponent(id)}`, isOk, update),
   allocateAvatar: (size: number, signal: AbortSignal, uploadId: string) =>
     request(
       "avatars/uploads",

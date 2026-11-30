@@ -177,6 +177,44 @@ test("pending metadata ownership is bounded and cleared work cannot repopulate i
   );
 });
 
+test("legacy text checks share pending results and negative results until invalidation", async (t) => {
+  setup(t);
+  let finish;
+  let calls = 0;
+  const gate = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const read = () => {
+    calls++;
+    return gate;
+  };
+  await mediaStatusCache.load(id, async () => info);
+  const first = mediaStatusCache.loadAscii(id, read);
+  await mediaStatusCache.load(id, async () => info, true);
+  assert.equal(mediaStatusCache.loadAscii(id, read), first);
+  finish(false);
+  assert.equal(await first, false);
+  await mediaStatusCache.load(id, async () => info);
+  assert.equal(mediaStatusCache.peekAscii(id), false);
+  assert.equal(await mediaStatusCache.loadAscii(id, read), false);
+  assert.equal(calls, 1);
+
+  mediaStatusCache.clear([id]);
+  assert.equal(mediaStatusCache.peekAscii(id), undefined);
+  let finishLate;
+  const late = mediaStatusCache.loadAscii(
+    id,
+    () =>
+      new Promise((resolve) => {
+        finishLate = resolve;
+      }),
+  );
+  mediaStatusCache.clear([id]);
+  finishLate(true);
+  await late;
+  assert.equal(mediaStatusCache.peekAscii(id), undefined);
+});
+
 test("library mutations invalidate cached membership and availability", async (t) => {
   setup(t);
   let saved = false;

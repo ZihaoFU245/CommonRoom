@@ -204,7 +204,7 @@ export async function navigationRegressions() {
       ...empty,
       account_access: {
         ...empty.account_access,
-        commands: [{ name: "/user" }],
+        commands: [],
         permissions: ["w:account.rename.own", "w:account.password.own"],
       },
     };
@@ -224,7 +224,7 @@ export async function navigationRegressions() {
       ["displayname", "displayname", "account"],
       ["password", "old-password", "security"],
     ]) {
-      render(h(AccountEditor, { state, section, pending: false }), tests);
+      render(h(AccountEditor, { state, section }), tests);
       tests.querySelector(`[aria-controls="account-${editor}-editor"]`).click();
       await checkEditor(`#account-${input}`, desktop);
       render(null, tests);
@@ -945,6 +945,7 @@ export async function conversationNavigationRegressions() {
         name_colors: "true",
       },
       online: ["bob"],
+      users: ["alice", "bob", "sam", "tess"],
       groups: ["admin"],
       private_permissions: ["w:message.create"],
       display_names: { alice: "Alice everywhere", bob: "Bobby" },
@@ -958,23 +959,20 @@ export async function conversationNavigationRegressions() {
           id: roomId,
           name: "alpha",
           owner: "alice",
+          can_add_members: true,
+          can_kick_members: true,
+          can_rename_room: true,
+          can_leave_room: false,
           display_names: { bob: "Room Bob" },
           permissions: [
             "r:member.list",
+            "x:member.add",
+            "x:member.remove",
             "x:room.rename",
             "w:account.color.own",
             "w:account.displayname.own",
           ],
-          commands: [
-            {
-              name: "/room",
-              usage: "/room rename #name new-name",
-              description: "Manage rooms",
-              section: "rooms",
-              admin: false,
-              console: false,
-            },
-          ],
+          commands: [],
           members: ["bob", "alice"],
           messages: [],
           is_member: true,
@@ -999,6 +997,12 @@ export async function conversationNavigationRegressions() {
     };
     await connectPreferences("conversation-info-fixture", save);
     api.preferences = save;
+    const originalUpdateRoom = api.updateRoom;
+    const roomUpdates = [];
+    api.updateRoom = async (id, update) => {
+      roomUpdates.push({ id, ...update });
+      return { ok: true };
+    };
     const originalSetDisplayName = api.setDisplayName;
     const originalColor = api.color;
     const originalMedia = api.attachmentShares;
@@ -1418,14 +1422,104 @@ export async function conversationNavigationRegressions() {
       );
       history.back();
       await until(overview);
+      const memberMenu = () =>
+        document.querySelector('[aria-label="Member actions"]');
+      const addMemberRow = () =>
+        pane().querySelector(
+          '.conversation-member-contact[aria-haspopup="dialog"]',
+        );
+      const openBobMenu = () =>
+        memberContact("bob")
+          .parentElement.querySelector(".chat-row-more")
+          .click();
+      check(
+        addMemberRow(),
+        "the server capability exposes Add member without any slash commands",
+      );
+      socket.receive({
+        ...state,
+        rooms: [
+          {
+            ...state.rooms[0],
+            can_add_members: false,
+            can_kick_members: false,
+          },
+        ],
+      });
+      await until(() => !addMemberRow());
+      openBobMenu();
+      await until(memberMenu);
+      check(
+        memberMenu().lastElementChild.textContent === "Message",
+        "explicit server denials hide member actions despite the owner badge",
+      );
+      memberMenu().lastElementChild.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      await until(() => !memberMenu());
+      socket.receive({
+        ...state,
+        rooms: [{ ...state.rooms[0], owner: "sam" }],
+      });
+      await until(addMemberRow);
+      openBobMenu();
+      await until(memberMenu);
+      const kick = memberMenu().lastElementChild;
+      check(
+        kick.textContent === "Kick" && kick.hasAttribute("data-destructive"),
+        "a non-owner with the server capability has a destructive Kick action last",
+      );
+      kick.click();
+      const managementDialog = () =>
+        pane().querySelector(".conversation-management-dialog[open]");
+      await until(managementDialog);
+      check(
+        managementDialog().textContent.includes("Kick @bob?"),
+        "kick confirms the target",
+      );
+      managementDialog().querySelector('button[value="kick"]').click();
+      await until(() =>
+        roomUpdates.some(
+          ({ id, action, username }) =>
+            id === roomId && action === "kick" && username === "bob",
+        ),
+      );
+      socket.receive(state);
+
+      addMemberRow().click();
+      await until(managementDialog);
+      const candidates = [
+        ...managementDialog().querySelectorAll('input[type="checkbox"]'),
+      ];
+      check(
+        candidates
+          .map(
+            (input) => input.parentElement.querySelector("small").textContent,
+          )
+          .join() === "@sam,@tess",
+        "picker only lists users outside the room",
+      );
+      for (const candidate of candidates) candidate.click();
+      const addMembers = () =>
+        managementDialog().querySelector('button[type="submit"]');
+      await until(() => !addMembers().disabled);
+      addMembers().click();
+      for (const name of ["sam", "tess"]) {
+        await until(() =>
+          roomUpdates.some(
+            ({ id, action, username }) =>
+              id === roomId && action === "add" && username === name,
+          ),
+        );
+      }
+      await until(() => !managementDialog());
+
       const memberActions =
         memberContact("alice").parentElement.querySelector(".chat-row-more");
       memberActions.focus();
       memberActions.dispatchEvent(
         new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
       );
-      const memberMenu = () =>
-        document.querySelector('[aria-label="Member actions"]');
       await until(() => memberMenu()?.contains(document.activeElement));
       check(
         memberMenu().querySelectorAll("button").length === 1 &&
@@ -1444,7 +1538,12 @@ export async function conversationNavigationRegressions() {
       );
       tests.querySelector(".composer .send-button").click();
       const selfSend = () =>
-        frames.find(({ text }) => text === "/tell alice A note to myself");
+        frames.find(
+          ({ operation }) =>
+            operation?.kind === "send" &&
+            operation.recipient === "alice" &&
+            operation.text === "A note to myself",
+        );
       await until(selfSend);
       check(
         selfSend().room === "@direct:alice",
@@ -1666,10 +1765,9 @@ export async function conversationNavigationRegressions() {
         ...pane().querySelectorAll("label.conversation-notification-row"),
       ];
       check(
-        !pane().querySelector(".conversation-settings-page .account-summary") &&
-          notificationRows.some(
-            (label) => label.textContent === "@all mentions",
-          ) &&
+        notificationRows.some(
+          (label) => label.textContent === "@all mentions",
+        ) &&
           notificationRows.some(
             (label) =>
               label.textContent ===
@@ -1682,7 +1780,7 @@ export async function conversationNavigationRegressions() {
               .getBoundingClientRect();
             return text.right <= input.left;
           }),
-        "notification settings show only labeled rows with right-aligned checkboxes",
+        "default notification settings have right-aligned checkboxes",
       );
       const repliesCheckbox = replies();
       const mentionsCheckbox = pane().querySelector(
@@ -1759,6 +1857,55 @@ export async function conversationNavigationRegressions() {
         patches[4][key] === null && replies().checked,
         "the reset follows and clears the pending save",
       );
+      const filterKey = `notification.${roomId}`;
+      async function addRule(type, actor, keyword) {
+        row("Add filter rule").click();
+        await until(managementDialog);
+        const match = managementDialog().querySelector("select");
+        match.value = type;
+        match.dispatchEvent(new Event("change", { bubbles: true }));
+        if (actor) {
+          const actorField = () =>
+            managementDialog().querySelector("select[required]");
+          await until(actorField);
+          const field = actorField();
+          field.value = actor;
+          field.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        if (keyword) {
+          const input = managementDialog().querySelector('input[type="text"]');
+          input.value = keyword;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        await new Promise(requestAnimationFrame);
+        managementDialog().querySelector('button[type="submit"]').click();
+        await until(() => !managementDialog());
+      }
+      await addRule("user_is", "bob", "incident");
+      await addRule("contains_media");
+      await until(
+        () =>
+          values[filterKey] ===
+          "user_is:bob contains_keyword:incident; contains_media",
+      );
+      check(
+        replies().disabled,
+        "custom rules override default notification matchers",
+      );
+      pane()
+        .querySelector('button[aria-label="Remove rule contains_media"]')
+        .click();
+      await until(
+        () => values[filterKey] === "user_is:bob contains_keyword:incident",
+      );
+      button("Reset to global defaults").click();
+      await until(resetDialog);
+      resetDialog().querySelector('button[value="reset"]').click();
+      await until(() => values[filterKey] === undefined && !replies().disabled);
+      check(
+        !pane().querySelector(".conversation-rule-remove"),
+        "reset clears the custom rules",
+      );
       pane().querySelector('button[aria-label="Back to info"]').click();
       await until(overview);
       history.back();
@@ -1814,25 +1961,12 @@ export async function conversationNavigationRegressions() {
       emoji.click();
       await until(() => rename.value === renamed);
       pane().querySelector('button[aria-label="Save room name"]').click();
-      await until(
-        () =>
-          frames.some(
-            (frame) => frame.text === `/room rename #alpha ${renamed}`,
-          ),
-        () =>
-          JSON.stringify({
-            frames,
-            error: pane().querySelector('[role="alert"]')?.textContent,
-          }),
+      await until(() =>
+        roomUpdates.some(
+          ({ id, action, name }) =>
+            id === roomId && action === "rename" && name === renamed,
+        ),
       );
-      const request = frames.find(
-        (frame) => frame.text === `/room rename #alpha ${renamed}`,
-      );
-      check(
-        request.room === "alpha",
-        "rename uses the selected room's command scope",
-      );
-      socket.receive({ kind: "notice", id: request.id, text: "Room renamed." });
       socket.receive({
         ...state,
         rooms: [{ ...state.rooms[0], name: renamed }],
@@ -1890,12 +2024,15 @@ export async function conversationNavigationRegressions() {
       );
       render(null, tests);
       history.replaceState(null, "", "#room=alpha&info=1");
-      snapshot = { ...state, rooms: [{ ...state.rooms[0], owner: "bob" }] };
+      snapshot = {
+        ...state,
+        rooms: [{ ...state.rooms[0], owner: "bob", can_leave_room: true }],
+      };
       mount();
       await until(overview);
       await until(() => tests.querySelector(".connection.online"));
-      const leaveFrame = () =>
-        frames.find(({ text }) => text === "/room leave");
+      const leaveUpdate = () =>
+        roomUpdates.find(({ action }) => action === "leave");
       row("Exit group").click();
       await until(
         () =>
@@ -1904,10 +2041,10 @@ export async function conversationNavigationRegressions() {
       );
       exitDialog().querySelector('button[value="cancel"]').click();
       await until(() => !exitDialog().open && exitDialog().returnValue === "");
-      check(!leaveFrame(), "cancelling does not leave the group");
+      check(!leaveUpdate(), "cancelling does not leave the group");
       row("Exit group").click();
       exitDialog().querySelector('button[value="exit"]').click();
-      await until(leaveFrame, () =>
+      await until(leaveUpdate, () =>
         JSON.stringify({
           open: exitDialog().open,
           result: exitDialog().returnValue,
@@ -1915,14 +2052,13 @@ export async function conversationNavigationRegressions() {
         }),
       );
       check(
-        leaveFrame().room === "alpha",
+        leaveUpdate().id === roomId,
         "confirming leaves the selected group",
       );
-      socket.receive({
-        kind: "notice",
-        id: leaveFrame().id,
-        text: "Left #alpha.",
-      });
+      check(
+        !frames.some(({ text }) => text?.startsWith("/room ")),
+        "Room info never sends a slash command",
+      );
       socket.receive({ ...state, rooms: [] });
       await until(
         () =>
@@ -1932,6 +2068,7 @@ export async function conversationNavigationRegressions() {
       render(null, tests);
       window.WebSocket = Socket;
       api.attachmentShares = originalMedia;
+      api.updateRoom = originalUpdateRoom;
       api.setDisplayName = originalSetDisplayName;
       api.color = originalColor;
       history.replaceState(null, "", url);

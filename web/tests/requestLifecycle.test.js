@@ -163,9 +163,17 @@ test("private history keeps current syntax and messages/replies retain Unicode",
   context.text = "/history";
   assert.equal(submissionFrame(context).text, "/history");
   context.text = "中文 🙂";
-  assert.equal(submissionFrame(context).text, "/tell bob 中文 🙂");
+  assert.deepEqual(submissionFrame(context).operation, {
+    kind: "send",
+    recipient: "bob",
+    text: "中文 🙂",
+  });
   context.replyId = "m1";
-  assert.equal(submissionFrame(context).text, "/reply m1 中文 🙂");
+  assert.deepEqual(submissionFrame(context).operation, {
+    kind: "reply",
+    id: "m1",
+    text: "中文 🙂",
+  });
   context.selected = "";
   assert.equal(submissionFrame(context).room, null);
 });

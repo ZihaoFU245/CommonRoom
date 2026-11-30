@@ -4,6 +4,8 @@ import { useState } from "preact/hooks";
 import { MediaCache } from "../../src/features/conversation/mediaCache.ts";
 import { mediaStatusCache } from "../../src/features/conversation/mediaStatusCache.ts";
 import { ManagedAttachment } from "../../src/components/ManagedAttachment.tsx";
+import { ConsoleMessage } from "../../src/components/ConsoleMessage.tsx";
+import { messageDate } from "../../src/features/conversation/messages.ts";
 import { CollapsibleMessage } from "../../src/components/CollapsibleMessage.tsx";
 import {
   ConversationMedia,
@@ -629,6 +631,287 @@ export async function mediaRegressions() {
     }
   });
 
+  await test("transcript attachments choose image, document, and PDF previews", async () => {
+    const serviceWorker = Object.getOwnPropertyDescriptor(
+      navigator,
+      "serviceWorker",
+    );
+    const status = api.mediaStatus;
+    const fileLink = api.fileLink;
+    const fetch = window.fetch;
+    const open = window.open;
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: undefined,
+    });
+    const id = "d5cd8a44-d8b7-4c63-91fe-3cc63f106178";
+    const path = new URL(`api/media/${id}/file`, document.baseURI).pathname;
+    const image = new URL("../../src/assets/commonroom.svg", import.meta.url)
+      .href;
+    const source = new URL("/fixtures/attachment-source", location.origin).href;
+    const download = `${source}?download=true`;
+    let contentType;
+    let filename;
+    let payload;
+    let pdfUrl;
+    let popupArgs;
+    let probedRange;
+    api.mediaStatus = async () => ({
+      media_id: id,
+      path,
+      filename,
+      content_type: contentType,
+      size: 80,
+      expires: null,
+      expired: false,
+    });
+    api.fileLink = async (_, _signal, save) => ({
+      url: save ? download : contentType === "image/svg+xml" ? image : source,
+    });
+    window.fetch = async (address, options) => {
+      if (String(address) === source) {
+        const range = new Headers(options?.headers).get("Range");
+        if (range) probedRange = range;
+        return new Response(payload);
+      }
+      return mediaResolution(address, options, {
+        filename,
+        content_type: contentType,
+      });
+    };
+    window.open = (...args) => {
+      popupArgs = args;
+      return {
+        location: {
+          replace(url) {
+            pdfUrl = url;
+          },
+        },
+        close() {},
+      };
+    };
+    function draw(name, mime, hint = "", allowAttachmentHtml = true) {
+      render(null, tests);
+      mediaStatusCache.clear([id]);
+      filename = name;
+      contentType = mime;
+      render(
+        h(MarkdownContent, {
+          nodes: markdownNodes(`[${name}](${path}${hint})`),
+          mentions: [],
+          allowAttachmentHtml,
+        }),
+        tests,
+      );
+    }
+    const preview = () =>
+      tests.querySelector(`button[aria-label="Preview ${filename}"]`);
+    const viewer = () =>
+      document.querySelector(".conversation-media-viewer[open]");
+    try {
+      draw("drawing.svg", "image/svg+xml", ' "media:svg"');
+      await until(
+        () => tests.querySelector('img[alt="drawing.svg"]')?.naturalWidth,
+      );
+      check(
+        !tests.querySelector(".html-gate"),
+        "legacy SVG links render as images",
+      );
+      draw("Download the original", "image/png");
+      await until(() =>
+        tests.querySelector(".managed-attachment[aria-busy=false] a"),
+      );
+      check(
+        tests.querySelector(".managed-attachment a").textContent ===
+          "Download the original" && !tests.querySelector("img"),
+        "authored raster download links keep their label and action",
+      );
+      payload = "# Transcript preview";
+      draw("notes.md", "application/octet-stream");
+      await until(preview);
+      preview().click();
+      await until(
+        () =>
+          viewer()?.querySelector("article h1")?.textContent ===
+          "Transcript preview",
+      );
+      viewer().querySelector('[aria-label="Close media preview"]').click();
+      await until(() => !viewer());
+
+      payload = "const ready = true;";
+      draw("historyCache.ts", "application/octet-stream");
+      await until(preview);
+      preview().click();
+      await until(
+        () => viewer()?.querySelector("pre code")?.textContent === payload,
+      );
+      viewer().querySelector('[aria-label="Close media preview"]').click();
+      await until(() => !viewer());
+
+      payload = "example.property=enabled";
+      for (const [name, type] of [
+        ["legacy.properties", "application/octet-stream"],
+        ["older.unfamiliar", "application/octet-stream"],
+        ["unfamiliar.custom", "text/plain"],
+      ]) {
+        draw(name, type);
+        await until(preview);
+        preview().click();
+        await until(
+          () => viewer()?.querySelector("pre code")?.textContent === payload,
+        );
+        const dialog = viewer();
+        dialog.querySelector('[aria-label="Close media preview"]').click();
+        await until(() => !dialog.isConnected);
+      }
+
+      check(
+        probedRange === "bytes=0-4095",
+        "legacy text detection reads a bounded prefix",
+      );
+      probedRange = undefined;
+      payload = new Uint8Array([65, 0, 66]);
+      draw("older.data", "application/octet-stream");
+      await until(
+        () => probedRange && tests.querySelector(".managed-attachment a"),
+      );
+      check(
+        !preview() &&
+          tests.querySelector(".managed-attachment a").textContent ===
+            "older.data",
+        "legacy binary files keep their download link",
+      );
+
+      payload = "%PDF-1.7";
+      const longName =
+        "Faculty of Science Bachelor level courses for exchange students 2026–2027.pdf";
+      draw(longName, "application/octet-stream");
+      tests.style.inlineSize = "280px";
+      await until(
+        () => preview() && tests.querySelector("a")?.href === download,
+      );
+      check(
+        tests.querySelector("a").textContent === "Download",
+        "PDF has a separate download",
+      );
+      function checkFileRow(name) {
+        const row = tests.querySelector(".attachment-file-controls");
+        const filename = row.querySelector(".attachment-filename");
+        const stem = filename.firstElementChild;
+        const actions = row.querySelector(".attachment-file-actions");
+        const first = actions.firstElementChild.getBoundingClientRect();
+        const last = actions.lastElementChild.getBoundingClientRect();
+        const extension = document.createRange();
+        extension.selectNodeContents(filename.lastChild);
+        const suffix = extension.getBoundingClientRect();
+        check(
+          filename.textContent === name &&
+            filename.title === name &&
+            stem.scrollWidth > stem.clientWidth &&
+            getComputedStyle(stem).textOverflow === "ellipsis" &&
+            suffix.right <= filename.getBoundingClientRect().right + 1,
+          "only the filename stem truncates and the complete extension stays visible",
+        );
+        check(
+          Math.abs(last.right - row.getBoundingClientRect().right) <= 1 &&
+            Math.abs(first.top - last.top) <= 1 &&
+            suffix.right <= first.left,
+          "attachment actions stay together on the right of the filename",
+        );
+      }
+      checkFileRow(longName);
+      preview().click();
+      await until(() => pdfUrl);
+      const pdf = await fetch(pdfUrl);
+      check(
+        popupArgs[1] === "_blank" &&
+          pdf.headers.get("Content-Type") === "application/pdf",
+        "PDF preview opens an inline PDF in a new tab",
+      );
+      const htmlName =
+        "Long source filename for checking the attached HTML control layout.html";
+      payload =
+        '<!doctype html><html><body><h1 style="height: 500px">Attachment preview</h1></body></html>';
+      draw(htmlName, "text/html", ' "media:html"');
+      await until(
+        () => preview() && tests.querySelector("a")?.href === download,
+      );
+      checkFileRow(htmlName);
+      check(
+        tests.querySelector("a").textContent === "Download" &&
+          !tests.querySelector(".html-gate, iframe"),
+        "HTML uses the shared file row with no inline renderer",
+      );
+      const renderButton = () =>
+        viewer()?.querySelector('button[aria-label="Render HTML"]');
+      const frame = () => viewer()?.querySelector("iframe");
+      const hasSource = () =>
+        viewer()?.querySelector("pre code")?.textContent === payload;
+      const close = async () => {
+        const dialog = viewer();
+        dialog.querySelector('[aria-label="Close media preview"]').click();
+        await until(() => !dialog.isConnected);
+      };
+      preview().click();
+      await until(hasSource);
+      check(
+        renderButton().getAttribute("aria-pressed") === "false" && !frame(),
+        "HTML preview starts in source mode",
+      );
+      const switchHint = renderButton().closest(".conversation-media-hint");
+      check(
+        renderButton().closest(".conversation-media-viewer-bar") &&
+          renderButton().querySelector(".conversation-media-switch-icon") &&
+          switchHint.nextElementSibling.querySelector(
+            `[aria-label="Download ${htmlName}"]`,
+          ) &&
+          !viewer().querySelector("article button"),
+        "HTML uses the shared switch icon beside Download in the toolbar",
+      );
+      renderButton().click();
+      await until(
+        () => parseFloat(frame()?.style.height) >= 500,
+        () => viewer()?.innerHTML ?? "",
+      );
+      check(
+        frame().getAttribute("sandbox") === "allow-scripts" &&
+          renderButton().getAttribute("aria-pressed") === "true" &&
+          !hasSource(),
+        "only an explicit click opens the isolated HTML render",
+      );
+      renderButton().click();
+      await until(() => hasSource() && !frame());
+      renderButton().click();
+      await until(frame);
+      await close();
+      preview().click();
+      await until(hasSource);
+      check(!frame(), "reopening HTML preview resets to source");
+      await close();
+      draw(htmlName, "text/html", ' "media:html"', false);
+      await until(preview);
+      preview().click();
+      await until(hasSource);
+      check(
+        !renderButton() && !frame(),
+        "disabled Allow HTML still permits source preview",
+      );
+      await close();
+    } finally {
+      render(null, tests);
+      tests.style.removeProperty("inline-size");
+      mediaStatusCache.clear([id]);
+      api.mediaStatus = status;
+      api.fileLink = fileLink;
+      window.fetch = fetch;
+      window.open = open;
+      if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+      if (serviceWorker)
+        Object.defineProperty(navigator, "serviceWorker", serviceWorker);
+      else delete navigator.serviceWorker;
+    }
+  });
+
   await test("expired attachments preserve filenames across media kinds and themes", async () => {
     const id = "d5cd8a44-d8b7-4c63-91fe-3cc63f106178";
     const path = new URL(`api/media/${id}/file`, document.baseURI).pathname;
@@ -848,6 +1131,79 @@ export async function mediaRegressions() {
         render(null, tests);
       }
     } finally {
+      tests.style.width = previousWidth;
+    }
+  });
+
+  await test("image-only messages bypass folding with their original markup", async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 80;
+    canvas.height = 640;
+    canvas.getContext("2d").fillRect(0, 0, 80, 640);
+    const tall = canvas.toDataURL();
+    const first = `![Tall image](${tall})`;
+    const previousWidth = tests.style.width;
+    tests.style.width = "320px";
+    function draw(text) {
+      render(
+        h(ConsoleMessage, {
+          message: {
+            id: "image-only",
+            from: "alice",
+            text,
+            time: 1,
+            sequence: 1,
+            mentions: [],
+            markdown: true,
+          },
+          self: "alice",
+          date: messageDate(1),
+          grouped: true,
+          expanded: false,
+          onExpandedChange() {},
+        }),
+        tests,
+      );
+    }
+    const fold = () => tests.querySelector(".message-expand-toggle");
+    const images = () => [...tests.querySelectorAll(".message-markdown img")];
+    try {
+      draw(first);
+      await until(
+        () =>
+          images()[0]?.naturalHeight === 640 &&
+          tests.querySelector(".message-preview.expanded"),
+      );
+      check(
+        !fold() &&
+          images()[0].parentElement.matches("p") &&
+          images()[0].getBoundingClientRect().height === 500,
+        "the original tall image is visible without Show more",
+      );
+
+      draw(`${first}
+
+![Second image](${tall})`);
+      await until(() => images().length === 2);
+      check(
+        !fold() && images().every((image) => image.parentElement.matches("p")),
+        "multiple images retain their original Markdown paragraphs",
+      );
+
+      draw(`[${first}](https://example.test/image)`);
+      await until(
+        () =>
+          images()[0]?.closest('a[href="https://example.test/image"]') &&
+          tests.querySelector(".message-preview.expanded"),
+      );
+      check(!fold(), "linked images bypass folding and keep their link");
+
+      draw(`${first}
+
+${"Caption text. ".repeat(120)}`);
+      await until(() => fold()?.textContent.includes("Show more"));
+    } finally {
+      render(null, tests);
       tests.style.width = previousWidth;
     }
   });

@@ -18,9 +18,11 @@ import { useEvent } from "../hooks/useEvent.ts";
 export function ManagedAttachment({
   id,
   children,
+  renderContent,
 }: {
   id: string;
-  children: ComponentChildren;
+  children?: ComponentChildren;
+  renderContent?: (info: MediaInfo | undefined) => ComponentChildren;
 }) {
   const [checked, setChecked] = useState<{ id: string; info?: MediaInfo }>();
   const current = checked?.id === id ? checked : undefined;
@@ -155,6 +157,7 @@ export function ManagedAttachment({
       new CustomEvent("commonroom-library-change", { detail: [id] }),
     );
   }
+  const content = renderContent ? renderContent(info) : children;
   return (
     <span
       class="managed-attachment"
@@ -175,10 +178,10 @@ export function ManagedAttachment({
         <>
           {canSave && registerSticker ? (
             <span class="sticker-hold-surface" ref={surface}>
-              {children}
+              {content}
             </span>
           ) : (
-            children
+            content
           )}
           {info?.library && source && (
             <span class="library-save">

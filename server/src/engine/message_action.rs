@@ -11,6 +11,30 @@ enum Kind {
     Retract,
 }
 
+#[derive(Clone, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum BrowserOperation {
+    Send {
+        text: String,
+        recipient: Option<String>,
+    },
+    Reply {
+        id: String,
+        text: String,
+    },
+    Edit {
+        id: String,
+        text: String,
+    },
+    React {
+        id: String,
+        reaction: String,
+    },
+    Retract {
+        id: String,
+    },
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -74,6 +98,7 @@ mod tests {
 #[derive(Clone)]
 pub(crate) struct BrowserAction {
     kind: Kind,
+    command: bool,
     pub(crate) id: String,
     value: String,
 }
@@ -113,7 +138,6 @@ impl Engine {
         let input = input.trim();
         let command = input.split_whitespace().next().ok_or("Invalid command.")?;
         self.require_command(actor, view, command)?;
-        let context = self.command_scope(actor, view)?;
         let kind = match command {
             "/reply" => Kind::Reply,
             "/edit" => Kind::Edit,
@@ -139,6 +163,47 @@ impl Engine {
             "Usage: /react message-id reaction, /reply message-id message or /edit message-id message",
         )?
         };
+        self.plan_message_action(actor, view, kind, id, value, true)
+    }
+
+    pub(crate) fn browser_operation_plan(
+        &self,
+        user: &str,
+        view: Option<&str>,
+        operation: &BrowserOperation,
+    ) -> Result<BrowserActionPlan, EngineError> {
+        if !matches!(
+            self.command_scope(Some(user), view)?,
+            Scope::Room(_) | Scope::Private(_)
+        ) {
+            return Err("Select a conversation first.".into());
+        }
+        let (kind, id, value) = match operation {
+            BrowserOperation::Reply { id, text } => (Kind::Reply, id, text.as_str()),
+            BrowserOperation::Edit { id, text } => (Kind::Edit, id, text.as_str()),
+            BrowserOperation::React { id, reaction } => (Kind::React, id, reaction.as_str()),
+            BrowserOperation::Retract { id } => (Kind::Retract, id, ""),
+            BrowserOperation::Send { .. } => return Err("Invalid message action.".into()),
+        };
+        if id.is_empty() || id.len() > 128 {
+            return Err("Invalid message ID.".into());
+        }
+        if kind != Kind::Retract {
+            crate::limits::validate_input(value).map_err(EngineError::Invalid)?;
+        }
+        self.plan_message_action(Some(user), view, kind, id, value, false)
+    }
+
+    fn plan_message_action(
+        &self,
+        actor: Option<&str>,
+        view: Option<&str>,
+        kind: Kind,
+        id: &str,
+        value: &str,
+        command: bool,
+    ) -> Result<BrowserActionPlan, EngineError> {
+        let context = self.command_scope(actor, view)?;
         let value = value.trim();
         if value.is_empty() && kind != Kind::Retract {
             return Err("A reaction, reply or edit cannot be empty.".into());
@@ -149,6 +214,7 @@ impl Engine {
         Ok(BrowserActionPlan {
             action: BrowserAction {
                 kind,
+                command,
                 id: id.into(),
                 value: value.into(),
             },
@@ -208,7 +274,12 @@ impl Engine {
             Kind::Retract if self.allows(actor, &scope, Action::RetractAny) => Action::RetractAny,
             Kind::Retract => Action::RetractOwn,
         };
-        self.require_message_action(actor, view, &scope, action.command(), permission)?;
+        if action.command {
+            self.require_message_action(actor, view, &scope, action.command(), permission)?;
+        } else {
+            self.require(actor, &scope, Action::Read)?;
+            self.require(actor, &scope, permission)?;
+        }
         Ok((target, scope, revision))
     }
     pub(crate) fn authorize_browser_action(

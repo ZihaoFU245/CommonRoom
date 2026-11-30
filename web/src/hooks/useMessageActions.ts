@@ -1,6 +1,10 @@
 import type { ReplyTarget } from "../features/conversation/submission.ts";
 import type { RefObject } from "preact";
-import type { Acknowledgement, Message } from "../api/protocol.ts";
+import type {
+  Acknowledgement,
+  ClientPayload,
+  Message,
+} from "../api/protocol.ts";
 import type {
   createRequestLifecycle,
   PendingCommand,
@@ -10,7 +14,6 @@ import { hasMessageContent } from "../features/conversation/messageContent.ts";
 interface Context {
   permissions: string[];
   username: string;
-  canExecute: (name: string) => boolean;
   lifecycle: ReturnType<typeof createRequestLifecycle>;
   socket: RefObject<WebSocket | null>;
   selected: string;
@@ -25,7 +28,6 @@ interface Context {
 export function useMessageActions({
   permissions,
   username,
-  canExecute,
   lifecycle,
   socket,
   selected,
@@ -39,13 +41,15 @@ export function useMessageActions({
       (!permissions.includes("w:message.retract.any") &&
         (message.from !== username ||
           !permissions.includes("w:message.retract.own"))) ||
-      !canExecute("/retract") ||
       lifecycle.pending ||
       socket.current?.readyState !== WebSocket.OPEN
     )
       return;
     if (!confirmed) return requestDelete(() => retract(message, true));
-    sendAction(`/retract ${message.id}`);
+    sendAction("Delete message", {
+      room: selected,
+      operation: { kind: "retract", id: message.id },
+    });
     if (replyTarget?.id === message.id) setReplyTarget(null);
   }
   function editMessage(message: Message, value: string): Promise<boolean> {
@@ -53,7 +57,6 @@ export function useMessageActions({
       (!permissions.includes("w:message.edit.any") &&
         (message.from !== username ||
           !permissions.includes("w:message.edit.own"))) ||
-      !canExecute("/edit") ||
       !hasMessageContent(value) ||
       Array.from(value.trim()).length > 4000 ||
       lifecycle.pending ||
@@ -63,14 +66,14 @@ export function useMessageActions({
     return new Promise((resolve) => {
       lifecycle.submit({
         command: {
-          text: `/edit ${message.id} ${value.trim()}`,
+          text: "Edit message",
           room: selected,
           key: null,
           action: true,
         },
         frame: {
           room: selected,
-          text: `/edit ${message.id} ${value.trim()}`,
+          operation: { kind: "edit", id: message.id, text: value.trim() },
         },
         complete: (result, current) => {
           handleAcknowledgement(result, current);
@@ -82,18 +85,20 @@ export function useMessageActions({
   function reactTo(message: Message, value: string) {
     if (
       !permissions.includes("w:message.react") ||
-      !canExecute("/react") ||
       !value.trim() ||
       lifecycle.pending ||
       socket.current?.readyState !== WebSocket.OPEN
     )
       return;
-    sendAction(`/react ${message.id} ${value.trim()}`);
+    sendAction("React to message", {
+      room: selected,
+      operation: { kind: "react", id: message.id, reaction: value.trim() },
+    });
   }
-  function sendAction(text: string) {
+  function sendAction(text: string, frame: ClientPayload) {
     lifecycle.submit({
       command: { text, room: selected, key: null, action: true },
-      frame: { room: selected, text },
+      frame,
       complete: handleAcknowledgement,
     });
   }

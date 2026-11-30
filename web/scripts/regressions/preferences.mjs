@@ -1,3 +1,4 @@
+import { api } from "../../src/api/client.ts";
 import { AppearanceSettings } from "../../src/components/settings/AppearanceSettings.tsx";
 import {
   connectPreferences,
@@ -33,24 +34,23 @@ import {
 export async function preferencesRegressions() {
   await test("settings panel switches clear credentials and ignore late account results", async () => {
     const pending = deferred(),
-      commands = [];
+      changes = [];
     const originalTitle = document.title;
     const savedTitle = localStorage.getItem("commonroom-page-title");
     const state = {
       ...empty,
       account_access: {
         id: "alice-id",
-        commands: [{ name: "/user" }],
+        commands: [],
         permissions: ["w:account.rename.own", "w:account.password.own"],
       },
     };
+    api.changePassword = (oldPassword, newPassword) => {
+      changes.push({ oldPassword, newPassword });
+      return pending.promise;
+    };
     const props = {
       state,
-      pending: false,
-      onAccountCommand(text) {
-        commands.push(text);
-        return pending.promise;
-      },
       aliases: {},
       onSaveAlias() {},
       onRemoveAlias() {},
@@ -113,19 +113,19 @@ export async function preferencesRegressions() {
         .dispatchEvent(
           new Event("submit", { bubbles: true, cancelable: true }),
         );
-      await until(() => commands.length === 1);
+      await until(() => changes.length === 1);
+      check(
+        changes[0].oldPassword === "old" && changes[0].newPassword === "new",
+        "the password form supplies the two fields to the account API",
+      );
       await openSection("Appearance");
       await until(() => tests.querySelector("#chat-font-size"));
-      pending.resolve({
-        kind: "notice",
-        id: 1,
-        text: "secret operation completed",
-      });
+      pending.resolve({ ok: true });
       await sleep(50);
       await openSection("Security");
       await until(() => tests.querySelector("#markdown-html-description"));
       check(
-        !tests.textContent.includes("secret operation completed"),
+        !tests.textContent.includes("Password changed."),
         "late results cannot enter a replacement panel",
       );
       click("Change");
@@ -174,7 +174,7 @@ export async function preferencesRegressions() {
       document.title = originalTitle;
       if (savedTitle === null) localStorage.removeItem("commonroom-page-title");
       else localStorage.setItem("commonroom-page-title", savedTitle);
-      pending.resolve({ kind: "notice", id: 1, text: "done" });
+      pending.resolve({ ok: true });
       render(null, tests);
     }
   });
@@ -501,22 +501,26 @@ export async function preferencesRegressions() {
       ...empty,
       account_access: {
         ...empty.account_access,
-        commands: [{ name: "/user" }],
+        commands: [],
         permissions: ["w:account.rename.own", "w:account.password.own"],
       },
     };
-    let response = { kind: "error", id: 1, text: "Username already exists." };
+    let error = "Username already exists.";
     let network = false;
-    const props = {
-      state,
-      pending: false,
-      section: "account",
-      onAccountCommand: async () => {
-        if (network)
-          throw new Error("Disconnected. Wait for the connection to recover.");
-        return response;
-      },
+    api.renameAccount = async (name) => {
+      check(
+        name === "new-name",
+        "the typed rename receives the submitted name",
+      );
+      if (network)
+        throw new Error("Disconnected. Wait for the connection to recover.");
+      if (error) throw new Error(error);
+      return { ok: true };
     };
+    api.changePassword = async () => {
+      throw new Error(error);
+    };
+    const props = { state, section: "account" };
     render(h(AccountEditor, props), tests);
     tests.querySelector(".account-setting-action").click();
     await until(() => tests.querySelector("#account-name"));
@@ -532,18 +536,13 @@ export async function preferencesRegressions() {
         );
     submit();
     await until(
-      () =>
-        tests.querySelector('[role="alert"]')?.textContent === response.text,
+      () => tests.querySelector('[role="alert"]')?.textContent === error,
     );
     check(
       input.value === "new-name",
       "server rejection retains the name draft",
     );
-    response = {
-      kind: "error",
-      id: 4,
-      text: "Storage unavailable; rename was not applied.",
-    };
+    error = "Storage unavailable; rename was not applied.";
     submit();
     await until(
       () =>
@@ -562,15 +561,16 @@ export async function preferencesRegressions() {
       "network rejection retains the name draft",
     );
     network = false;
-    response = { kind: "notice", id: 2, text: "Username changed." };
+    error = "";
     submit();
     await until(() => !tests.querySelector("#account-name"));
     check(
-      tests.querySelector('[role="status"]').textContent === response.text,
+      tests.querySelector('[role="status"]').textContent ===
+        "Username changed.",
       "successful retry closes the editor and reports confirmation",
     );
     render(null, tests);
-    response = { kind: "error", id: 3, text: "Current password is incorrect." };
+    error = "Current password is incorrect.";
     render(h(AccountEditor, { ...props, section: "security" }), tests);
     tests.querySelector(".account-setting-action").click();
     await until(() => tests.querySelector("#account-old-password"));
@@ -586,8 +586,7 @@ export async function preferencesRegressions() {
     await sleep(10);
     submit();
     await until(
-      () =>
-        tests.querySelector('[role="alert"]')?.textContent === response.text,
+      () => tests.querySelector('[role="alert"]')?.textContent === error,
     );
     check(
       tests.querySelector("#account-new-password").value === "new",

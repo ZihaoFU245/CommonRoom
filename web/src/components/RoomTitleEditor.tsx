@@ -1,27 +1,15 @@
-import type { Acknowledgement, Room } from "../api/protocol.ts";
+import { api } from "../api/client.ts";
+import type { Room } from "../api/protocol.ts";
 import { EditableName } from "./EditableName.tsx";
 
-export function RoomTitleEditor({
-  room,
-  onCommand,
-}: {
-  room: Room;
-  onCommand: (text: string, room: string) => Promise<Acknowledgement>;
-}) {
-  const command = room.commands.some(({ name }) => name === "/room")
-    ? `/room rename #${room.name}`
-    : room.commands.some(({ name }) => name === "/rename")
-      ? `/rename room ${room.name}`
-      : undefined;
-  const canEdit = command && room.permissions.includes("x:room.rename");
+export function RoomTitleEditor({ room }: { room: Room }) {
   return (
     <EditableName
       value={room.name}
       roomTitle
       onSave={
-        canEdit
+        room.can_rename_room === true
           ? async (draft) => {
-              // Match the room command's unquoted name argument and Unicode character limit.
               if (
                 !/^[-_a-z0-9\P{ASCII}]+$/iu.test(draft) ||
                 /[\p{White_Space}\p{Cc}]/u.test(draft) ||
@@ -31,8 +19,7 @@ export function RoomTitleEditor({
                   "Use 1–32 characters with no spaces or ASCII punctuation except _ and -.",
                 );
               }
-              const result = await onCommand(`${command} ${draft}`, room.name);
-              if (result.kind === "error") throw new Error(result.text);
+              await api.updateRoom(room.id, { action: "rename", name: draft });
             }
           : undefined
       }
