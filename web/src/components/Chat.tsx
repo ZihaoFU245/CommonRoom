@@ -241,22 +241,62 @@ export function Chat({
     setMenu(false);
     requestAnimationFrame(() => focusControl(menuButton.current));
   }
+  const infoBackdrop = useRef<HTMLButtonElement>(null);
+  const dismissInfo = useEvent(() => {
+    const backdrop = infoBackdrop.current;
+    const panel =
+      infoHeading.current?.closest<HTMLElement>(".conversation-info");
+    if (
+      !backdrop ||
+      !panel ||
+      !backdrop.checkVisibility() ||
+      !matchMedia("(prefers-reduced-motion: no-preference)").matches
+    ) {
+      closeConversationInfo();
+      return;
+    }
+    if (panel.inert) return;
+    panel.inert = true;
+    const style = getComputedStyle(panel);
+    const slide = panel.animate(
+      [
+        { transform: style.transform, opacity: style.opacity },
+        { transform: "translateX(100%)", opacity: 0 },
+      ],
+      { ...controlMotion, fill: "forwards" },
+    );
+    backdrop.animate(
+      [{ opacity: getComputedStyle(backdrop).opacity }, { opacity: 0 }],
+      { ...controlMotion, fill: "forwards" },
+    );
+    void slide.finished.then(
+      () => {
+        if (backdrop === infoBackdrop.current) closeConversationInfo();
+      },
+      () => {},
+    );
+  });
   useEffect(() => {
-    if (narrow || !menu || settingsOpen) return;
+    if (settingsOpen || (!infoOpen && (narrow || !menu))) return;
     const close = (event: KeyboardEvent) => {
       if (
         event.key === "Escape" &&
         !event.defaultPrevented &&
         !document.querySelector("dialog:modal")
-      )
-        closeMenu();
+      ) {
+        if (infoOpen) {
+          event.preventDefault();
+          dismissInfo();
+        } else closeMenu();
+      }
     };
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
-  }, [narrow, menu, settingsOpen]);
+  }, [narrow, menu, settingsOpen, infoOpen, dismissInfo]);
   const desiredRoom = useRef<string | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const historyElement = useRef<HTMLElement>(null);
+  const backdropTouchY = useRef<number>();
   const activityArea = useRef<HTMLDivElement>(null);
   const virtualTimeline = useRef<VirtualTimelineHandle>(null);
   const atBottom = useRef(true);
@@ -687,7 +727,7 @@ export function Chat({
             }}
           />
         )}
-        <div class="conversation-pane">
+        <div class="conversation-pane" data-compact={narrow || undefined}>
           <DisplayNamesContext.Provider value={viewDisplayNames}>
             <main
               class="conversation"
@@ -817,49 +857,97 @@ export function Chat({
             </main>
           </DisplayNamesContext.Provider>
           {infoOpen && (
-            <DisplayNamesContext.Provider
-              value={
-                contact || peer ? (state.display_names ?? {}) : viewDisplayNames
-              }
-            >
-              <ConversationInfo
-                key={room?.id ?? state.private_access[selected]?.id ?? selected}
-                heading={infoHeading}
-                state={state}
-                selected={infoSelected}
-                room={contact ? undefined : room}
-                peer={contact ?? peer}
-                pinned={
-                  chatListPreferences.pinPosition(infoSelected) !== undefined
-                }
-                showNameColors={showNameColors}
-                onPin={
-                  !contact || peers.includes(contact)
-                    ? () =>
-                        chatListPreferences.change(
-                          "pinned",
-                          infoSelected,
-                          chatListPreferences.pinPosition(infoSelected) ===
-                            undefined,
-                        )
-                    : undefined
-                }
-                onMessage={openDirectChat}
-                onContact={openMemberContact}
-                onBackToRoom={contact ? backToRoomInfo : undefined}
-                page={room && infoContact && !contact ? undefined : infoPage}
-                onOpenPage={openConversationInfoPage}
-                onBack={backFromConversationInfoPage}
-                onClose={() => closeConversationInfo()}
-                onJumpToMessage={(sequence, fromMediaPage) => {
-                  setMediaJump({ view: selected, sequence });
-                  closeConversationInfo(fromMediaPage);
+            <>
+              <button
+                class="conversation-info-backdrop"
+                ref={infoBackdrop}
+                type="button"
+                aria-label="Dismiss conversation info"
+                tabIndex={-1}
+                onClick={dismissInfo}
+                onWheel={(event) => {
+                  const history = historyElement.current;
+                  if (!history || event.ctrlKey || event.deltaY === 0) return;
+                  event.preventDefault();
+                  const unit =
+                    event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+                      ? history.clientHeight
+                      : event.deltaMode === WheelEvent.DOM_DELTA_LINE
+                        ? parseFloat(getComputedStyle(history).lineHeight) || 16
+                        : 1;
+                  history.scrollTop += event.deltaY * unit;
                 }}
-                onExit={finishConversationExit}
-                onCommand={commands.accountCommand}
-                onNameColorChange={changeNameColor}
+                onTouchStart={(event) => {
+                  backdropTouchY.current =
+                    event.touches.length === 1
+                      ? event.touches[0]?.clientY
+                      : undefined;
+                }}
+                onTouchMove={(event) => {
+                  const history = historyElement.current;
+                  const previousY = backdropTouchY.current;
+                  const touch = event.touches[0];
+                  if (
+                    !history ||
+                    !touch ||
+                    previousY === undefined ||
+                    event.touches.length !== 1
+                  )
+                    return;
+                  event.preventDefault();
+                  const y = touch.clientY;
+                  history.scrollTop += previousY - y;
+                  backdropTouchY.current = y;
+                }}
               />
-            </DisplayNamesContext.Provider>
+              <DisplayNamesContext.Provider
+                value={
+                  contact || peer
+                    ? (state.display_names ?? {})
+                    : viewDisplayNames
+                }
+              >
+                <ConversationInfo
+                  key={
+                    room?.id ?? state.private_access[selected]?.id ?? selected
+                  }
+                  heading={infoHeading}
+                  state={state}
+                  selected={infoSelected}
+                  room={contact ? undefined : room}
+                  peer={contact ?? peer}
+                  pinned={
+                    chatListPreferences.pinPosition(infoSelected) !== undefined
+                  }
+                  showNameColors={showNameColors}
+                  onPin={
+                    !contact || peers.includes(contact)
+                      ? () =>
+                          chatListPreferences.change(
+                            "pinned",
+                            infoSelected,
+                            chatListPreferences.pinPosition(infoSelected) ===
+                              undefined,
+                          )
+                      : undefined
+                  }
+                  onMessage={openDirectChat}
+                  onContact={openMemberContact}
+                  onBackToRoom={contact ? backToRoomInfo : undefined}
+                  page={room && infoContact && !contact ? undefined : infoPage}
+                  onOpenPage={openConversationInfoPage}
+                  onBack={backFromConversationInfoPage}
+                  onClose={dismissInfo}
+                  onJumpToMessage={(sequence) => {
+                    setMediaJump({ view: selected, sequence });
+                    dismissInfo();
+                  }}
+                  onExit={finishConversationExit}
+                  onCommand={commands.accountCommand}
+                  onNameColorChange={changeNameColor}
+                />
+              </DisplayNamesContext.Provider>
+            </>
           )}
         </div>
       </div>

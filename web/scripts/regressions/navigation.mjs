@@ -1072,6 +1072,8 @@ export async function conversationNavigationRegressions() {
       mount();
       const composer = tests.querySelector(".composer textarea");
       const navigationToggle = tests.querySelector(".navigation-toggle");
+      const shell = tests.querySelector(".chat-shell");
+      if (navigationToggle) shell.style.inlineSize = "760px";
       const centerY = (element) => {
         const bounds = element.getBoundingClientRect();
         return bounds.top + bounds.height / 2;
@@ -1226,6 +1228,109 @@ export async function conversationNavigationRegressions() {
         document.activeElement === row("Media and Docs"),
         "Back restores the Media and Docs button",
       );
+      if (navigationToggle) {
+        const sidebarWasOpen =
+          navigationToggle.getAttribute("aria-expanded") === "true";
+        if (!sidebarWasOpen) navigationToggle.click();
+        shell.style.removeProperty("inline-size");
+        const backdrop = () =>
+          tests.querySelector(".conversation-info-backdrop");
+        const desktopPanel = () => {
+          if (!pane() || getComputedStyle(backdrop()).display === "none")
+            return false;
+          const panel = pane().getBoundingClientRect();
+          const chat = pane().parentElement.getBoundingClientRect();
+          const sidebar = tests
+            .querySelector(".sidebar")
+            ?.getBoundingClientRect();
+          return (
+            sidebar &&
+            Math.abs(sidebar.right - chat.left) < 2 &&
+            Math.abs(panel.right - chat.right) < 1 &&
+            Math.abs(panel.width - Math.min(760, chat.width - 360)) < 1 &&
+            panel.left - chat.left >= 359
+          );
+        };
+        await until(
+          desktopPanel,
+          "Info leaves the sidebar and part of the chat visible",
+        );
+        shell.style.inlineSize = "1440px";
+        await until(
+          () => desktopPanel() && pane().getBoundingClientRect().width === 760,
+          "Info reaches its maximum width when there is room",
+        );
+        shell.style.removeProperty("inline-size");
+        await until(desktopPanel);
+        const chat = tests.querySelector("main.conversation");
+        check(
+          chat.inert && getComputedStyle(chat).visibility === "visible",
+          "the wide backdrop dims visible chat",
+        );
+        const dimmed = backdrop().getBoundingClientRect();
+        const left = dimmed.left + 30;
+        const top = dimmed.top + 180;
+        check(
+          document.elementFromPoint(left, top) === backdrop(),
+          "the visible chat area is dismissible",
+        );
+        check(
+          tests
+            .querySelector(".sidebar")
+            .contains(document.elementFromPoint(30, top)),
+          "the sidebar stays above the page backdrop",
+        );
+        const history = chat.querySelector(".message-list");
+        const spacer = document.createElement("div");
+        spacer.style.height = `${history.clientHeight * 2}px`;
+        history.append(spacer);
+        history.scrollTop = 0;
+        backdrop().dispatchEvent(new WheelEvent("wheel", { deltaY: 60 }));
+        check(
+          history.scrollTop === 60 && pane(),
+          "the dimmed chat scrolls behind Info",
+        );
+        spacer.remove();
+        row("Media and Docs").click();
+        await until(() =>
+          pane()
+            ?.querySelector('button[aria-label="Close conversation info"]')
+            ?.checkVisibility(),
+        );
+        backdrop().click();
+        if (matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+          check(
+            pane()
+              ?.getAnimations()
+              .some(
+                (animation) =>
+                  animation.effect.getKeyframes().at(-1).transform ===
+                  "translateX(100%)",
+              ),
+            "dismissal slides Info back out to the right",
+          );
+        }
+        await until(() => !pane() && document.activeElement === trigger());
+        check(
+          !new URLSearchParams(location.hash.slice(1)).has("info"),
+          "the backdrop takes a subpage directly back to chat",
+        );
+        trigger().click();
+        await until(overview);
+        check(
+          getComputedStyle(pane()).animationName ===
+            (matchMedia("(prefers-reduced-motion: no-preference)").matches
+              ? "conversation-info-slide-in"
+              : "none"),
+          "wide Info slides in when motion is enabled",
+        );
+        pane().querySelector('button[aria-label="Close room info"]').click();
+        await until(() => !pane());
+        shell.style.inlineSize = "760px";
+        if (!sidebarWasOpen) navigationToggle.click();
+        trigger().click();
+        await until(overview);
+      }
       memberContact("bob").click();
       await until(contactInfo);
       check(

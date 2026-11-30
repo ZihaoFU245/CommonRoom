@@ -658,6 +658,9 @@
   background: var(--paper);
   width: 100%;
 }
+.conversation-pane:not([data-compact]) {
+  container: conversation-pane / inline-size;
+}
 .navigation-open .conversation-pane {
   width: calc(100% - 280px);
 }

@@ -348,7 +348,7 @@ export function ConversationInfo({
     color: NameColor | null,
     room: string | null,
   ) => Promise<void>;
-  onJumpToMessage: (sequence: number, fromMediaPage: boolean) => void;
+  onJumpToMessage: (sequence: number) => void;
 }) {
   const names = useContext(DisplayNamesContext);
   const direct = peer !== null || selected.startsWith("@private:");
@@ -492,6 +492,16 @@ export function ConversationInfo({
       aria-labelledby="conversation-info-heading"
     >
       <header class="conversation-info-header">
+        {(activePage || onBackToRoom) && (
+          <button
+            class="conversation-info-panel-close"
+            type="button"
+            aria-label="Close conversation info"
+            onClick={onClose}
+          >
+            <PickerIcon name="close" />
+          </button>
+        )}
         <button
           type="button"
           aria-label={
@@ -768,7 +778,7 @@ export function ConversationInfo({
           onClose={() => setPreview(undefined)}
           onJump={(sequence) => {
             setPreview(undefined);
-            onJumpToMessage(sequence, activePage === "media");
+            onJumpToMessage(sequence);
           }}
         />
       )}

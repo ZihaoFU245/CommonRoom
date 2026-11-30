@@ -293,13 +293,18 @@ export function useChatNavigation({
     if (narrow) setMobileHome(true);
     else setSelected(next);
   });
-  function closeConversationInfo(fromSubpage = false) {
+  function closeConversationInfo() {
     const fallback = () => {
       const params = routeParams();
       params.delete("info");
       params.delete("contact");
       history.replaceState(
-        { ...historyEntry(), commonroomFromConversation: false },
+        {
+          ...historyEntry(),
+          commonroomFromConversation: false,
+          commonroomFromInfo: false,
+          commonroomFromRoomInfo: false,
+        },
         "",
         `#${params}`,
       );
@@ -310,7 +315,9 @@ export function useChatNavigation({
     const entry = historyEntry();
     if (entry.commonroomFromConversation === true)
       goBack(
-        fromSubpage && entry.commonroomFromInfo === true ? 2 : 1,
+        1 +
+          Number(entry.commonroomFromInfo === true) +
+          Number(entry.commonroomFromRoomInfo === true),
         fallback,
       );
     else fallback();

@@ -252,7 +252,11 @@ Pinch zoom leaves these dimensions unchanged.
 The conversation list is the home screen on narrow viewports and short touch
 viewports in landscape. A room link opens its conversation directly, and the
 header back button returns to the list.
-Select the conversation title area to open its info page. Rooms show member
+Select the conversation title area to open its info. When the chat column is
+at least 800px wide, Info slides in on the right and leaves the sidebar exposed.
+The panel grows up to 760px wide while keeping at least 360px of chat visible.
+The dimmed chat can still scroll. Click it or use the close button to slide
+Info away. Smaller chat columns show Info as a full page. Rooms show member
 rows and role badges when the member list is available. Select a member’s row to
 open Contact info, then use Back to room info to return to the member list.
 Use Message in Contact info or the member row’s chevron to open a private chat,

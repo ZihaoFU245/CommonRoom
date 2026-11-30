@@ -9,7 +9,11 @@
   border-radius: 4px;
 }
 .conversation-info {
-  z-index: 1;
+  z-index: 2;
+}
+.conversation-info-backdrop,
+.conversation-info-header .conversation-info-panel-close {
+  display: none;
 }
 @media (min-width: 701px) and (prefers-reduced-motion: no-preference) {
   .conversation-info {
@@ -24,6 +28,12 @@
 @keyframes conversation-info-enter {
   from {
     opacity: 0;
+  }
+}
+@keyframes conversation-info-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(100%);
   }
 }
 .conversation-info-header {
@@ -997,5 +1007,46 @@ button.conversation-appearance-action:hover:enabled,
   (hover: none) and (pointer: coarse) and (max-height: 500px) {
   .conversation-info-header {
     padding-inline-start: max(8px, env(safe-area-inset-left));
+  }
+}
+
+/* Keep at least 360px of chat visible as the panel grows. */
+@media (min-width: 701px) {
+  @container conversation-pane (min-width: 800px) {
+    .conversation-pane .conversation[data-info-covered] {
+      visibility: visible;
+    }
+    .conversation-info-backdrop {
+      position: absolute;
+      z-index: 1;
+      inset: 0;
+      display: block;
+      inline-size: 100%;
+      padding: 0;
+      background: rgb(0 0 0 / 18%);
+    }
+    .conversation-info {
+      left: auto;
+      inline-size: min(760px, calc(100cqi - 360px));
+      border-left: 1px solid var(--line);
+      box-shadow: -8px 0 24px rgb(0 0 0 / 10%);
+    }
+    .conversation-info-header,
+    .navigation-open .conversation-info-header {
+      padding-inline-start: max(16px, env(safe-area-inset-left));
+    }
+    .conversation-info-header .conversation-info-panel-close {
+      display: grid;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .conversation-info {
+        animation: conversation-info-slide-in var(--control-motion-duration)
+          var(--control-motion-easing);
+      }
+      .conversation-info-backdrop {
+        animation: conversation-info-enter var(--control-motion-duration)
+          var(--control-motion-easing);
+      }
+    }
   }
 }
