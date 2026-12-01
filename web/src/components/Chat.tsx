@@ -1,3 +1,4 @@
+import { saveAccountPreferences } from "../features/preferences/account.ts";
 import {
   clientMetricClock,
   recordFirstChat,
@@ -952,15 +953,19 @@ export function Chat({
                   showNameColors={showNameColors}
                   allowHtml={allowHtml}
                   onPin={
-                    !contact || peers.includes(contact)
+                    infoSelected.startsWith("@direct:") &&
+                    !state.private_access[infoSelected]
                       ? () =>
+                          saveAccountPreferences(() =>
+                            api.pinContact(infoSelected.slice(8)),
+                          )
+                      : () =>
                           chatListPreferences.change(
                             "pinned",
                             infoSelected,
                             chatListPreferences.pinPosition(infoSelected) ===
                               undefined,
                           )
-                      : undefined
                   }
                   onMessage={openDirectChat}
                   onContact={openMemberContact}

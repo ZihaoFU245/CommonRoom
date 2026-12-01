@@ -342,7 +342,11 @@ conversation assignments. Keyword matching is case-sensitive.
 alerts on Alice's messages containing “incident” and on mentions of you.
 Room and contact info expose the same custom matcher syntax under Notifications.
 Add filter rule builds a matcher, including an optional keyword for actor
-matchers. Each saved rule is removable. The page's reset clears the
+matchers. Match and Actor use the themed, keyboard-accessible picker with
+reduced-motion-aware transitions. Separate rules are OR alternatives; an actor
+and its optional keyword are AND conditions. Keywords are case-sensitive.
+General nested AND/NOT expressions are not part of the filter grammar.
+Each saved rule is removable. The page's reset clears the
 conversation overrides and restores global inheritance.
 Tab completes notification operations, matchers, actor names and roles, and scopes.
 

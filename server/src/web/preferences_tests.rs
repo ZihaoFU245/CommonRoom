@@ -421,3 +421,80 @@ async fn notification_reset_clears_only_filter_choices() {
         json!({"notifications_muted":"true","theme":"dark"})
     );
 }
+
+#[tokio::test]
+async fn contact_pins_create_empty_chats_atomically_including_self_and_survive_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.db");
+    let app = app(Engine::open(&path).unwrap());
+    let db = crate::engine::database::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_contact_pin BEFORE UPDATE ON entities WHEN OLD.kind='account' BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+    let input = json!({"values":{},"pin_contact":"alice"});
+    let before = app.engine_read().unwrap().data.clone();
+    let mut notices = app.changes.subscribe();
+    assert_eq!(
+        request(&app, "alice", "POST", "/api/preferences", input.clone())
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(app.engine_read().unwrap().data == before);
+    assert!(notices.try_recv().is_err());
+    db.execute_batch("DROP TRIGGER reject_contact_pin").unwrap();
+    for peer in ["alice", "bob"] {
+        let (status, body) = request(
+            &app,
+            "alice",
+            "POST",
+            "/api/preferences",
+            json!({"values":{},"pin_contact":peer}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let engine = app.engine_read().unwrap();
+        let snapshot = engine.snapshot("alice").unwrap();
+        let id = &snapshot.private_access[&format!("@direct:{peer}")].id;
+        assert!(snapshot.preferences.contains_key(&format!("pinned.{id}")));
+        assert!(
+            engine
+                .history("alice", &format!("@direct:{peer}"))
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+        assert!(engine.snapshot("bob").unwrap().preferences.is_empty());
+    }
+    let before = app.engine_read().unwrap().data.clone();
+    assert_eq!(
+        request(&app, "alice", "POST", "/api/preferences", input)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert!(app.engine_read().unwrap().data == before);
+    assert_eq!(
+        request(
+            &app,
+            "alice",
+            "POST",
+            "/api/preferences",
+            json!({"values":{},"pin_contact":"missing"})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    drop(db);
+    drop(app);
+    let engine = Engine::open(&path).unwrap();
+    let snapshot = engine.snapshot("alice").unwrap();
+    assert!(snapshot.private_peers.contains(&"alice".to_owned()));
+    assert_eq!(
+        snapshot
+            .preferences
+            .keys()
+            .filter(|key| key.starts_with("pinned."))
+            .count(),
+        2
+    );
+}

@@ -416,6 +416,9 @@ impl Engine {
                 can_add_members: rights.has(Action::Invite) && rights.can_delegate_members(),
                 can_kick_members: rights.has(Action::Kick),
                 can_rename_room: rights.has(Action::RenameRoom),
+                can_delete_room: rights.has(Action::DeleteRoom),
+                can_clean_history: rights.command("/clean")
+                    && self.require_clean(Some(name), &scope, u64::MAX).is_ok(),
                 can_leave_room: room.members.contains(name)
                     && self.room_owner_name(&room.owner_id) != name,
                 members: if rights.has(Action::Members) {
@@ -470,6 +473,8 @@ impl Engine {
                     can_kick_members: false,
                     can_rename_room: false,
                     can_leave_room: false,
+                    can_delete_room: false,
+                    can_clean_history: false,
                     members: if rights.has(Action::Members) {
                         key.split(':').map(str::to_owned).collect()
                     } else {

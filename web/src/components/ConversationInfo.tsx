@@ -47,6 +47,7 @@ import { Chevron } from "./settings/ScopePicker.tsx";
 import { DisplayName } from "./DisplayName.tsx";
 import { DisplayNamesContext } from "./DisplayNamesContext.ts";
 import { NotificationDefaults } from "./settings/NotificationSettings.tsx";
+import { ClearChat } from "./ClearChat.tsx";
 import { ResetDefaultsDialog } from "./ResetDefaultsDialog.tsx";
 
 const NameColorSettings = lazy(() =>
@@ -322,7 +323,7 @@ function ExitGroup({
   }
 
   return (
-    <div class="conversation-settings-exit">
+    <div class="conversation-management-action">
       <button
         class="conversation-settings-row conversation-settings-danger"
         type="button"
@@ -373,6 +374,84 @@ function ExitGroup({
   );
 }
 
+function DeleteGroup({
+  room,
+  onExit,
+}: {
+  room: Room;
+  onExit: (id: string) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const title = useId();
+  const description = useId();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  async function remove() {
+    if (saving || room.can_delete_room !== true) return;
+    setSaving(true);
+    setError("");
+    try {
+      await api.updateRoom(room.id, { action: "delete" });
+      onExit(room.id);
+    } catch (cause) {
+      setError(saveErrorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div class="conversation-management-action">
+      <button
+        type="button"
+        class="conversation-settings-row conversation-settings-danger"
+        aria-haspopup="dialog"
+        disabled={saving}
+        onClick={(event) => {
+          focusControl(event.currentTarget);
+          setError("");
+          dialog.current?.showModal();
+        }}
+      >
+        <PickerIcon name="delete" />
+        <span>Delete this Group</span>
+      </button>
+      <dialog
+        ref={dialog}
+        class="delete-confirmation conversation-management-dialog conversation-delete-confirmation"
+        aria-labelledby={title}
+        aria-describedby={description}
+        onClose={(event) => {
+          const confirmed = event.currentTarget.returnValue === "delete";
+          event.currentTarget.returnValue = "";
+          if (confirmed)
+            remove().catch((cause: unknown) =>
+              setError(saveErrorMessage(cause)),
+            );
+        }}
+      >
+        <h1 id={title}>Delete this Group?</h1>
+        <p id={description}>
+          Permanently delete #{room.name} and its message history for everyone?
+          This cannot be undone.
+        </p>
+        <form method="dialog" class="delete-confirmation-actions">
+          <button type="submit" value="cancel" autoFocus>
+            Cancel
+          </button>
+          <button type="submit" value="delete" class="confirm-exit">
+            Delete group
+          </button>
+        </form>
+      </dialog>
+      {error && (
+        <p class="account-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function ConversationInfo({
   heading,
   state,
@@ -402,7 +481,7 @@ export function ConversationInfo({
   pinned: boolean;
   showNameColors: boolean;
   allowHtml: boolean;
-  onPin: (() => void) | undefined;
+  onPin: (() => void | Promise<void>) | undefined;
   page: ConversationInfoPage | undefined;
   onOpenPage: (page: ConversationInfoPage) => void;
   onBack: () => void;
@@ -442,6 +521,22 @@ export function ConversationInfo({
     id,
   ]);
   const canAppearance = Boolean(canSetName || canSetColor);
+  const canClean = roomChat && room.can_clean_history === true;
+  const canDelete = roomChat && room.can_delete_room === true;
+  const [pinSaving, setPinSaving] = useState(false);
+  const [pinError, setPinError] = useState("");
+  async function togglePin() {
+    if (!onPin || pinSaving) return;
+    setPinSaving(true);
+    setPinError("");
+    try {
+      await onPin();
+    } catch (cause) {
+      setPinError(saveErrorMessage(cause));
+    } finally {
+      setPinSaving(false);
+    }
+  }
   const canExit =
     roomChat && (room.is_member ?? room.members.includes(state.username));
   const activePage =
@@ -575,10 +670,10 @@ export function ConversationInfo({
             activePage
               ? "Back to info"
               : onBackToRoom
-                ? "Back to room info"
+                ? "Back to Group Info"
                 : direct
                   ? "Close contact info"
-                  : "Close room info"
+                  : "Close Group Info"
           }
           onClick={activePage ? onBack : (onBackToRoom ?? onClose)}
         >
@@ -601,7 +696,7 @@ export function ConversationInfo({
                 ? "Media and Docs"
                 : direct
                   ? "Contact info"
-                  : "Room info"}
+                  : "Group Info"}
         </h1>
         {activePage && activePage !== "media" && (
           <button
@@ -711,7 +806,12 @@ export function ConversationInfo({
               {!activePage && <RecentMedia feed={media} onOpen={openMedia} />}
             </section>
           )}
-          {(onPin || canNotify || canAppearance || canExit) && (
+          {(onPin ||
+            canNotify ||
+            canAppearance ||
+            canExit ||
+            canDelete ||
+            canClean) && (
             <section class="conversation-info-group">
               <h3>Settings</h3>
               <div class="conversation-settings-rows">
@@ -720,7 +820,12 @@ export function ConversationInfo({
                     class="conversation-settings-row"
                     type="button"
                     aria-pressed={pinned}
-                    onClick={onPin}
+                    disabled={pinSaving}
+                    onClick={() => {
+                      togglePin().catch((cause: unknown) =>
+                        setPinError(saveErrorMessage(cause)),
+                      );
+                    }}
                   >
                     <ChatActionIcon kind="pin" />
                     <span>Pin in chats</span>
@@ -752,13 +857,23 @@ export function ConversationInfo({
                   </button>
                 )}
               </div>
-              {canExit && (
-                <ExitGroup
-                  room={room}
-                  username={state.username}
-
-                  onExit={onExit}
-                />
+              {pinError && (
+                <p class="account-error" role="alert">
+                  {pinError}
+                </p>
+              )}
+              {(canClean || canExit || canDelete) && (
+                <div class="conversation-settings-exit">
+                  {canClean && <ClearChat room={room} />}
+                  {canExit && (
+                    <ExitGroup
+                      room={room}
+                      username={state.username}
+                      onExit={onExit}
+                    />
+                  )}
+                  {canDelete && <DeleteGroup room={room} onExit={onExit} />}
+                </div>
               )}
             </section>
           )}

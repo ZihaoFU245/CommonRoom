@@ -400,3 +400,20 @@ test("snapshot validation bounds rooms, aggregate messages, nesting and strings"
 test("empty targeted media invalidations are rejected", () => {
   assert.equal(parseFrame(JSON.stringify({ kind: "media", ids: [] })), null);
 });
+
+test("room cleanup capability accepts only server booleans", () => {
+  for (const can_clean_history of [true, false])
+    assert.ok(
+      isSnapshot({
+        ...snapshot,
+        rooms: [{ ...snapshot.rooms[0], can_clean_history }],
+      }),
+    );
+  assert.equal(
+    isSnapshot({
+      ...snapshot,
+      rooms: [{ ...snapshot.rooms[0], can_clean_history: "true" }],
+    }),
+    false,
+  );
+});

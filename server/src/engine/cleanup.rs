@@ -13,6 +13,25 @@ pub(crate) struct CleanupPlan {
     targets: Vec<(Scope, usize, usize)>,
 }
 impl CleanupPlan {
+    pub(crate) fn cutoff(&self) -> u64 {
+        self.cutoff
+    }
+    pub(crate) fn totals(&self) -> (usize, usize) {
+        self.targets
+            .iter()
+            .fold((0, 0), |(messages, references), (_, m, r)| {
+                (messages + m, references + r)
+            })
+    }
+    /// A signed, revision-checked room preview supplies these frozen values.
+    pub(crate) fn confirm_room_preview(&mut self, cutoff: u64, messages: usize, references: usize) {
+        self.cutoff = cutoff;
+        self.preview = false;
+        if let Some((_, count, attachments)) = self.targets.first_mut() {
+            *count = messages;
+            *attachments = references;
+        }
+    }
     pub(crate) fn report(&self) -> String {
         let messages: usize = self.targets.iter().map(|(_, count, _)| count).sum();
         let references: usize = self.targets.iter().map(|(_, _, count)| count).sum();
@@ -193,6 +212,29 @@ impl Engine {
             history: self.history_store().clone(),
             targets: targets.into_iter().map(|scope| (scope, 0, 0)).collect(),
         })
+    }
+    pub(crate) fn prepare_room_cleanup(
+        &self,
+        user: &str,
+        room_id: &str,
+        age: &str,
+    ) -> Result<CleanupPlan, EngineError> {
+        if age != "-1" {
+            parse_age(age)?;
+        }
+        let room = self
+            .data
+            .rooms
+            .iter()
+            .find(|(_, room)| room.id == room_id)
+            .map(|(name, _)| name)
+            .ok_or_else(|| EngineError::NotFound("Room not found.".into()))?;
+        self.require(
+            Some(user),
+            &Scope::Room(room_id.into()),
+            authorization::Action::Read,
+        )?;
+        self.prepare_browser_cleanup(user, Some(room), &format!("/clean {age} #{room} --dry-run"))
     }
     pub(crate) fn prepare_browser_cleanup(
         &self,

@@ -13,7 +13,7 @@ All paths are relative to the configured `base_url`. Nginx serves web assets and
 | `GET /api/history?view=...` | View + sequence cursors/range + limit | `{view,messages,revision,has_before,has_after,name_colors}` |
 | `POST /api/read` | `{view,through}` | `{ok:true}`; targeted read update if cursor advanced |
 | `POST /api/displayname` | `{value:string|null,room?:string|null}` | `{ok:true,sync}`; self only; omit room for global default; stable room ID requires own/any displayname permission |
-| `POST /api/preferences` | `{values:{key:string|null},initialize?:boolean,reset_notification_filters?:boolean}` | `{values,sync}`; validated own-account settings; initialization fills only absent keys, normal updates patch/unset; reset requires empty values and clears account filter overrides and bot-filter preferences; private metadata notice after commit |
+| `POST /api/preferences` | `{values:{key:string|null},initialize?:boolean,reset_notification_filters?:boolean,pin_contact?:string}` | `{values,sync}`; validated own-account settings; initialization fills only absent keys, normal updates patch/unset; reset requires empty values and clears account filter overrides and bot-filter preferences; private metadata notice after commit |
 | `GET /api/notifications/push` | — | `{public_key:string|null,installed:boolean}` for the current browser session |
 | `POST /api/notifications/push` | `{subscription:{endpoint,keys:{p256dh,auth}}|null}` | `{ok:true}`; attach or remove the current browser session's Web Push subscription |
 | `POST /api/color` | `{color,room?}` (palette name or `null`; stable room ID or `null` for `@global`) | `{ok:true}`; own account only; root needs no color grant, room requires `w:account.color.own` or `w:account.color.any`; metadata notice on change |
@@ -189,17 +189,41 @@ Room views contain stable `id`, `name`, `owner`, effective `permissions`, permit
 which views/messages/unread metadata appear; member lists have a separate grant.
 Room views also report `is_member` for the current viewer independently of the
 member list and `can_mention_all` for composer completion. They also report
-`can_add_members`, `can_kick_members`, `can_rename_room`, and
-`can_leave_room` for the room update API. Adding members also requires
-participant delegation rights. Leaving requires membership and is unavailable
+`can_add_members`, `can_kick_members`, `can_rename_room`,
+`can_leave_room`, and `can_delete_room` for the room update API.
+`can_clean_history` includes the `/clean` command grant, cleanup action grant,
+and effective age policy; it is false when cleanup is disabled.
+Adding members also requires participant delegation rights. Leaving requires membership and is unavailable
 to the owner. Private views report false for room management capabilities.
 
 `POST /api/rooms/{id}` accepts `{"action":"add","username":"bob"}`,
 `{"action":"kick","username":"bob"}`, `{"action":"rename","name":"support"}`,
-or `{"action":"leave"}`. The ID is the stable room ID from the snapshot.
+`{"action":"leave"}`, or `{"action":"delete"}`. The ID is the stable room ID from the snapshot.
 The server checks current permissions for every request. Kick and Leave
-preserve the current ownership requirement. A successful response is
+preserve the current ownership requirement. Delete requires `x:room.delete`,
+removes the group and its retained history for everyone, and uses the same atomic
+cleanup as `/room delete`. A successful response is
 `{"ok":true}`. Room state changes arrive through the normal snapshot update.
+`POST /api/rooms/{id}/cleanup` is a room-only, preview-first history cleanup API.
+`{"action":"preview","age":"7d"}` returns `{preview,cutoff,messages,attachments}`.
+A positive age accepts the `/clean` duration syntax; `-1` selects all history
+and returns a null cutoff. Nothing is changed by a preview. The opaque preview
+expires after five minutes and binds the caller, server instance, stable room ID,
+cutoff, message/attachment counts, and content revision.
+`{"action":"clear","preview":"..."}` deletes the reviewed match and returns
+`{ok:true}`. Clear rechecks the session, read access, `/clean`, `x:history.clean`,
+and `history.clean_min_age`. Changed history, expired/altered previews, or a token
+from another account/room require a new preview. The cutoff stays fixed rather
+than advancing with the clock. Deletion, attachment-reference cleanup, and audit
+commit atomically through the existing history-cleanup path.
+
+`POST /api/preferences` also accepts `{"values":{},"pin_contact":"alice"}`
+as a separate request. It starts an empty private conversation if needed and saves
+the caller’s pin atomically, including self conversations. The target must be an
+active visible contact. New chats require `w:private.create`; all pins require
+private read access. No message is sent. The response is the normal preference
+values/sync response.
+
 `private_access` maps ordinary private views to stable IDs and exact effective
 permissions/command lists. `private_permissions` and `private_commands` provide
 the defaults for starting a new pair.

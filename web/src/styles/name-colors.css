@@ -296,3 +296,10 @@
   grid-column: 1 / -1;
   margin: 0;
 }
+
+/* Viewport overlays escape both scrolling settings panels and modal bounds. */
+.name-scope-options[data-viewport] {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+}

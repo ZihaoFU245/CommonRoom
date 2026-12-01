@@ -1034,16 +1034,28 @@ export async function conversationNavigationRegressions() {
           can_kick_members: true,
           can_rename_room: true,
           can_leave_room: false,
+          can_delete_room: true,
+          can_clean_history: true,
           display_names: { bob: "Room Bob" },
           permissions: [
             "r:member.list",
             "x:member.add",
             "x:member.remove",
             "x:room.rename",
+            "x:history.clean",
             "w:account.color.own",
             "w:account.displayname.own",
           ],
-          commands: [],
+          commands: [
+            {
+              name: "/clean",
+              usage: "/clean age scope",
+              description: "Clear history",
+              section: "rooms",
+              admin: false,
+              console: false,
+            },
+          ],
           members: ["bob", "alice"],
           messages: [],
           is_member: true,
@@ -1077,6 +1089,46 @@ export async function conversationNavigationRegressions() {
     };
     await connectPreferences("conversation-info-fixture", save);
     api.preferences = save;
+    const originalPinContact = api.pinContact;
+    api.pinContact = async (peer) => {
+      check(peer === "alice", "contact pin targets your own account");
+      const selfId = "a52ccfb9-0459-4638-858f-7c316b3ee819";
+      const result = await save({ [`pinned.${selfId}`]: "1" }, false);
+      snapshot = {
+        ...state,
+        preferences: result.values,
+        private_peers: ["bob", "alice"],
+        private_access: {
+          ...state.private_access,
+          "@direct:alice": { id: selfId, permissions: [], commands: [] },
+        },
+      };
+      socket.receive(snapshot);
+      return result;
+    };
+    const originalPreviewCleanup = api.previewRoomCleanup;
+    const originalClearHistory = api.clearRoomHistory;
+    const cleanupPreviews = [];
+    const cleanups = [];
+    let cleanupError;
+    api.previewRoomCleanup = async (id, age) => {
+      cleanupPreviews.push({ id, age });
+      return {
+        preview: `preview-${cleanupPreviews.length}`,
+        cutoff: age === "-1" ? null : 1700000000,
+        messages: 3,
+        attachments: 1,
+      };
+    };
+    api.clearRoomHistory = async (id, preview) => {
+      cleanups.push({ id, preview });
+      if (cleanupError) {
+        const error = cleanupError;
+        cleanupError = undefined;
+        throw error;
+      }
+      return { ok: true };
+    };
     const originalUpdateRoom = api.updateRoom;
     const roomUpdates = [];
     api.updateRoom = async (id, update) => {
@@ -1127,7 +1179,7 @@ export async function conversationNavigationRegressions() {
         (button) => button.textContent.trim() === label,
       );
     const overview = () =>
-      pane()?.querySelector("h1")?.textContent === "Room info";
+      pane()?.querySelector("h1")?.textContent === "Group Info";
     const contactInfo = () =>
       pane()?.querySelector("h1")?.textContent === "Contact info";
     const memberContact = (name) =>
@@ -1177,13 +1229,13 @@ export async function conversationNavigationRegressions() {
         () => pane() && document.activeElement === pane().querySelector("h1"),
       );
       const infoClose = pane().querySelector(
-        'button[aria-label="Close room info"]',
+        'button[aria-label="Close Group Info"]',
       );
       check(
         onHeaderCenter(infoClose) &&
           onHeaderCenter(pane().querySelector("h1")) &&
           (!navigationToggle || onHeaderCenter(navigationToggle)),
-        `opening Room info keeps the controls on the chat header center line (${chatHeaderCenter}, ${centerY(infoClose)}, ${centerY(pane().querySelector("h1"))}, ${navigationToggle ? centerY(navigationToggle) : "mobile"})`,
+        `opening Group Info keeps the controls on the chat header center line (${chatHeaderCenter}, ${centerY(infoClose)}, ${centerY(pane().querySelector("h1"))}, ${navigationToggle ? centerY(navigationToggle) : "mobile"})`,
       );
       check(
         tests.querySelector("main.conversation").inert,
@@ -1408,7 +1460,7 @@ export async function conversationNavigationRegressions() {
               : "none"),
           "wide Info slides in when motion is enabled",
         );
-        pane().querySelector('button[aria-label="Close room info"]').click();
+        pane().querySelector('button[aria-label="Close Group Info"]').click();
         await until(() => !pane());
         shell.style.inlineSize = "760px";
         if (!sidebarWasOpen) navigationToggle.click();
@@ -1428,7 +1480,7 @@ export async function conversationNavigationRegressions() {
       check(
         parseFloat(getComputedStyle(contactHero).paddingBlockStart) ===
           roomPadding && roomPadding <= 28,
-        "Room info and Contact info share the compact top padding",
+        "Group Info and Contact info share the compact top padding",
       );
       const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
       let copied;
@@ -1482,11 +1534,11 @@ export async function conversationNavigationRegressions() {
       await until(replies);
       pane().querySelector('button[aria-label="Back to info"]').click();
       await until(contactInfo);
-      pane().querySelector('button[aria-label="Back to room info"]').click();
+      pane().querySelector('button[aria-label="Back to Group Info"]').click();
       await until(overview);
       check(
         document.activeElement === memberContact("bob"),
-        "Back to room info restores focus to the member row",
+        "Back to Group Info restores focus to the member row",
       );
       history.forward();
       await until(contactInfo);
@@ -1497,8 +1549,16 @@ export async function conversationNavigationRegressions() {
       check(
         pane().querySelector("h2")?.textContent === "Alice everywhere" &&
           !row("Notifications") &&
-          !row("Pin in chats"),
+          row("Pin in chats"),
         "your own contact opens without requiring an existing direct chat",
+      );
+      row("Pin in chats").click();
+      await until(
+        () => row("Pin in chats")?.getAttribute("aria-pressed") === "true",
+      );
+      check(
+        !frames.some(({ text }) => text && !text.startsWith("/")),
+        "self pin sends no message",
       );
       history.back();
       await until(overview);
@@ -1944,19 +2004,117 @@ export async function conversationNavigationRegressions() {
         "the reset follows and clears the pending save",
       );
       const filterKey = `notification.${roomId}`;
+      async function checkUnclippedPicker(fallback) {
+        const nativeShow = HTMLElement.prototype.showPopover;
+        if (fallback) HTMLElement.prototype.showPopover = undefined;
+        try {
+          row("Add filter rule").click();
+          await until(managementDialog);
+          const control = () =>
+            managementDialog().querySelector('[aria-haspopup="listbox"]');
+          const popup = () =>
+            managementDialog().querySelector('[role="listbox"]:not([inert])');
+          control().click();
+          await until(popup);
+          [...popup().querySelectorAll('[role="option"]')]
+            .find((item) => item.textContent.trim() === "Replies to you")
+            .click();
+          await until(() => !managementDialog().querySelector("input"));
+          control().click();
+          await until(
+            () =>
+              popup()?.getBoundingClientRect().height >
+              Math.min(250, innerHeight / 2),
+          );
+          await until(
+            () =>
+              !popup()
+                .getAnimations()
+                .some((animation) => animation.playState === "running"),
+          );
+          const bounds = popup().getBoundingClientRect();
+          const modal = managementDialog().getBoundingClientRect();
+          check(
+            bounds.top < modal.top || bounds.bottom > modal.bottom,
+            "the picker can extend beyond a small dialog",
+          );
+          check(
+            bounds.top >= 0 &&
+              bounds.bottom <= innerHeight &&
+              bounds.left >= 0 &&
+              bounds.right <= innerWidth,
+            "picker remains within the viewport",
+          );
+          popup().dispatchEvent(
+            new KeyboardEvent("keydown", { key: "End", bubbles: true }),
+          );
+          await until(
+            () => document.activeElement?.textContent.trim() === "No messages",
+          );
+          const last = document.activeElement.getBoundingClientRect();
+          check(
+            document.activeElement.contains(
+              document.elementFromPoint(
+                last.left + last.width / 2,
+                last.top + last.height / 2,
+              ),
+            ),
+            `the final option is reachable outside the dialog (fallback=${fallback}, trigger=${JSON.stringify(control().getBoundingClientRect().toJSON())}, modal=${JSON.stringify(managementDialog().getBoundingClientRect().toJSON())}, bounds=${JSON.stringify(popup().getBoundingClientRect().toJSON())}, option=${JSON.stringify(last.toJSON())}, hit=${document.elementFromPoint(last.left + last.width / 2, last.top + last.height / 2)?.outerHTML.slice(0, 200)})`,
+          );
+          popup().dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+          );
+          await until(
+            () => control().getAttribute("aria-expanded") === "false",
+          );
+          check(managementDialog().open, "Escape closes only the picker");
+          control().click();
+          await until(popup);
+          managementDialog().close();
+          await until(() => !managementDialog());
+          await until(
+            () => !pane().querySelector("[data-name-popup]:not([inert])"),
+          );
+          check(
+            !pane().querySelector("[popover]:popover-open"),
+            "closing the dialog dismisses its top-layer picker",
+          );
+        } finally {
+          HTMLElement.prototype.showPopover = nativeShow;
+        }
+      }
+      await checkUnclippedPicker(false);
+      await checkUnclippedPicker(true);
       async function addRule(type, actor, keyword) {
         row("Add filter rule").click();
         await until(managementDialog);
-        const match = managementDialog().querySelector("select");
-        match.value = type;
-        match.dispatchEvent(new Event("change", { bubbles: true }));
+        const choose = async (control, value) => {
+          control.click();
+          await until(() =>
+            managementDialog().querySelector('[role="listbox"]:not([inert])'),
+          );
+          const option = [
+            ...managementDialog().querySelectorAll(
+              '[role="listbox"]:not([inert]) [role="option"]',
+            ),
+          ].find((option) => option.textContent.trim() === value);
+          check(option, `themed picker offers ${value}`);
+          option.click();
+          await until(() => control.getAttribute("aria-expanded") === "false");
+        };
+        const labels = {
+          user_is: "From a user",
+          contains_media: "Contains an attachment",
+        };
+        await choose(
+          managementDialog().querySelector('[aria-haspopup="listbox"]'),
+          labels[type],
+        );
         if (actor) {
           const actorField = () =>
-            managementDialog().querySelector("select[required]");
+            managementDialog().querySelectorAll('[aria-haspopup="listbox"]')[1];
           await until(actorField);
-          const field = actorField();
-          field.value = actor;
-          field.dispatchEvent(new Event("change", { bubbles: true }));
+          await choose(actorField(), `@${actor}`);
         }
         if (keyword) {
           const input = managementDialog().querySelector('input[type="text"]');
@@ -2143,18 +2301,155 @@ export async function conversationNavigationRegressions() {
       );
       check(
         !frames.some(({ text }) => text?.startsWith("/room ")),
-        "Room info never sends a slash command",
+        "Group Info never sends a slash command",
       );
       socket.receive({ ...state, rooms: [] });
       await until(
         () =>
           !pane() && !new URLSearchParams(location.hash.slice(1)).has("info"),
       );
+      render(null, tests);
+      history.replaceState(null, "", "#room=alpha&info=1");
+      snapshot = state;
+      mount();
+      await until(overview);
+      await until(() => tests.querySelector(".connection.online"));
+      socket.receive({
+        ...state,
+        rooms: [{ ...state.rooms[0], can_clean_history: false }],
+      });
+      await until(() => !row("Clear chat"));
+      check(
+        row("Exit group") && row("Delete this Group"),
+        "disabled cleanup policy hides only Clear chat even when grants remain",
+      );
+      socket.receive(state);
+      await until(() => row("Clear chat"));
+      const actionRows = [
+        ...pane().querySelectorAll(
+          ".conversation-settings-exit .conversation-settings-row",
+        ),
+      ];
+      check(
+        actionRows.map((row) => row.textContent.trim()).join("|") ===
+          "Clear chat|Exit group|Delete this Group",
+        "group actions have the requested order in one section",
+      );
+      check(
+        getComputedStyle(row("Delete this Group").querySelector("svg"))
+          .color === getComputedStyle(row("Delete this Group")).color,
+        "delete icon uses the danger color",
+      );
+      const cleanupDialog = () =>
+        pane().querySelector(".conversation-cleanup-dialog[open]");
+      const cleanupButton = (text) =>
+        [...cleanupDialog().querySelectorAll("button")].find(
+          (button) => button.textContent.trim() === text,
+        );
+      row("Clear chat").click();
+      await until(cleanupDialog);
+      check(
+        cleanupButton("Clear messages").disabled,
+        "clearing is unavailable before matching",
+      );
+      cleanupButton("Cancel").click();
+      await until(() => !cleanupDialog());
+      check(
+        !cleanupPreviews.length && !cleanups.length,
+        "cancelling clear sends no request",
+      );
+      row("Clear chat").click();
+      await until(cleanupDialog);
+      cleanupButton("Match messages").click();
+      await until(
+        () => !cleanupButton("Clear messages").disabled,
+        () =>
+          JSON.stringify({
+            cleanupPreviews,
+            text: cleanupDialog()?.textContent,
+          }),
+      );
+      check(
+        cleanupPreviews[0].id === roomId &&
+          cleanupPreviews[0].age === "7d" &&
+          cleanupDialog().textContent.includes("3 messages match"),
+        "dry run matches the selected room and age",
+      );
+      const age = cleanupDialog().querySelector('input[type="number"]');
+      age.value = "14";
+      age.dispatchEvent(new Event("input", { bubbles: true }));
+      await until(() => cleanupButton("Clear messages").disabled);
+      cleanupButton("Match messages").click();
+      await until(
+        () => !cleanupButton("Clear messages").disabled,
+        () =>
+          JSON.stringify({
+            cleanupPreviews,
+            text: cleanupDialog()?.textContent,
+          }),
+      );
+      check(
+        cleanupPreviews[1].age === "14d",
+        "changing the age requires a new match",
+      );
+      cleanupError = new Error("Chat changed. Match messages again.");
+      cleanupButton("Clear messages").click();
+      await until(() => cleanupDialog().querySelector('[role="alert"]'));
+      check(
+        cleanupButton("Clear messages").disabled &&
+          cleanups[0].preview === "preview-2",
+        "a stale preview forces another match",
+      );
+      cleanupButton("Match messages").click();
+      await until(
+        () => !cleanupButton("Clear messages").disabled,
+        () =>
+          JSON.stringify({
+            cleanupPreviews,
+            text: cleanupDialog()?.textContent,
+          }),
+      );
+      cleanupButton("Clear messages").click();
+      await until(() => !cleanupDialog());
+      check(
+        cleanups[1].id === roomId &&
+          cleanups[1].preview === "preview-3" &&
+          pane().textContent.includes("Cleared 3 messages."),
+        "clear uses only the reviewed preview and reports success",
+      );
+      const deleteDialog = () =>
+        pane().querySelector(".conversation-delete-confirmation");
+      row("Delete this Group").click();
+      await until(() => deleteDialog().open);
+      check(
+        document.activeElement.value === "cancel",
+        "delete initially focuses Cancel",
+      );
+      deleteDialog().querySelector('[value="cancel"]').click();
+      await until(() => !deleteDialog().open);
+      check(
+        !roomUpdates.some(({ action }) => action === "delete"),
+        "cancelling never deletes the group",
+      );
+      check(
+        document.activeElement === row("Delete this Group"),
+        "cancel restores delete trigger focus",
+      );
+      row("Delete this Group").click();
+      deleteDialog().querySelector('[value="delete"]').click();
+      await until(() =>
+        roomUpdates.some(
+          ({ id, action }) => id === roomId && action === "delete",
+        ),
+      );
     } finally {
       render(null, tests);
       window.WebSocket = Socket;
       api.attachmentShares = originalMedia;
       api.updateRoom = originalUpdateRoom;
+      api.previewRoomCleanup = originalPreviewCleanup;
+      api.clearRoomHistory = originalClearHistory;
+      api.pinContact = originalPinContact;
       api.setDisplayName = originalSetDisplayName;
       api.color = originalColor;
       history.replaceState(null, "", url);

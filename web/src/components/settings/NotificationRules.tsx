@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from "preact/hooks";
 import { errorMessage } from "../../api/protocol.ts";
 import { focusControl } from "../../features/preferences/inputFocus.ts";
+import { ScopePicker } from "./ScopePicker.tsx";
 import { PickerIcon } from "../PickerIcon.tsx";
 
 const matchers = [
@@ -28,6 +29,8 @@ export function NotificationRules({
   const dialog = useRef<HTMLDialogElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const title = useId();
+  const matchId = useId();
+  const actorId = useId();
   const [type, setType] = useState("user_is");
   const [actor, setActor] = useState("");
   const [keyword, setKeyword] = useState("");
@@ -48,7 +51,10 @@ export function NotificationRules({
     if (!available || saving) return;
     setFormError("");
     const phrase = keyword.trim();
-    if ((user || role) && !actor) return;
+    if ((user || role) && !actor) {
+      setFormError(`Choose ${role ? "a role" : "a user"}.`);
+      return;
+    }
     if (
       (needsKeyword && !phrase) ||
       /[;\p{Cc}]/u.test(phrase) ||
@@ -183,40 +189,52 @@ export function NotificationRules({
           }}
         >
           <fieldset class="conversation-rule-fields" disabled={saving}>
-            <label>
-              Match
-              <select
-                value={type}
-                onChange={(event) => {
-                  setType(event.currentTarget.value);
+            <div class="conversation-rule-field">
+              <label id={`${matchId}-label`} for={matchId}>
+                Match
+              </label>
+              <ScopePicker
+                id={matchId}
+                label="Match"
+                labelId={`${matchId}-label`}
+                scopes={matchers.map(([id, label]) => ({ id, label }))}
+                selected={{
+                  id: type,
+                  label: matchers.find(([id]) => id === type)?.[1] ?? type,
+                }}
+                saving={saving}
+                onChoose={(value) => {
+                  if (!value) return;
+                  setType(value);
                   setActor("");
                   setKeyword("");
                 }}
-              >
-                {matchers.map(([key, label]) => (
-                  <option key={key} value={key}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
+              />
+            </div>
             {(user || role) && (
-              <label>
-                {role ? "Actor role" : "Actor"}
-                <select
-                  key={role ? "role" : "user"}
-                  value={actor}
-                  required
-                  onChange={(event) => setActor(event.currentTarget.value)}
-                >
-                  <option value="">Choose {role ? "a role" : "a user"}</option>
-                  {(role ? ["user", "admin", "su"] : users).map((name) => (
-                    <option key={name} value={name}>
-                      {role ? name : `@${name}`}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div class="conversation-rule-field" key={role ? "role" : "user"}>
+                <label id={`${actorId}-label`} for={actorId}>
+                  {role ? "Actor role" : "Actor"}
+                </label>
+                <ScopePicker
+                  id={actorId}
+                  label={role ? "Actor role" : "Actor"}
+                  labelId={`${actorId}-label`}
+                  scopes={(role ? ["user", "admin", "su"] : users).map(
+                    (name) => ({ id: name, label: role ? name : `@${name}` }),
+                  )}
+                  selected={{
+                    id: actor,
+                    label: actor
+                      ? role
+                        ? actor
+                        : `@${actor}`
+                      : `Choose ${role ? "a role" : "a user"}`,
+                  }}
+                  saving={saving}
+                  onChoose={(value) => setActor(value ?? "")}
+                />
+              </div>
             )}
             {(user || role || needsKeyword) && (
               <label>
@@ -230,6 +248,13 @@ export function NotificationRules({
               </label>
             )}
           </fieldset>
+          {(user || role || needsKeyword) && (
+            <p class="account-summary">
+              {needsKeyword
+                ? "Keywords are case-sensitive."
+                : "Both the actor and keyword must match. Keywords are case-sensitive."}
+            </p>
+          )}
           {formError && (
             <p class="account-error" role="alert">
               {formError}

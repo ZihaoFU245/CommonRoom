@@ -1,3 +1,5 @@
+import type { AutoAnimationPlugin } from "@formkit/auto-animate";
+import { controlMotion } from "../../features/preferences/motion.ts";
 import { focusControl } from "../../features/preferences/inputFocus.ts";
 import { useEvent } from "../../hooks/useEvent.ts";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -22,15 +24,44 @@ export function Chevron() {
   );
 }
 
-export function useSettingsMenu() {
+// A closed dialog has zero-size measurements. Never replay those dimensions
+// onto the trigger when its viewport popup first opens.
+const popupMotion: AutoAnimationPlugin = (element, action) =>
+  new KeyframeEffect(
+    element,
+    action === "remain"
+      ? []
+      : action === "add"
+        ? [
+            { opacity: 0, transform: "scale(.98)" },
+            { opacity: 1, transform: "scale(1)" },
+          ]
+        : [{ opacity: 1 }, { opacity: 0 }],
+    {
+      ...controlMotion,
+      duration: action === "remain" ? 0 : controlMotion.duration,
+    },
+  );
+
+export function useSettingsMenu(viewportPopup = false) {
   const [open, setOpen] = useState(false);
-  const container = useSettingsMotion<HTMLDivElement>();
+  const container = useSettingsMotion<HTMLDivElement>(
+    viewportPopup ? popupMotion : undefined,
+  );
   const toggle = useRef<HTMLButtonElement>(null);
   const close = useEvent((restoreFocus = false) => {
-    // AutoAnimate retains exiting elements briefly; remove them from keyboard navigation.
-    container.current
-      ?.querySelector("[data-name-popup]:not([inert])")
-      ?.setAttribute("inert", "");
+    // AutoAnimate can retain an earlier exiting popup while a new one opens.
+    const panel = container.current?.querySelector<HTMLElement>(
+      "[data-name-popup]:not([inert])",
+    );
+    panel?.setAttribute("inert", "");
+    if (
+      viewportPopup &&
+      panel &&
+      typeof panel.hidePopover === "function" &&
+      panel.matches(":popover-open")
+    )
+      panel.hidePopover();
     setOpen(false);
     if (restoreFocus) focusControl(toggle.current);
   });
@@ -41,20 +72,51 @@ export function useSettingsMenu() {
       "[data-name-popup]:not([inert])",
     );
     const anchor = container.current?.getBoundingClientRect();
-    if (panel && anchor) {
-      const bounds = container.current
-        ?.closest(".settings-content, .conversation-info-scroll")
-        ?.getBoundingClientRect();
-      const below =
-        Math.min(bounds?.bottom ?? window.innerHeight, window.innerHeight) -
-        anchor.bottom -
-        6;
-      const above = anchor.top - Math.max(bounds?.top ?? 0, 0) - 6;
-      const upward =
-        panel.getBoundingClientRect().height > below && above > below;
+    const viewport = window.visualViewport;
+    const place = () => {
+      if (!panel) return;
+      const anchor = toggle.current?.getBoundingClientRect();
+      if (!anchor) return;
+      const bounds = viewportPopup
+        ? undefined
+        : container.current
+            ?.closest(".settings-content, .conversation-info-scroll")
+            ?.getBoundingClientRect();
+      const top = viewportPopup
+        ? (viewport?.offsetTop ?? 0) + 8
+        : Math.max(bounds?.top ?? 0, 0) + 6;
+      const bottom = viewportPopup
+        ? (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight) - 8
+        : Math.min(bounds?.bottom ?? innerHeight, innerHeight) - 6;
+      const below = bottom - anchor.bottom - 6;
+      const above = anchor.top - top - 6;
+      const upward = panel.scrollHeight > below && above > below;
       panel.dataset["side"] = upward ? "top" : "bottom";
-      panel.style.maxHeight = `${Math.max(80, Math.min(upward ? above : below, 256))}px`;
+      panel.style.maxHeight = `${Math.max(0, Math.min(upward ? above : below, viewportPopup ? 320 : 256))}px`;
+      if (viewportPopup) {
+        const left = (viewport?.offsetLeft ?? 0) + 8;
+        const width = Math.min(
+          anchor.width,
+          (viewport?.width ?? innerWidth) - 16,
+        );
+        panel.style.width = `${width}px`;
+        panel.style.left = `${Math.max(left, Math.min(anchor.left, left + (viewport?.width ?? innerWidth) - 16 - width))}px`;
+        panel.style.top = `${Math.max(top, upward ? anchor.top - 6 - panel.getBoundingClientRect().height : anchor.bottom + 6)}px`;
+      }
+    };
+    const dialog = container.current?.closest("dialog");
+    const overflow = dialog?.style.overflow;
+    if (panel && anchor && viewportPopup) {
+      panel.dataset["viewport"] = "";
+      if (typeof panel.showPopover === "function") {
+        panel.setAttribute("popover", "manual");
+        panel.showPopover();
+      } else if (dialog) {
+        // Chrome 114 fallback: a fixed descendant needs the dialog overflow visible.
+        dialog.style.overflow = "visible";
+      }
     }
+    place();
     const selected =
       panel?.querySelector<HTMLButtonElement>(
         '[aria-selected="true"], [aria-pressed="true"]',
@@ -72,13 +134,40 @@ export function useSettingsMenu() {
       )
         close();
     };
+    const scroll = (event: Event) => {
+      if (!(event.target instanceof Node) || !panel?.contains(event.target))
+        place();
+    };
+    if (viewportPopup) {
+      window.addEventListener("resize", place);
+      window.addEventListener("scroll", scroll, true);
+      viewport?.addEventListener("resize", place);
+      viewport?.addEventListener("scroll", place);
+    }
+    const dialogClose = () => {
+      // A queued close event can arrive after the dialog was reopened.
+      if (!dialog?.open) close();
+    };
+    dialog?.addEventListener("close", dialogClose);
     document.addEventListener("pointerdown", outside);
     document.addEventListener("focusin", outside);
     return () => {
+      dialog?.removeEventListener("close", dialogClose);
+      if (dialog && overflow !== undefined) dialog.style.overflow = overflow;
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", scroll, true);
+      viewport?.removeEventListener("resize", place);
+      viewport?.removeEventListener("scroll", place);
+      if (
+        panel &&
+        typeof panel.hidePopover === "function" &&
+        panel.matches(":popover-open")
+      )
+        panel.hidePopover();
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("focusin", outside);
     };
-  }, [open, close, container]);
+  }, [open, close, container, viewportPopup]);
   return {
     open,
     container,
@@ -110,7 +199,7 @@ export function ScopePicker({
   saving: boolean;
   onChoose: (id: string | null) => void;
 }) {
-  const menu = useSettingsMenu();
+  const menu = useSettingsMenu(true);
   const search = useRef({ text: "", time: 0 });
   return (
     <div class="name-color-control" ref={menu.container}>

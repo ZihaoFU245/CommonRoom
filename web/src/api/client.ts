@@ -6,6 +6,7 @@ import { metric } from "./clientMetricSchema.ts";
 import { mediaConfigCache } from "./mediaConfigCache.ts";
 import { serverBaseUrl } from "./server.ts";
 import type { PreferenceState } from "../features/preferences/account.ts";
+import { isCleanupPreview } from "./roomCleanup.ts";
 import { isCompletedAvatar } from "../features/preferences/avatar.ts";
 import { responseJson } from "./responseJson.ts";
 import { requestAbort } from "./requestAbort.ts";
@@ -221,6 +222,11 @@ export const api = {
   },
   preferences: (values: Record<string, string | null>, initialize: boolean) =>
     request("preferences", isPreferences, { values, initialize }),
+  pinContact: (username: string) =>
+    request("preferences", isPreferences, {
+      values: {},
+      pin_contact: username,
+    }),
   resetNotificationFilters: () =>
     request("preferences", isPreferences, {
       values: {},
@@ -237,12 +243,28 @@ export const api = {
       old_password: oldPassword,
       new_password: newPassword,
     }),
+  previewRoomCleanup: (id: string, age: string) =>
+    request(
+      `rooms/${encodeURIComponent(id)}/cleanup`,
+      isCleanupPreview,
+      { action: "preview", age },
+      undefined,
+      120000,
+    ),
+  clearRoomHistory: (id: string, preview: string) =>
+    request(
+      `rooms/${encodeURIComponent(id)}/cleanup`,
+      isOk,
+      { action: "clear", preview },
+      undefined,
+      120000,
+    ),
   updateRoom: (
     id: string,
     update:
       | { action: "add" | "kick"; username: string }
       | { action: "rename"; name: string }
-      | { action: "leave" },
+      | { action: "leave" | "delete" },
   ) => request(`rooms/${encodeURIComponent(id)}`, isOk, update),
   allocateAvatar: (size: number, signal: AbortSignal, uploadId: string) =>
     request(

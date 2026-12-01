@@ -46,6 +46,8 @@ export interface Room {
   can_kick_members?: boolean;
   can_rename_room?: boolean;
   can_leave_room?: boolean;
+  can_delete_room?: boolean;
+  can_clean_history?: boolean;
   messages: Message[];
   /** Room-scoped overrides of the snapshot's global `colors`. */
   colors?: Record<string, string>;
@@ -434,6 +436,10 @@ export const isSnapshot = (v: unknown): v is Snapshot =>
         typeof r.can_kick_members === "boolean") &&
       (r.can_rename_room === undefined ||
         typeof r.can_rename_room === "boolean") &&
+      (r.can_clean_history === undefined ||
+        typeof r.can_clean_history === "boolean") &&
+      (r.can_delete_room === undefined ||
+        typeof r.can_delete_room === "boolean") &&
       (r.can_leave_room === undefined ||
         typeof r.can_leave_room === "boolean") &&
       messages(r.messages) &&

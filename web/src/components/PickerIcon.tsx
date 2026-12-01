@@ -39,6 +39,9 @@ export function PickerIcon({ name }: { name: string }) {
     image: "M3 4h18v16H3zM3 16l5-5 4 4 3-3 6 6M15 8h.01",
     manage: "M4 7h16M4 17h16M9 4v6m6 4v6",
     upload: "M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5",
+    clear:
+      "M21 20H7l-4-4a2 2 0 0 1 0-3L13 3a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-9 9M8 8l8 8",
+    delete: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
     plus: "M12 5v14M5 12h14",
     owned: "m8 12 3 3 5-6M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z",
   };

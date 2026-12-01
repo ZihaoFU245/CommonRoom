@@ -9,6 +9,7 @@ pub(crate) enum RoomUpdate {
     Kick { username: String },
     Rename { name: String },
     Leave,
+    Delete,
 }
 
 pub(crate) enum MetadataPreparation {
@@ -213,6 +214,73 @@ impl Engine {
         result
     }
 
+    pub(crate) fn prepare_contact_pin(
+        &mut self,
+        user: &str,
+        peer: &str,
+    ) -> Result<Option<PendingMetadata>, EngineError> {
+        use authorization::{Action, Scope};
+        let visible = user == peer
+            || self.allows(Some(user), &Scope::Server, Action::Directory)
+            || self.data.rooms.values().any(|room| {
+                let rights = self.effective(Some(user), &Scope::Room(room.id.clone()));
+                rights.has(Action::Read)
+                    && rights.has(Action::Members)
+                    && room.members.contains(peer)
+            });
+        if !self.active(user) || !self.active(peer) || !visible {
+            return Err(EngineError::NotFound("Contact unavailable.".into()));
+        }
+        let key = private_key(user, peer);
+        let scope = self.private_scope(&key);
+        self.require(Some(user), &scope, Action::Read)?;
+        if !self.data.private.contains_key(&key) {
+            self.require(Some(user), &Scope::Server, Action::Direct)?;
+        }
+        let Scope::Private(id) = scope else {
+            return Err(EngineError::Internal("Invalid private scope.".into()));
+        };
+        let pin_key = format!("pinned.{id}");
+        let preferences = self.preferences(user);
+        if preferences
+            .get(&pin_key)
+            .is_some_and(|value| value != "false")
+        {
+            return Ok(None);
+        }
+        let position = preferences
+            .iter()
+            .filter(|(key, value)| key.starts_with("pinned.") && *value != "false")
+            .filter_map(|(_, value)| value.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let before = MetadataChange::keyed(
+            &self.data,
+            changes::DirtyKeys {
+                users: [user.to_owned()].into(),
+                private: [key.clone()].into(),
+                ..Default::default()
+            },
+        );
+        let result = (|| {
+            self.data
+                .private
+                .entry(key)
+                .or_insert(PrivateChat { id, revision: 0 });
+            if let Some(pending) = self.prepare_preferences(
+                user,
+                [(pin_key, Some(position.to_string()))].into(),
+                false,
+            )? {
+                pending.after.restore(&mut self.data);
+            }
+            self.capture_metadata(&before, vec![]).map(Some)
+        })();
+        before.restore(&mut self.data);
+        result
+    }
+
     pub(crate) fn prepare_room_update(
         &mut self,
         actor: &str,
@@ -246,13 +314,17 @@ impl Engine {
             let (_, before, old, new) = self.apply_room_rename(Some(actor), plan);
             (Ok(()), before, vec![(old, new)])
         } else {
-            let before = MetadataChange::keyed(
-                &self.data,
-                changes::DirtyKeys {
-                    rooms: [room.clone()].into(),
-                    ..Default::default()
-                },
-            );
+            let before = if matches!(&update, RoomUpdate::Delete) {
+                self.command_metadata_change(None, &["/rm", "room", &room])
+            } else {
+                MetadataChange::keyed(
+                    &self.data,
+                    changes::DirtyKeys {
+                        rooms: [room.clone()].into(),
+                        ..Default::default()
+                    },
+                )
+            };
             let result = match update {
                 RoomUpdate::Add { username } => {
                     self.change_room_member(Some(actor), &room, &username, true)
@@ -261,6 +333,7 @@ impl Engine {
                     self.change_room_member(Some(actor), &room, &username, false)
                 }
                 RoomUpdate::Leave => self.leave_room(actor, &room),
+                RoomUpdate::Delete => self.delete_room(Some(actor), &room),
                 RoomUpdate::Rename { .. } => {
                     Err(EngineError::Internal("Missing room rename plan.".into()))
                 }

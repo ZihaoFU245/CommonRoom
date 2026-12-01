@@ -10,6 +10,8 @@ pub(crate) struct Input {
     initialize: bool,
     #[serde(default)]
     reset_notification_filters: bool,
+    #[serde(default)]
+    pin_contact: Option<String>,
 }
 
 pub(crate) async fn set(
@@ -18,10 +20,14 @@ pub(crate) async fn set(
     Json(input): Json<Input>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     security::check_origin(&app, &headers)?;
-    if input.reset_notification_filters && (input.initialize || !input.values.is_empty()) {
+    if (input.reset_notification_filters || input.pin_contact.is_some())
+        && (input.initialize
+            || !input.values.is_empty()
+            || (input.reset_notification_filters && input.pin_contact.is_some()))
+    {
         return Err(error(
             StatusCode::BAD_REQUEST,
-            "Reset notification filters in a separate request.",
+            "Update notification filters or contact pins in a separate request.",
         ));
     }
     let permit = app.io_permit()?;
@@ -32,6 +38,9 @@ pub(crate) async fn set(
             let identity = identity.clone();
             move |engine| -> Result<_, ApiError> {
                 media::verify_identity(&identity, engine)?;
+                if let Some(peer) = input.pin_contact {
+                    return Ok(engine.prepare_contact_pin(&identity.user, &peer)?);
+                }
                 let values = if input.reset_notification_filters {
                     engine.preferences(&identity.user).into_keys()
                         .filter(|key| key.starts_with("notification.") || key.starts_with("notification_"))

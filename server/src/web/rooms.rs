@@ -72,7 +72,9 @@ mod tests {
         assert_eq!(caps["can_leave_room"], true);
         assert_eq!(caps["can_add_members"], false);
         assert_eq!(caps["can_rename_room"], false);
+        assert_eq!(caps["can_delete_room"], false);
         for update in [
+            json!({"action":"delete"}),
             json!({"action":"add", "username":"carol"}),
             json!({"action":"rename", "name":"new-lobby"}),
         ] {
@@ -112,5 +114,49 @@ mod tests {
         let current = &engine.data.rooms["new-lobby"];
         assert_eq!(current.id, room);
         assert_eq!(current.members.iter().collect::<Vec<_>>(), vec!["alice"]);
+    }
+    #[tokio::test]
+    async fn room_delete_removes_history_and_scoped_metadata_and_rechecks_grants() {
+        let app = app(Engine::open(std::path::Path::new(":memory:")).unwrap());
+        let room = {
+            let mut engine = app.engine().unwrap();
+            engine
+                .execute(Some("alice"), None, "/room new disposable")
+                .unwrap();
+            engine
+                .execute(Some("alice"), None, "/room add bob #disposable")
+                .unwrap();
+            engine
+                .execute(Some("alice"), Some("disposable"), "history to delete")
+                .unwrap();
+            engine
+                .execute(None, None, "/user set bob test value #disposable")
+                .unwrap();
+            engine.data.rooms["disposable"].id.clone()
+        };
+        let path = format!("/api/rooms/{room}");
+        let (_, snapshot) = request(&app, "alice", "GET", "/api/me", json!(null)).await;
+        assert_eq!(
+            snapshot["rooms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == room)
+                .unwrap()["can_delete_room"],
+            true
+        );
+        assert_eq!(
+            request(&app, "bob", "POST", &path, json!({"action":"delete"}))
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, body) =
+            request(&app, "alice", "POST", &path, json!({"action":"delete"})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let engine = app.engine_read().unwrap();
+        assert!(!engine.data.rooms.contains_key("disposable"));
+        assert!(!engine.data.users["bob"].metadata.contains_key(&room));
+        assert!(engine.history("alice", "disposable").is_err());
     }
 }

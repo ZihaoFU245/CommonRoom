@@ -16,6 +16,7 @@ pub(crate) mod principal;
 mod profiles;
 mod query_commands;
 mod revalidation;
+mod room_cleanup;
 mod rooms;
 pub(crate) use error::{ApiError, error};
 pub(crate) mod bot_commands;
@@ -286,6 +287,7 @@ pub fn router(app: App) -> Router {
         .route(path("/api/me"), get(auth::me))
         .route(path("/api/account"), post(account_updates::update))
         .route(path("/api/rooms/{id}"), post(rooms::update))
+        .route(path("/api/rooms/{id}/cleanup"), post(room_cleanup::update))
         .route(path("/api/session"), get(auth::session_status))
         .route(path("/api/history"), get(history::history))
         .route(path("/api/read"), post(history::read))

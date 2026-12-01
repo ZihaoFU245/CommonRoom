@@ -258,7 +258,7 @@ The panel grows up to 760px wide while keeping at least 360px of chat visible.
 The dimmed chat can still scroll. Click it or use the close button to slide
 Info away. Smaller chat columns show Info as a full page. Rooms show member
 rows and role badges when the member list is available. Select a member’s row to
-open Contact info, then use Back to room info to return to the member list.
+open Contact info, then use Back to Group Info to return to the member list.
 Use Message in Contact info or the member row’s chevron to open a private chat,
 including with your own account. Select the @username in Contact info to copy it.
 The pen icon renames
@@ -266,13 +266,25 @@ the room when permitted. Select a private peer’s photo to enlarge it. Medias s
 recent attachments. Select a preview to open it, download it, or jump to the
 message that shared it. Media and Docs opens the full Media gallery and Docs
 list. Info also provides Settings rows for pinning and the conversation’s Notifications
-and Appearance pages where available. A contact can be pinned once it has an
-entry in the chat list. In Notifications, use the header reset
+and Appearance pages where available. Pin in chats is also available on contact profiles, including your own.
+Pinning before the first message creates an empty private conversation and
+saves its pin in one transaction; it sends no message. In Notifications, use the header reset
 button and confirm to restore the conversation's global defaults. In Appearance,
 use the pen to edit your room display name or name color, then use the checkmark
 to save. The Appearance header reset restores your global defaults for those
 settings. Room members can confirm Exit group after
-transferring ownership if they own the room. Browser Back and Forward restore the
+transferring ownership if they own the room. Users with room deletion permission
+(including owners) can choose Delete this Group and confirm permanent deletion
+of the group and its history for everyone. Group Info places Clear chat, Exit group,
+and Delete this Group together in that order, showing only permitted actions. Clear chat follows the server’s
+`can_clean_history` capability, including whether the age policy disables cleanup.
+Clear chat uses the existing cleanup grants and age limits: choose hours, days,
+weeks, or all history, then Match messages to run a read-only preview. Changing
+the range invalidates the preview. Clear messages is enabled only for a nonempty
+match and deletes exactly that preview after confirmation; chat changes require
+matching again. Filter dropdowns use viewport-positioned overlays so they can
+extend beyond a small dialog without clipping, with keyboard and reduced-motion
+support. Browser Back and Forward restore the
 chat, info page, and settings subpages.
 Rooms and private chats share one list. Chats with unread messages appear
 first below any pinned chats, ordered by their latest message sequence.
