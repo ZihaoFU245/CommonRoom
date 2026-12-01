@@ -70,6 +70,15 @@ export function savedPreferences(
 ): Readonly<Record<string, string>> {
   return active?.state.values ?? fallback;
 }
+/** Include edits waiting for transport so rapid actions use the latest choice. */
+export function currentPreferences(
+  fallback: Readonly<Record<string, string>> = {},
+): Readonly<Record<string, string>> {
+  return active
+    ? { ...active.state.values, ...active.sending, ...active.pending }
+    : fallback;
+}
+
 export async function saveAccountPreferences(
   save: () => Promise<PreferenceState>,
 ): Promise<void> {
@@ -251,10 +260,11 @@ export async function connectPreferences(
   transport: Transport,
   initial?: PreferenceState,
   background = false,
+  imported: Record<string, string> = {},
 ): Promise<PreferenceState> {
   disconnectPreferences();
   const attempt = generation;
-  const local = localValues();
+  const local = { ...localValues(), ...imported };
   const cached = readStorageJson(cacheKey(id));
   if (typeof cached === "object" && cached !== null) {
     for (const [key, value] of Object.entries(cached)) {
@@ -262,14 +272,27 @@ export async function connectPreferences(
         local[key] = value;
     }
   }
+  // Bound migration batches to the browser API's 4 KiB request body budget.
+  const seed = async (): Promise<PreferenceState> => {
+    const entries = Object.entries(local);
+    let result: PreferenceState | undefined;
+    for (let offset = 0; offset < entries.length; offset += 32) {
+      if (attempt !== generation)
+        throw new Error("Settings session changed. Please sign in again.");
+      result = await transport(
+        Object.fromEntries(entries.slice(offset, offset + 32)),
+        true,
+      );
+    }
+    if (!result) throw new Error("Settings could not initialize.");
+    return result;
+  };
   const needsSeed =
     !initial ||
     Object.keys(local).some((key) => !Object.hasOwn(initial.values, key));
   const seedInBackground = background && initial !== undefined && needsSeed;
   const state =
-    initial && (!needsSeed || seedInBackground)
-      ? initial
-      : await transport(local, true);
+    initial && (!needsSeed || seedInBackground) ? initial : await seed();
   if (attempt !== generation)
     throw new Error("Settings session changed. Please sign in again.");
   active = {
@@ -285,7 +308,7 @@ export async function connectPreferences(
   cache();
   notify();
   if (seedInBackground) {
-    void transport(local, true)
+    void seed()
       .then(
         (seeded) => {
           if (active === session) receivePreferences(seeded);

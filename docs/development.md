@@ -276,6 +276,9 @@ transferring ownership if they own the room. Browser Back and Forward restore th
 chat, info page, and settings subpages.
 Rooms and private chats share one list. Chats with unread messages appear
 first below any pinned chats, ordered by their latest message sequence.
+Pins sync across devices through private account metadata, retaining their order
+and stable conversation identities. Existing local pins import on login without
+overwriting server choices; manual unread marks remain local to the browser.
 The remaining rooms and private chats share one alphabetical order by displayed name.
 Chats without messages follow the same alphabetical order.
 On mobile, a short chat list follows a downward swipe and settles back on

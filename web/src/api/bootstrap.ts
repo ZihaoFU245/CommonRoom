@@ -1,6 +1,7 @@
 import { api } from "./client.ts";
 import { loadNameColors } from "../features/preferences/formatting.ts";
 import { connectPreferences } from "../features/preferences/account.ts";
+import { legacyChatPins } from "../features/preferences/chatPins.ts";
 
 /** Mount from the first authorized response. Seed unset settings concurrently. */
 export async function loadInitialAccount() {
@@ -18,6 +19,7 @@ export async function loadInitialAccount() {
         ? { values: account.preferences, sync: account.sync }
         : undefined,
       true,
+      legacyChatPins(account),
     );
   }
   return account;

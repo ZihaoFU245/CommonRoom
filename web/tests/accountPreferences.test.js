@@ -11,7 +11,9 @@ import {
   subscribePreferences,
   queueAccountPreferenceSave,
   optimisticPreferences,
+  currentPreferences,
 } from "../src/features/preferences/account.ts";
+import { legacyChatPins } from "../src/features/preferences/chatPins.ts";
 
 function fixture(t) {
   const saved = new Map();
@@ -48,6 +50,48 @@ function cloud() {
     return { values: { ...values }, sync: { instance: "server", revision } };
   };
 }
+
+test("legacy pins migrate in order using stable IDs and never restore a remote unpin", async (t) => {
+  const local = fixture(t);
+  // Server URL access is memoized by the application's server selector.
+  const { serverBaseUrl } = await import("../src/api/server.ts");
+  const previous = globalThis.document;
+  globalThis.document = { baseURI: "https://chat.example/" };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  });
+  const base = serverBaseUrl();
+  const snapshot = {
+    account_access: { id: "alice" },
+    rooms: [{ name: "renamed", id: "room-id" }],
+    private_access: { "@bob": { id: "private-id" } },
+  };
+  local.set(
+    `commonroom-chat-list:${JSON.stringify([base, "alice"])}`,
+    JSON.stringify({
+      pinned: ["@bob", "id:room-id", "gone", "renamed", 4],
+      unread: ["renamed"],
+    }),
+  );
+  const imported = legacyChatPins(snapshot);
+  assert.deepEqual(imported, {
+    "pinned.private-id": "0",
+    "pinned.room-id": "1",
+  });
+  const transport = cloud();
+  await transport({ "pinned.room-id": "false" }, false);
+  await connectPreferences("alice", transport, undefined, false, imported);
+  assert.equal(preferenceValue("pinned.room-id", ""), "false");
+  assert.equal(preferenceValue("pinned.private-id", ""), "0");
+  changePreference("pinned.private-id", "false");
+  assert.equal(currentPreferences()["pinned.private-id"], "false");
+  await flushPreferences();
+  disconnectPreferences();
+  local.clear();
+  await connectPreferences("alice", transport);
+  assert.equal(preferenceValue("pinned.private-id", ""), "false");
+});
 
 test("listener failures after acknowledgement do not retry committed preferences", async (t) => {
   fixture(t);

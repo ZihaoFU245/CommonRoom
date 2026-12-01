@@ -199,6 +199,10 @@ One `Arc<RwLock<Engine>>` permits simultaneous engine readers and serializes sho
   read leases. See [Media uploads](media-uploads.md) for lifetimes and
   revocation semantics.
 - `hooks/useConnection.ts` owns WebSocket lifetime, reconnect backoff, current snapshot, and HTTP resynchronization. Callback refs avoid stale state without reopening sockets on every render. Resume events share a 100ms debounce; reconnecting sockets supply their baseline without an extra resume HTTP snapshot. Hidden pages, disconnects and cleanup cancel queued resume work.
+- `hooks/useChatListPreferences.ts` combines server-backed pins with browser-local
+  manual unread marks. Pins use the account preference queue, private metadata
+  publication, and stable conversation IDs; `features/preferences/chatPins.ts`
+  resolves legacy local entries for fill-missing initialization during bootstrap.
 - `hooks/useHistory.ts` loads 100-message pages and keeps sliding conversation windows, rejecting stale responses.
 - `features/conversation/historyCache.ts` bounds each window to 1,000 messages/approximately 4 MiB and the shared browser history cache to 5,000 messages/16 MiB/32 views. Oldest views are evicted.
 - `hooks/useVirtualTimeline.ts` mounts the viewport plus eight rows of overscan, measures variable row heights and preserves a message anchor when pages move. Scroll position stays in a ref; scrolling schedules a render only when the mounted window or viewport height changes. Size/entry changes still recompute the window using the latest position. History anchoring captures the scroll coordinate before DOM commit, so a shorter replacement cannot use the browser's already-clamped offset as the old anchor. Resize callbacks reuse border-box observer sizes, with geometry fallbacks when unavailable; synchronous mount/edit and painted-position measurements remain explicit.

@@ -7,7 +7,13 @@ import {
 } from "preact/hooks";
 import { readStorageJson, writeStorage } from "../api/browserStorage.ts";
 import type { Snapshot } from "../api/protocol.ts";
-import { serverBaseUrl } from "../api/server.ts";
+import { chatListStorageKey } from "../features/preferences/chatPins.ts";
+import {
+  changePreference,
+  currentPreferences,
+  preferenceValue,
+  subscribePreferences,
+} from "../features/preferences/account.ts";
 import { useEvent } from "./useEvent.ts";
 
 type Flag = "pinned" | "unread";
@@ -26,7 +32,15 @@ function load(key: string): Preferences {
 }
 
 export function useChatListPreferences(state: Snapshot) {
-  const key = `commonroom-chat-list:${JSON.stringify([serverBaseUrl(), state.account_access.id])}`;
+  const key = chatListStorageKey(state.account_access.id);
+  const [cloud, setCloud] = useState(() =>
+    currentPreferences(state.preferences),
+  );
+  useEffect(() => {
+    const update = () => setCloud(currentPreferences(state.preferences));
+    update();
+    return subscribePreferences(update);
+  }, [state.preferences]);
   const [stored, setStored] = useState(() => ({ key, value: load(key) }));
   const volatile = useRef<typeof stored>();
   const value = stored.key === key ? stored.value : load(key);
@@ -48,6 +62,27 @@ export function useChatListPreferences(state: Snapshot) {
     [ids],
   );
   const change = useEvent((flag: Flag, view: string, enable: boolean) => {
+    if (flag === "pinned" && state.preferences !== undefined) {
+      const id = ids.get(view);
+      if (!id) return;
+      const pinKey = `pinned.${id}`;
+      const current = preferenceValue(
+        pinKey,
+        state.preferences[pinKey] ?? "false",
+      );
+      if (enable === (current !== "false")) return;
+      const positions = Object.entries(currentPreferences(state.preferences))
+        .filter(
+          ([key, value]) => key.startsWith("pinned.") && value !== "false",
+        )
+        .map(([, value]) => Number(value))
+        .filter(Number.isSafeInteger);
+      changePreference(
+        pinKey,
+        enable ? String(Math.max(0, ...positions) + 1) : "false",
+      );
+      return;
+    }
     const current =
       volatile.current?.key === key ? volatile.current.value : load(key);
     const id = identity(view);
@@ -78,7 +113,20 @@ export function useChatListPreferences(state: Snapshot) {
     return () => window.removeEventListener("storage", sync);
   }, [key]);
   return useMemo(() => {
-    const pins = new Map(value.pinned.map((id, index) => [id, index]));
+    const pins =
+      state.preferences === undefined
+        ? new Map(value.pinned.map((id, index) => [id, index]))
+        : new Map(
+            Object.entries(cloud).flatMap(([key, position]) => {
+              const number = Number(position);
+              return key.startsWith("pinned.") &&
+                position !== "false" &&
+                Number.isSafeInteger(number) &&
+                number >= 0
+                ? [[`id:${key.slice("pinned.".length)}`, number] as const]
+                : [];
+            }),
+          );
     const unread = new Set(value.unread);
     return {
       pinPosition: (view: string) => pins.get(identity(view)) ?? pins.get(view),
@@ -87,5 +135,5 @@ export function useChatListPreferences(state: Snapshot) {
       change,
       clearUnread,
     };
-  }, [value, identity, change, clearUnread]);
+  }, [value, cloud, state.preferences, identity, change, clearUnread]);
 }

@@ -1,7 +1,10 @@
 import {
   connectPreferences,
   disconnectPreferences,
+  flushPreferences,
+  receivePreferences,
 } from "../../src/features/preferences/account.ts";
+import { useChatListPreferences } from "../../src/hooks/useChatListPreferences.ts";
 import { h, render } from "preact";
 import { useAppViewport } from "../../src/hooks/useAppViewport.ts";
 import {
@@ -24,6 +27,74 @@ import {
 } from "./harness.mjs";
 
 export async function navigationRegressions() {
+  await test("account pins follow remote updates and retain stable identities across renames", async () => {
+    let revision = 0;
+    let values = {};
+    const save = async (patch, initialize) => {
+      for (const [key, value] of Object.entries(patch)) {
+        if (!initialize || !Object.hasOwn(values, key)) values[key] = value;
+      }
+      return {
+        values: { ...values },
+        sync: { instance: "pin-fixture", revision: ++revision },
+      };
+    };
+    await connectPreferences("pin-sync-fixture", save);
+    let preferences;
+    const state = {
+      ...empty,
+      preferences: {},
+      account_access: { ...empty.account_access, id: "pin-sync-fixture" },
+      rooms: [{ ...empty.rooms[0], name: "old", id: "stable-room" }],
+      private_access: { "@bob": { id: "stable-private" } },
+    };
+    function Probe({ snapshot }) {
+      preferences = useChatListPreferences(snapshot);
+      return null;
+    }
+    try {
+      render(h(Probe, { snapshot: state }), tests);
+      await sleep(100);
+      preferences.change("pinned", "old", true);
+      preferences.change("pinned", "@bob", true);
+      await until(() => preferences.pinPosition("@bob") !== undefined);
+      check(
+        preferences.pinPosition("old") < preferences.pinPosition("@bob"),
+        "rapid pin actions retain order",
+      );
+      await flushPreferences();
+      render(
+        h(Probe, {
+          snapshot: { ...state, rooms: [{ ...state.rooms[0], name: "new" }] },
+        }),
+        tests,
+      );
+      await until(() => preferences.pinPosition("new") !== undefined);
+      check(
+        preferences.pinPosition("old") === undefined,
+        "rename keeps only the stable conversation pin",
+      );
+      receivePreferences(await save({ "pinned.stable-room": "false" }, false));
+      await until(() => preferences.pinPosition("new") === undefined);
+      check(
+        preferences.pinPosition("@bob") !== undefined,
+        "remote unpin preserves another chat's pin",
+      );
+      preferences.change("pinned", "@bob", false);
+      await flushPreferences();
+      render(null, tests);
+      await connectPreferences("pin-sync-fixture", save);
+      render(h(Probe, { snapshot: state }), tests);
+      await sleep(100);
+      check(
+        preferences.pinPosition("@bob") === undefined,
+        "unpin survives a new preference session",
+      );
+    } finally {
+      render(null, tests);
+      disconnectPreferences();
+    }
+  });
   await test("keyboard viewport pan keeps the sidebar anchored and the composer visible", async () => {
     const original = Object.getOwnPropertyDescriptor(window, "visualViewport");
     const visual = Object.assign(new EventTarget(), {
@@ -981,10 +1052,16 @@ export async function conversationNavigationRegressions() {
     };
     let snapshot = state;
     const patches = [];
+    const pinPatches = [];
+    let preferenceRevision = 0;
     let nextNotificationWrite;
     let values = state.preferences;
     const save = async (patch, initialize) => {
-      if (!initialize) patches.push(patch);
+      if (!initialize) {
+        if (Object.keys(patch).every((key) => key.startsWith("pinned.")))
+          pinPatches.push(patch);
+        else patches.push(patch);
+      }
       const pending = nextNotificationWrite;
       nextNotificationWrite = undefined;
       if (pending) await pending;
@@ -993,7 +1070,10 @@ export async function conversationNavigationRegressions() {
           initialize ? { ...patch, ...values } : { ...values, ...patch },
         ).filter(([, value]) => value !== null),
       );
-      return { values, sync: { instance: "info", revision: patches.length } };
+      return {
+        values,
+        sync: { instance: "info", revision: ++preferenceRevision },
+      };
     };
     await connectPreferences("conversation-info-fixture", save);
     api.preferences = save;
@@ -1566,6 +1646,12 @@ export async function conversationNavigationRegressions() {
       );
       pin.click();
       await until(() => pin.getAttribute("aria-pressed") === String(pinned));
+      await flushPreferences();
+      check(
+        pinPatches.length > 0 &&
+          (values[`pinned.${roomId}`] !== "false") === pinned,
+        "Info pin changes save through account preferences",
+      );
       row("Exit group").click();
       await until(() => exitDialog().open);
       check(

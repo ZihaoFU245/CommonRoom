@@ -4,6 +4,17 @@ use super::*;
 pub(crate) const PREFIX: &str = "preferences.";
 
 pub(crate) fn validate(key: &str, value: &str) -> Result<(), EngineError> {
+    if pin_id(key).is_some() {
+        return if value == "false"
+            || value
+                .parse::<u64>()
+                .is_ok_and(|n| n <= 9_007_199_254_740_991)
+        {
+            Ok(())
+        } else {
+            Err("Invalid user preference.".into())
+        };
+    }
     if default_notification_key(key) || scoped_default_id(key).is_some() {
         return if matches!(value, "true" | "false") {
             Ok(())
@@ -71,6 +82,10 @@ fn scoped_default_id(key: &str) -> Option<&str> {
     default_notification_key(setting)
         .then(|| conversation_id(id))
         .flatten()
+}
+
+fn pin_id(key: &str) -> Option<&str> {
+    conversation_id(key.strip_prefix("pinned.")?)
 }
 
 fn notification_id(key: &str) -> Option<&str> {
@@ -148,7 +163,10 @@ impl Engine {
                 _ => "false",
             };
             validate(key, value.as_deref().unwrap_or(sample))?;
-            if let Some(id) = notification_id(key).filter(|_| value.is_some()) {
+            if let Some(id) = notification_id(key)
+                .or_else(|| pin_id(key).filter(|_| value.as_deref().is_some_and(|v| v != "false")))
+                .filter(|_| value.is_some())
+            {
                 use authorization::{Action, Scope};
                 let scope = self
                     .data
@@ -193,6 +211,16 @@ impl Engine {
                             >= 2048
                     {
                         return Err("Too many conversation notification settings.".into());
+                    }
+                    if key.strip_prefix(PREFIX).and_then(pin_id).is_some()
+                        && !root.contains_key(&key)
+                        && root
+                            .keys()
+                            .filter_map(|key| key.strip_prefix(PREFIX).and_then(pin_id))
+                            .count()
+                            >= 2048
+                    {
+                        return Err("Too many pinned chat settings.".into());
                     }
                     root.insert(key, value);
                 } else if !initialize {

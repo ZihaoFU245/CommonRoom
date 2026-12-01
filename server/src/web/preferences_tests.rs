@@ -169,6 +169,12 @@ async fn preferences_commits_reach_every_connected_device_without_relogin() {
         .unwrap()
     }
     let app = app(Engine::open(std::path::Path::new(":memory:")).unwrap());
+    let pin_key = {
+        let mut engine = app.engine().unwrap();
+        engine.execute(None, None, "/room new pins").unwrap();
+        engine.execute(None, None, "/room add bob #pins").unwrap();
+        format!("pinned.{}", engine.data.rooms["pins"].id)
+    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -203,7 +209,7 @@ async fn preferences_commits_reach_every_connected_device_without_relogin() {
     let updated = write(
         &app,
         "bob",
-        json!({"theme":"dark","allow_html":"true","bot_status":"false"}),
+        json!({"theme":"dark","allow_html":"true","bot_status":"false", (&pin_key): "0"}),
         true,
     )
     .await;
@@ -213,13 +219,22 @@ async fn preferences_commits_reach_every_connected_device_without_relogin() {
         assert_eq!(frame["bot_status_preference"], true);
         assert_eq!(frame["preferences"]["allow_html"], "true");
         assert_eq!(frame["preferences"]["bot_status"], "false");
+        assert_eq!(frame["preferences"][&pin_key], "0");
     }
     assert_eq!(
-        write(&app, "bob", json!({"theme":"light"}), false).await.0,
+        write(
+            &app,
+            "bob",
+            json!({"theme":"light", (&pin_key): "false"}),
+            false
+        )
+        .await
+        .0,
         StatusCode::OK
     );
     for socket in [&mut first, &mut second] {
         let frame = baseline(socket, Some("light")).await;
+        assert_eq!(frame["preferences"][&pin_key], "false");
         assert_eq!(frame["preferences"]["allow_html"], "true");
     }
     first.close(None).await.unwrap();
@@ -316,6 +331,50 @@ async fn preferences_message_preview_height_can_sync_and_reset() {
     let response = write(&app, "bob", json!({"message_preview_height":null}), false).await;
     assert_eq!(response.0, StatusCode::OK);
     assert!(response.1["values"].get("message_preview_height").is_none());
+}
+
+#[tokio::test]
+async fn pinned_chats_are_private_validated_durable_and_keep_unpin_tombstones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.db");
+    let app = app(Engine::open(&path).unwrap());
+    let key = {
+        let mut engine = app.engine().unwrap();
+        engine.execute(None, None, "/room new pins").unwrap();
+        engine.execute(None, None, "/room add bob #pins").unwrap();
+        format!("pinned.{}", engine.data.rooms["pins"].id)
+    };
+    let response = write(&app, "bob", json!({(&key):"0"}), true).await;
+    assert_eq!(response.0, StatusCode::OK, "{}", response.1);
+    assert_eq!(response.1["values"][&key], "0");
+    assert!(
+        app.engine_read()
+            .unwrap()
+            .snapshot("alice")
+            .unwrap()
+            .preferences
+            .is_empty()
+    );
+    for value in ["true", "-1", "1.5", "9007199254740992"] {
+        assert_ne!(
+            write(&app, "bob", json!({(&key):value}), false).await.0,
+            StatusCode::OK
+        );
+    }
+    let unknown = format!("pinned.{}", uuid::Uuid::new_v4());
+    assert_eq!(
+        write(&app, "bob", json!({(&unknown):"1"}), false).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        write(&app, "bob", json!({(&key):"false"}), false).await.0,
+        StatusCode::OK
+    );
+    let seeded = write(&app, "bob", json!({(&key):"2"}), true).await;
+    assert_eq!(seeded.1["values"][&key], "false");
+    drop(app);
+    let reopened = Engine::open(&path).unwrap();
+    assert_eq!(reopened.preferences("bob")[&key], "false");
 }
 
 #[tokio::test]

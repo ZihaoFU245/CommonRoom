@@ -781,6 +781,12 @@ whether to display a live frame.
 
 ## Account preference synchronization
 
+`pinned.<stable conversation ID>` stores pin order as a nonnegative safe integer
+string, or `false` for an explicit unpin. New pins require conversation read access;
+unpinning remains possible after access is lost. Each update patches one key,
+with the existing same-account publication and retry behavior. See
+[Data](data.md#user-preferences) for migration and bounds.
+
 Browser snapshots include `preferences`, a string map of the viewer's explicit
 `@global` `preferences.*` metadata, with the prefix removed. Empty maps are valid;
 older servers may omit the field. Preference keys and value ranges are listed in

@@ -8,6 +8,15 @@ import {
   preferenceValue,
 } from "../src/features/preferences/account.ts";
 
+test.beforeEach((t) => {
+  const previous = globalThis.document;
+  globalThis.document = { baseURI: "https://chat.example/" };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  });
+});
+
 test("initial and post-login snapshots request colors by default and honor saved choices", async (t) => {
   const original = api.me;
   const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");

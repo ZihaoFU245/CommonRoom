@@ -334,6 +334,19 @@ Su and authorized sudo bypass cleanup permissions and metadata limits.
 
 ## User preferences
 
+Pinned chats use private root preferences `pinned.<stable conversation ID>`.
+A nonnegative safe integer records pin order; `false` records an explicit unpin.
+Writes to pin a chat require current read access. Up to 2,048 pin entries are
+retained per account, independently of notification settings and ordinary metadata.
+Pin updates patch only the affected conversation and sync through the existing
+same-account snapshots. Stable IDs preserve pins across renames and prevent name
+reuse from inheriting a pin. No database migration is needed.
+On login, visible browser-local pins are imported in their existing order using
+fill-missing initialization, in bounded batches. Established server entries win,
+including explicit unpins, so stale local pins cannot restore them. Unavailable
+legacy conversations are skipped. Mark-as-unread flags remain browser-local.
+
+
 Account-wide settings use `metadata["@global"]["preferences.<key>"]` string
 values in the existing account JSON. No SQL layout or schema version changes are
 required: SQLite remains v21 and unpublished PostgreSQL remains v1. Existing

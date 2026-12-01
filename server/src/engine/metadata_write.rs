@@ -261,7 +261,9 @@ impl Engine {
                     self.change_room_member(Some(actor), &room, &username, false)
                 }
                 RoomUpdate::Leave => self.leave_room(actor, &room),
-                RoomUpdate::Rename { .. } => unreachable!("rename has a plan"),
+                RoomUpdate::Rename { .. } => {
+                    Err(EngineError::Internal("Missing room rename plan.".into()))
+                }
             };
             (result, before, vec![])
         };
