@@ -1,5 +1,6 @@
 import type { RefObject } from "preact";
 import { useId } from "preact/hooks";
+import { lightDismissDialog } from "../features/preferences/lightDismissDialog.ts";
 
 export function ResetDefaultsDialog({
   dialog,
@@ -15,6 +16,7 @@ export function ResetDefaultsDialog({
   return (
     <dialog
       ref={dialog}
+      {...lightDismissDialog()}
       class="delete-confirmation"
       aria-labelledby={titleId}
       aria-describedby={descriptionId}

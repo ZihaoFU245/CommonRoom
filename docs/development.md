@@ -275,6 +275,8 @@ The room owner and users with `w:room.avatar` can upload or remove a photo.
 Upload opens a square crop dialog that closes after saving. Removing a photo
 requires confirmation. The sidebar shows the photo and reveals `#` on hover.
 On mobile, the avatar preview and upload dialog have a close cross at the top.
+Click the dimmed area or press Escape to dismiss an Info popup. Media and
+document previews have a close cross to the right of Download.
 Select a media preview to open it, download it, or jump to the
 message that shared it. Media and Docs opens the full Media gallery and Docs
 list. Select an inline image attachment in the chat to open the same viewer.

@@ -3,6 +3,7 @@ import { api } from "../api/client.ts";
 import type { Room, Snapshot } from "../api/protocol.ts";
 import { configuredName } from "../features/preferences/displayNames.ts";
 import { saveErrorMessage } from "../features/preferences/saveFeedback.ts";
+import { lightDismissDialog } from "../features/preferences/lightDismissDialog.ts";
 import { Avatar } from "./Avatar.tsx";
 import { DisplayNamesContext } from "./DisplayNamesContext.ts";
 import { PickerIcon } from "./PickerIcon.tsx";
@@ -80,6 +81,7 @@ export function MemberManagement({
       </button>
       <dialog
         ref={dialog}
+        {...lightDismissDialog(!saving)}
         class="delete-confirmation conversation-management-dialog"
         aria-labelledby={title}
         onCancel={(event) => {

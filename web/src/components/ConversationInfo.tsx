@@ -26,6 +26,7 @@ import {
 } from "../features/preferences/nameColors.ts";
 import { focusControl } from "../features/preferences/inputFocus.ts";
 import { saveErrorMessage } from "../features/preferences/saveFeedback.ts";
+import { lightDismissDialog } from "../features/preferences/lightDismissDialog.ts";
 import { useChatRowMenu } from "../hooks/useChatRowMenu.ts";
 import { MemberManagement } from "./MemberManagement.tsx";
 import { MessageActionMenu } from "./MessageActionMenu.tsx";
@@ -216,6 +217,7 @@ function ConversationMembers({
       )}
       <dialog
         ref={kickDialog}
+        {...lightDismissDialog()}
         class="delete-confirmation conversation-management-dialog"
         aria-labelledby={kickTitle}
         onClose={(event) => {
@@ -339,6 +341,7 @@ function ExitGroup({
       </button>
       <dialog
         ref={dialog}
+        {...lightDismissDialog()}
         class="delete-confirmation conversation-exit-confirmation"
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
@@ -354,16 +357,16 @@ function ExitGroup({
           {blocked ||
             `You’ll leave #${room.name} and lose the access granted by your membership.`}
         </p>
-        <form method="dialog" class="delete-confirmation-actions">
-          <button type="submit" value="cancel" autoFocus>
-            {blocked ? "Close" : "Cancel"}
-          </button>
-          {!blocked && (
+        {!blocked && (
+          <form method="dialog" class="delete-confirmation-actions">
+            <button type="submit" value="cancel" autoFocus>
+              Cancel
+            </button>
             <button type="submit" value="exit" class="confirm-exit">
               Exit group
             </button>
-          )}
-        </form>
+          </form>
+        )}
       </dialog>
       {error && (
         <p class="account-error" role="alert">
@@ -417,6 +420,7 @@ function DeleteGroup({
       </button>
       <dialog
         ref={dialog}
+        {...lightDismissDialog()}
         class="delete-confirmation conversation-management-dialog conversation-delete-confirmation"
         aria-labelledby={title}
         aria-describedby={description}

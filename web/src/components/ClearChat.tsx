@@ -3,6 +3,7 @@ import { api } from "../api/client.ts";
 import type { CleanupPreview } from "../api/roomCleanup.ts";
 import type { Room } from "../api/protocol.ts";
 import { saveErrorMessage } from "../features/preferences/saveFeedback.ts";
+import { lightDismissDialog } from "../features/preferences/lightDismissDialog.ts";
 import { focusControl } from "../features/preferences/inputFocus.ts";
 import { ScopePicker } from "./settings/ScopePicker.tsx";
 import { PickerIcon } from "./PickerIcon.tsx";
@@ -82,6 +83,7 @@ export function ClearChat({ room }: { room: Room }) {
       </button>
       <dialog
         ref={dialog}
+        {...lightDismissDialog(!busy)}
         class="delete-confirmation conversation-management-dialog conversation-cleanup-dialog"
         aria-labelledby={title}
         aria-describedby={description}

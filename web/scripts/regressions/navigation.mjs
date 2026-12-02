@@ -24,6 +24,7 @@ import {
   deferred,
   test,
   empty,
+  dismissDialogBackdrop,
 } from "./harness.mjs";
 
 export async function navigationRegressions() {
@@ -1346,9 +1347,27 @@ export async function conversationNavigationRegressions() {
           "Escape in the modal leaves the sidebar open",
         );
       }
-      viewer()
-        .querySelector('button[aria-label="Close media preview"]')
-        .click();
+      const closePreview = viewer().querySelector(
+        '[aria-label="Close media preview"]',
+      );
+      const mobileClose = matchMedia(
+        "(max-width: 700px), (hover: none) and (pointer: coarse)",
+      ).matches;
+      check(
+        closePreview.checkVisibility() &&
+          closePreview
+            .closest(".conversation-media-hint")
+            .previousElementSibling.querySelector('[aria-label^="Download "]'),
+        "Info previews show a close cross immediately after Download",
+      );
+      if (mobileClose) {
+        closePreview.focus();
+        check(
+          getComputedStyle(closePreview).outlineStyle === "none",
+          "the media preview cross has no focus outline",
+        );
+        closePreview.click();
+      } else dismissDialogBackdrop(viewer());
       await until(() => !viewer());
       if (reopenSidebar) {
         navigationToggle.click();
@@ -1795,7 +1814,11 @@ export async function conversationNavigationRegressions() {
           !exitDialog().querySelector('button[value="exit"]'),
         "owners must transfer ownership before exiting",
       );
-      exitDialog().querySelector('button[value="cancel"]').click();
+      check(
+        !exitDialog().querySelector("button"),
+        "blocked exits dismiss without a Close button",
+      );
+      dismissDialogBackdrop(exitDialog());
       await until(() => !exitDialog().open);
       row("Appearance").click();
       await until(
@@ -2428,7 +2451,7 @@ export async function conversationNavigationRegressions() {
         cleanupButton("Clear messages").disabled,
         "clearing is unavailable before matching",
       );
-      cleanupButton("Cancel").click();
+      dismissDialogBackdrop(cleanupDialog());
       await until(() => !cleanupDialog());
       check(
         !cleanupPreviews.length && !cleanups.length,

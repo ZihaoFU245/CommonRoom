@@ -9,6 +9,7 @@ import { inlinePdf } from "../api/pdfPreview.ts";
 import { errorMessage } from "../api/protocol.ts";
 import { requestAbort } from "../api/requestAbort.ts";
 import { serverBaseUrl } from "../api/server.ts";
+import { lightDismissDialog } from "../features/preferences/lightDismissDialog.ts";
 import {
   directMediaRequired,
   ensureMediaCache,
@@ -407,7 +408,7 @@ export function ConversationMediaViewer({
     <dialog
       class="conversation-media-viewer"
       ref={dialog}
-      {...{ closedby: "any" }}
+      {...lightDismissDialog()}
       aria-label={file.filename}
       data-hints-dismissed={hintsDismissed || undefined}
       onClose={onClose}
@@ -422,22 +423,6 @@ export function ConversationMediaViewer({
           event.preventDefault();
           setHintsDismissed(true);
         }
-      }}
-      onClick={(event) => {
-        const element = event.currentTarget;
-        if (
-          "closedBy" in HTMLDialogElement.prototype ||
-          event.target !== element
-        )
-          return;
-        const box = element.getBoundingClientRect();
-        if (
-          event.clientX < box.left ||
-          event.clientX > box.right ||
-          event.clientY < box.top ||
-          event.clientY > box.bottom
-        )
-          element.close();
       }}
     >
       <header class="conversation-media-viewer-bar">
@@ -506,8 +491,8 @@ export function ConversationMediaViewer({
           <ViewerHint label="Close media preview">
             <form method="dialog">
               <button
-                class="conversation-media-icon"
                 type="submit"
+                class="conversation-media-icon info-mobile-close"
                 aria-label="Close media preview"
               >
                 <PickerIcon name="close" />
