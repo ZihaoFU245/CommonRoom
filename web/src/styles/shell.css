@@ -240,6 +240,8 @@
   overscroll-behavior-y: none;
 }
 .chat-shell {
+  --sidebar-width: 280px;
+
   position: fixed;
   inset: var(--app-top, 0px) 0 auto;
   height: 100dvh;
@@ -254,7 +256,63 @@
   transition: left var(--control-motion-duration) var(--control-motion-easing);
 }
 .navigation-open .navigation-toggle {
-  left: 224px;
+  left: calc(var(--sidebar-width) - 56px);
+}
+.navigation-open:has(.sidebar-resizer:is([data-dragging], :focus-visible))
+  .navigation-toggle {
+  transition: none;
+}
+.sidebar-resizer {
+  position: absolute;
+  z-index: 3;
+  top: 50%;
+  left: var(--sidebar-width);
+  translate: -50% -50%;
+  width: 28px;
+  height: 25%;
+  cursor: col-resize;
+  touch-action: pan-y;
+  user-select: none;
+}
+.sidebar-resizer-grip {
+  position: absolute;
+  /* Cover the divider under the grip so it joins the sidebar surface. */
+  inset: 50% 0 auto calc(50% - 1px);
+  translate: 0 -50%;
+  display: grid;
+  place-items: center;
+  height: 52px;
+  border-radius: 0 8px 8px 0;
+  border: 1px solid var(--hairline);
+  border-left: 0;
+  background: var(--sidebar);
+  color: var(--ink);
+  font:
+    600 12px/1 system-ui,
+    sans-serif;
+  opacity: 0;
+  pointer-events: none;
+}
+.sidebar-resizer:is(:hover, :focus-visible, [data-dragging])
+  .sidebar-resizer-grip {
+  opacity: 1;
+}
+.sidebar-resizer:focus-visible {
+  outline: none;
+}
+.sidebar-resizer:focus-visible .sidebar-resizer-grip {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.sidebar-resizer[data-dragging] .sidebar-resizer-grip {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+@media (any-hover: none) {
+  .sidebar-resizer-grip {
+    opacity: 1;
+  }
 }
 @media (hover: hover) and (pointer: fine) {
   :where(html:not([data-touch-input])) .navigation-toggle:hover {
@@ -275,7 +333,7 @@
   overflow: clip;
 }
 .sidebar {
-  width: 280px;
+  width: var(--sidebar-width);
   flex-shrink: 0;
   padding: 0;
   background: var(--sidebar);
@@ -293,6 +351,17 @@
 }
 .sidebar .brand {
   font-size: 1.28571rem;
+}
+.navigation-open .sidebar-heading {
+  padding-right: 64px;
+}
+.navigation-open .sidebar .brand {
+  min-width: 0;
+}
+.navigation-open .sidebar .brand > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pinned-chats-heading {
@@ -662,7 +731,7 @@
   container: conversation-pane / inline-size;
 }
 .navigation-open .conversation-pane {
-  width: calc(100% - 280px);
+  width: calc(100% - var(--sidebar-width));
 }
 .conversation {
   --message-gutter: 38px;
@@ -792,6 +861,11 @@
 }
 .composer textarea::-webkit-scrollbar {
   display: none;
+}
+.composer textarea:placeholder-shown {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .composer textarea::placeholder {
   color: var(--placeholder);

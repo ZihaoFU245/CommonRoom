@@ -38,6 +38,7 @@ import {
 } from "../features/conversation/console.ts";
 import { DeleteConfirmation } from "./DeleteConfirmation.tsx";
 import { Sidebar } from "./Sidebar.tsx";
+import { SidebarResizeHandle } from "./SidebarResizeHandle.tsx";
 import { ConversationInfo } from "./ConversationInfo.tsx";
 import { ChatHeader } from "./ChatHeader.tsx";
 import { OutgoingPane } from "./OutgoingPane.tsx";
@@ -232,6 +233,7 @@ export function Chat({
       preventScroll: true,
     });
   }, [narrow, mobileHome, selected]);
+  const shell = useRef<HTMLDivElement>(null);
   const animatedLayout = useRef<HTMLDivElement>(null);
   const historyNotices = useHistoryNoticeMotion();
   useEffect(() => {
@@ -674,6 +676,7 @@ export function Chat({
   const view = (
     <div
       class={`chat-shell ${!narrow && menu ? "navigation-open" : ""} ${conversationListOpen ? "mobile-conversation-list" : ""} ${messageBars ? "show-message-bars" : ""} ${nameBorders ? "show-name-borders" : ""}`}
+      ref={shell}
       style={{ "--message-bar-opacity": `${messageBarOpacity}%` }}
     >
       {!narrow && (
@@ -986,6 +989,9 @@ export function Chat({
           )}
         </div>
       </div>
+      {!narrow && (
+        <SidebarResizeHandle shell={shell} hidden={!menu || settingsOpen} />
+      )}
     </div>
   );
   return (

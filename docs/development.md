@@ -252,6 +252,12 @@ Pinch zoom leaves these dimensions unchanged.
 The conversation list is the home screen on narrow viewports and short touch
 viewports in landscape. A room link opens its conversation directly, and the
 header back button returns to the list.
+On desktop, hover over the middle quarter of the sidebar's right edge to reveal
+the resize handle. Its arrow shows which way the sidebar can move. Drag the
+handle or focus it and use the left and right arrow keys.
+Home and End set the sidebar to its minimum and maximum. The sidebar starts at
+280px and can range from 240px to 480px while leaving at least 360px for the chat
+column. The browser remembers the chosen width.
 Select the conversation title area to open its info. When the chat column is
 at least 800px wide, Info slides in on the right and leaves the sidebar exposed.
 The panel grows up to 760px wide while keeping at least 360px of chat visible.

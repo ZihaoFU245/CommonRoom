@@ -986,6 +986,9 @@ export async function navigationRegressions() {
 export async function conversationNavigationRegressions() {
   await test("conversation info follows history and saves the selected scope", async () => {
     const url = location.href;
+    const sidebarWidthKey = "commonroom-sidebar-width";
+    const savedSidebarWidth = localStorage.getItem(sidebarWidthKey);
+    localStorage.removeItem(sidebarWidthKey);
     const Socket = window.WebSocket;
     let socket;
     const frames = [];
@@ -1208,6 +1211,9 @@ export async function conversationNavigationRegressions() {
       mount();
       const composer = tests.querySelector(".composer textarea");
       const navigationToggle = tests.querySelector(".navigation-toggle");
+      const resizeHandle = tests.querySelector(".sidebar-resizer");
+      if (!navigationToggle)
+        check(!resizeHandle, "the mobile list has no resize handle");
       const shell = tests.querySelector(".chat-shell");
       if (navigationToggle) shell.style.inlineSize = "760px";
       const centerY = (element) => {
@@ -1391,9 +1397,79 @@ export async function conversationNavigationRegressions() {
           desktopPanel,
           "Info leaves the sidebar and part of the chat visible",
         );
-        shell.style.inlineSize = "1440px";
+        shell.style.inlineSize = "1140px";
+        await until(desktopPanel);
+        const sidebar = tests.querySelector(".sidebar");
+        const bounds = (element) => element.getBoundingClientRect();
+        const widthIs = (width) =>
+          bounds(sidebar).width === width &&
+          Math.abs(bounds(sidebar).right - bounds(pane().parentElement).left) <
+            1;
+        const key = (key) =>
+          resizeHandle.dispatchEvent(
+            new KeyboardEvent("keydown", { key, bubbles: true }),
+          );
+        key("Home");
+        await until(() => widthIs(240) && desktopPanel());
+        const x = bounds(sidebar).right;
+        const edgeAt = (fraction) =>
+          bounds(shell).top + bounds(shell).height * fraction;
+        const y = edgeAt(0.4);
+        const grip = resizeHandle.querySelector(".sidebar-resizer-grip");
+        check(
+          document.elementFromPoint(x, y) === resizeHandle &&
+            document.elementFromPoint(x, edgeAt(0.6)) === resizeHandle &&
+            document.elementFromPoint(x, edgeAt(0.35)) !== resizeHandle &&
+            document.elementFromPoint(x, edgeAt(0.65)) !== resizeHandle,
+          "the middle quarter of the divider activates the handle",
+        );
+        check(grip.textContent === "→", "the minimum width allows widening");
+        let captured;
+        resizeHandle.setPointerCapture = (id) => (captured = id);
+        const pointer = (type, clientX) =>
+          resizeHandle.dispatchEvent(
+            new PointerEvent(type, { pointerId: 7, clientX, clientY: y }),
+          );
+        pointer("pointerdown", x);
+        pointer("pointermove", x + 120);
         await until(
-          () => desktopPanel() && pane().getBoundingClientRect().width === 760,
+          () =>
+            widthIs(360) &&
+            Math.abs(
+              bounds(navigationToggle).left - (bounds(sidebar).right - 56),
+            ) < 1 &&
+            getComputedStyle(backdrop()).display === "none" &&
+            bounds(pane()).width === bounds(pane().parentElement).width,
+          () =>
+            "dragging reflows the sidebar, toggle, and full-page Info together",
+        );
+        pointer("pointerup", x + 120);
+        check(
+          captured === 7 &&
+            localStorage.getItem(sidebarWidthKey) === "360" &&
+            grip.textContent === "↔",
+          "the handle captures the pointer and saves the finished width",
+        );
+        key("End");
+        await until(() => widthIs(480));
+        shell.style.inlineSize = "760px";
+        await until(
+          () =>
+            widthIs(400) &&
+            bounds(pane().parentElement).width === 360 &&
+            resizeHandle.getAttribute("aria-valuemax") === "400" &&
+            grip.textContent === "←",
+          () => "a smaller desktop keeps 360px available to chat",
+        );
+        shell.style.inlineSize = "1440px";
+        await until(() => widthIs(480));
+        key("Home");
+        await until(() => widthIs(240));
+        const resetX = bounds(sidebar).right;
+        pointer("pointerdown", resetX);
+        pointer("pointerup", resetX + 40);
+        await until(
+          () => widthIs(280) && desktopPanel() && bounds(pane()).width === 760,
           "Info reaches its maximum width when there is room",
         );
         shell.style.removeProperty("inline-size");
@@ -2444,6 +2520,8 @@ export async function conversationNavigationRegressions() {
       );
     } finally {
       render(null, tests);
+      if (savedSidebarWidth === null) localStorage.removeItem(sidebarWidthKey);
+      else localStorage.setItem(sidebarWidthKey, savedSidebarWidth);
       window.WebSocket = Socket;
       api.attachmentShares = originalMedia;
       api.updateRoom = originalUpdateRoom;

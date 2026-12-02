@@ -1028,17 +1028,30 @@ export async function composerRegressions() {
         const [draft, setDraft] = useState("");
         edit = setDraft;
         const { actualComposerHeight } = useComposerResize(14, input, draft);
-        return h("textarea", {
-          ref: input,
-          value: draft,
-          style: { width: "180px", height: `${actualComposerHeight}px` },
-        });
+        return h(
+          "div",
+          { class: "composer" },
+          h("textarea", {
+            ref: input,
+            value: draft,
+            placeholder: "Message or command",
+            style: {
+              width: "90px",
+              flex: "none",
+              height: `${actualComposerHeight}px`,
+            },
+          }),
+        );
       }
       try {
         render(h(Editor), tests);
         const element = tests.querySelector("textarea");
         await sleep(80);
         const minimum = element.getBoundingClientRect().height;
+        check(
+          minimum < 35 && getComputedStyle(element).textOverflow === "ellipsis",
+          "the long placeholder stays on one line in a narrow empty composer",
+        );
         edit("line\n".repeat(8));
         await until(
           () => element.getBoundingClientRect().height > minimum + 20,
