@@ -129,7 +129,10 @@ export function useMessageActionMenu(
         const { clientX: x, clientY: y, pointerId: id } = event;
         const target = media ?? control ?? event.currentTarget;
         const replyRow =
-          onSwipeReply && !interactiveTarget && canSwipeInPage(x)
+          onSwipeReply &&
+          (!interactiveTarget ||
+            (interactiveTarget === image && image.matches("img"))) &&
+          canSwipeInPage(x)
             ? event.currentTarget
             : undefined;
         if (sticker) target.setAttribute("data-touch-held", "");
@@ -195,6 +198,12 @@ export function useMessageActionMenu(
       },
       onPointerUp(event: JSX.TargetedPointerEvent<HTMLElement>) {
         const start = press.current;
+        if (
+          start?.id === event.pointerId &&
+          start.swiping &&
+          start.target.matches(".message-image")
+        )
+          heldMedia.current = start.target;
         const reply =
           start?.id === event.pointerId &&
           start.swiping &&
@@ -217,7 +226,7 @@ export function useMessageActionMenu(
         )
           return;
         heldMedia.current = undefined;
-        // Releasing a hold must not activate the underlying image link.
+        // Completing a hold or swipe must not activate the image underneath.
         event.preventDefault();
         event.stopPropagation();
       },

@@ -644,6 +644,23 @@ export async function composerRegressions() {
           !document.querySelector(".message-action-menu"),
         "short drags, scrolls, edge swipes, links, and cancellations do not reply",
       );
+      const image = document.createElement("img");
+      image.className = "message-image";
+      image.setAttribute("role", "button");
+      image.setAttribute("aria-haspopup", "dialog");
+      body.append(image);
+      pointer("pointerdown", x, 100, image);
+      pointer("pointermove", x + 75, 100, image);
+      pointer("pointerup", x + 75, 100, image);
+      const click = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        detail: 1,
+      });
+      check(
+        replies === 3 && !image.dispatchEvent(click),
+        "swiping a previewable image replies and suppresses its click",
+      );
     } finally {
       if (original) Object.defineProperty(navigator, "vibrate", original);
       else delete navigator.vibrate;

@@ -141,6 +141,17 @@
   max-height: 500px;
   object-fit: contain;
 }
+.managed-attachment[data-sticker] .message-image {
+  max-inline-size: min(100%, 160px);
+  max-block-size: 160px;
+}
+.message-image[aria-haspopup="dialog"] {
+  cursor: zoom-in;
+}
+.message-image[aria-haspopup="dialog"]:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 3px;
+}
 .html-gate,
 .attachment-document {
   border: 1px solid var(--line);

@@ -161,6 +161,7 @@ export function ManagedAttachment({
   return (
     <span
       class="managed-attachment"
+      data-sticker={info?.library || undefined}
       aria-busy={loading}
       data-layout-pending={loading ? "" : undefined}
     >

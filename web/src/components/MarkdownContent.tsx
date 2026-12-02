@@ -39,7 +39,11 @@ export const MarkdownContent = memo(function MarkdownContent({
   renderHtml?: (source: string, index: number) => ComponentChildren;
   allowAttachmentHtml?: boolean;
 }) {
-  function render(nodes: MarkdownNode[], code = false): ComponentChildren {
+  function render(
+    nodes: MarkdownNode[],
+    code = false,
+    linked = false,
+  ): ComponentChildren {
     return nodes.map((node, index) => {
       if (typeof node === "string")
         return code
@@ -70,20 +74,27 @@ export const MarkdownContent = memo(function MarkdownContent({
         serverBaseUrl(),
       );
       if (node.image) {
-        const image = (
-          <ExternalImage src={node.image.src} alt={node.image.alt} />
-        );
+        const { src, alt } = node.image;
+        const image = <ExternalImage src={src} alt={alt} />;
         return managed ? (
-          <ManagedAttachment key={`${index}:${managed.id}`} id={managed.id}>
-            {image}
-          </ManagedAttachment>
+          <ManagedAttachment
+            key={`${index}:${managed.id}`}
+            id={managed.id}
+            renderContent={(info) => (
+              <ExternalImage
+                src={src}
+                alt={alt}
+                previewFile={linked || info?.library ? undefined : info}
+              />
+            )}
+          />
         ) : (
           image
         );
       }
       if (managed && node.href && node.tag === "a") {
         const href = new URL(node.href, serverBaseUrl()).href;
-        const children = render(node.children);
+        const children = render(node.children, code, true);
         const fallback = <MediaDownload href={href}>{children}</MediaDownload>;
         return (
           <ManagedAttachment
@@ -104,6 +115,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                     src={href}
                     alt={info.filename}
                     cacheImage={false}
+                    previewFile={linked || info.library ? undefined : info}
                   />
                 );
               if (info.content_type.startsWith("image/")) return fallback;
@@ -151,7 +163,11 @@ export const MarkdownContent = memo(function MarkdownContent({
             : {}),
           ...(node.start ? { start: node.start } : {}),
         },
-        render(node.children, code || node.tag === "code"),
+        render(
+          node.children,
+          code || node.tag === "code",
+          linked || !!node.href,
+        ),
       );
     });
   }

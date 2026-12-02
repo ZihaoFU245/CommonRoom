@@ -2,6 +2,7 @@ import { mediaResolution } from "../../tests/helpers/mediaResolve.js";
 import { h, render } from "preact";
 import { useState } from "preact/hooks";
 import { MediaCache } from "../../src/features/conversation/mediaCache.ts";
+import { httpImageCache } from "../../src/features/conversation/httpImageCache.ts";
 import { mediaStatusCache } from "../../src/features/conversation/mediaStatusCache.ts";
 import { ManagedAttachment } from "../../src/components/ManagedAttachment.tsx";
 import { ConsoleMessage } from "../../src/components/ConsoleMessage.tsx";
@@ -651,6 +652,7 @@ export async function mediaRegressions() {
     const source = new URL("/fixtures/attachment-source", location.origin).href;
     const download = `${source}?download=true`;
     let contentType;
+    let library;
     let filename;
     let payload;
     let pdfUrl;
@@ -661,6 +663,7 @@ export async function mediaRegressions() {
       path,
       filename,
       content_type: contentType,
+      library,
       size: 80,
       expires: null,
       expired: false,
@@ -669,6 +672,8 @@ export async function mediaRegressions() {
       url: save ? download : contentType === "image/svg+xml" ? image : source,
     });
     window.fetch = async (address, options) => {
+      if (String(address).startsWith(new URL(path, location.href).href))
+        return new Response(payload);
       if (String(address) === source) {
         const range = new Headers(options?.headers).get("Range");
         if (range) probedRange = range;
@@ -690,14 +695,20 @@ export async function mediaRegressions() {
         close() {},
       };
     };
-    function draw(name, mime, hint = "", allowAttachmentHtml = true) {
+    function draw(
+      name,
+      mime,
+      hint = "",
+      allowAttachmentHtml = true,
+      markdown = `[${name}](${path}${hint})`,
+    ) {
       render(null, tests);
       mediaStatusCache.clear([id]);
       filename = name;
       contentType = mime;
       render(
         h(MarkdownContent, {
-          nodes: markdownNodes(`[${name}](${path}${hint})`),
+          nodes: markdownNodes(markdown),
           mentions: [],
           allowAttachmentHtml,
         }),
@@ -717,6 +728,53 @@ export async function mediaRegressions() {
         !tests.querySelector(".html-gate"),
         "legacy SVG links render as images",
       );
+      const canvas = document.createElement("canvas");
+      canvas.width = 300;
+      canvas.height = 200;
+      payload = await new Promise((resolve) => canvas.toBlob(resolve));
+      httpImageCache.invalidate();
+      const raster = "photo.png";
+      const markdown = `![${raster}](${path})`;
+      draw(raster, "image/png", "", true, markdown);
+      const inline = () => tests.querySelector("img.message-image");
+      await until(
+        () => inline()?.naturalWidth && inline().getAttribute("aria-haspopup"),
+      );
+      const originalSize = inline().getBoundingClientRect();
+      check(
+        originalSize.width === 300 &&
+          originalSize.height === 200 &&
+          !inline().closest("a, button"),
+        "ordinary attachments retain their inline size and image markup",
+      );
+      inline().focus();
+      inline().click();
+      await until(() => viewer()?.querySelector("img")?.naturalWidth === 300);
+      const dialog = viewer();
+      dialog.querySelector('[aria-label="Close media preview"]').click();
+      await until(() => !dialog.isConnected);
+      check(
+        document.activeElement === inline(),
+        "closing restores image focus",
+      );
+      inline().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      await until(viewer);
+      viewer().close();
+      await until(() => !viewer());
+      library = true;
+      draw(raster, "image/png", "", true, markdown);
+      await until(
+        () => inline()?.naturalWidth && inline().closest("[data-sticker]"),
+      );
+      const stickerSize = inline().getBoundingClientRect();
+      check(
+        Math.abs(stickerSize.width - 160) < 1 &&
+          Math.abs(stickerSize.height - 160 * (200 / 300)) < 1,
+        `stickers fit the cap without distorting their proportions (${stickerSize.width} × ${stickerSize.height})`,
+      );
+      library = undefined;
+      render(null, tests);
+      httpImageCache.invalidate();
       draw("Download the original", "image/png");
       await until(() =>
         tests.querySelector(".managed-attachment[aria-busy=false] a"),
@@ -900,6 +958,7 @@ export async function mediaRegressions() {
     } finally {
       render(null, tests);
       tests.style.removeProperty("inline-size");
+      httpImageCache.invalidate();
       mediaStatusCache.clear([id]);
       api.mediaStatus = status;
       api.fileLink = fileLink;

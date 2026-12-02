@@ -271,7 +271,9 @@ The pen icon renames
 the room when permitted. Select a private peer’s photo to enlarge it. Medias shows
 recent attachments. Select a preview to open it, download it, or jump to the
 message that shared it. Media and Docs opens the full Media gallery and Docs
-list. Info also provides Settings rows for pinning and the conversation’s Notifications
+list. Select an inline image attachment in the chat to open the same viewer.
+Stickers in chat fit within 160 × 160 pixels and retain their original proportions.
+Info also provides Settings rows for pinning and the conversation’s Notifications
 and Appearance pages where available. Pin in chats is also available on contact profiles, including your own.
 Pinning before the first message creates an empty private conversation and
 saves its pin in one transaction; it sends no message. In Notifications, use the header reset
