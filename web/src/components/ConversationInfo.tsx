@@ -577,11 +577,12 @@ export function ConversationInfo({
   const roomScrollTop = useRef(0);
   const contact = onBackToRoom ? peer : null;
   const lastContact = useRef<string | null>(null);
-  const lastPage = useRef<ConversationInfoPage>();
+  const lastPage = useRef<ConversationInfoPage | null | undefined>(null);
   useLayoutEffect(() => {
     const previous = lastPage.current;
     lastPage.current = activePage;
-    if (activePage) focusControl(heading.current, { preventScroll: true });
+    if (previous === null || activePage)
+      focusControl(heading.current, { preventScroll: true });
     else if (previous)
       focusControl(
         (previous === "media"

@@ -196,6 +196,23 @@ function mediaWorker(): Plugin {
   };
 }
 
+// Every supported browser reads WOFF2. Strip KaTeX's duplicate font formats
+// before Vite resolves the URLs and copies the files into the UI package.
+function katexFonts(): Plugin {
+  return {
+    name: "katex-woff2",
+    apply: "build",
+    enforce: "pre",
+    transform(css, id) {
+      if (!id.endsWith("/katex/dist/katex.min.css")) return;
+      return css.replace(
+        /(url\(fonts\/KaTeX_[\w-]+\.woff2\) format\("woff2"\))(?:,url\(fonts\/KaTeX_[\w-]+\.(?:woff|ttf)\) format\("(?:woff|truetype)"\))+/gu,
+        "$1",
+      );
+    },
+  };
+}
+
 // A blocking, same-origin script applies the complete saved palette and fonts
 // before CSS can paint. Bundle the same TypeScript implementation as the app.
 function appearanceBoot(): Plugin {
@@ -324,6 +341,7 @@ export default defineConfig({
   },
   plugins: [
     preact(),
+    katexFonts(),
     appearanceBoot(),
     debugReadOrigin(process.env.CHAT_DEBUG_ORIGIN),
     documentPolicy(),

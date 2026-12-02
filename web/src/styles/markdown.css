@@ -169,8 +169,7 @@
   flex-wrap: wrap;
 }
 .html-gate-controls button,
-.attachment-document-action,
-.html-gate-status button {
+.attachment-document-action {
   padding: 4px 8px;
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -185,11 +184,6 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.html-gate-status {
-  color: var(--muted);
-  font-size: 0.85em;
-}
-
 .markdown-frame {
   display: block;
   width: 100%;

@@ -5,17 +5,21 @@ import { loadInitialAccount } from "./api/bootstrap.ts";
 import mediaWorkerUrl from "virtual:media-worker-url";
 import { startMediaCache } from "./features/conversation/mediaController.ts";
 import { render } from "preact";
+import { lazy, Suspense } from "preact/compat";
 import { useEffect, useState } from "preact/hooks";
 import type { Snapshot } from "./api/protocol.ts";
 import { errorMessage } from "./api/protocol.ts";
 import { isUnauthorized } from "./api/client.ts";
-import { Chat } from "./components/Chat.tsx";
 import { Login } from "./components/Login.tsx";
 import { useTheme } from "./hooks/useTheme.ts";
 import "./style.css";
 import { AppErrorBoundary } from "./components/AppErrorBoundary.tsx";
 import { useAppViewport } from "./hooks/useAppViewport.ts";
 import { trackFocusInput } from "./features/preferences/inputFocus.ts";
+
+const Chat = lazy(() =>
+  import("./components/Chat.tsx").then(({ Chat }) => ({ default: Chat })),
+);
 
 // Chrome on iOS can also expose WebKit CSS features.
 if (
@@ -58,18 +62,20 @@ function App() {
         setAccount(null);
       });
   }, []);
-  if (account === undefined)
-    return <div class="loading">Opening Commonroom…</div>;
+  const loading = <div class="loading">Opening Commonroom…</div>;
+  if (account === undefined) return loading;
   return account ? (
-    <Chat
-      initial={account}
-      onLogout={() => {
-        stopClientMetrics();
-        disconnectPreferences();
-        setAccount(null);
-      }}
-      appearance={appearance}
-    />
+    <Suspense fallback={loading}>
+      <Chat
+        initial={account}
+        onLogout={() => {
+          stopClientMetrics();
+          disconnectPreferences();
+          setAccount(null);
+        }}
+        appearance={appearance}
+      />
+    </Suspense>
   ) : (
     <Login initialError={initialError} onLogin={setAccount} />
   );

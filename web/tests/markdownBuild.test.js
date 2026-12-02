@@ -3,7 +3,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 
-test("production HTML renderer keeps its exports and stays outside the initial import graph", async () => {
+test("production build defers chat, secondary panes and rich rendering", async () => {
   const result = await build({
     root: fileURLToPath(new URL("..", import.meta.url)),
     configFile: fileURLToPath(new URL("../vite.config.ts", import.meta.url)),
@@ -55,6 +55,18 @@ test("production HTML renderer keeps its exports and stays outside the initial i
       document.indexOf("appearance-") < document.indexOf('rel="stylesheet"'),
     "saved appearance loads before styles can paint",
   );
+  assert.ok(
+    outputs.some((output) =>
+      /^assets\/KaTeX_.+\.woff2$/u.test(output.fileName),
+    ),
+    "math fonts are packaged",
+  );
+  assert.ok(
+    !outputs.some((output) =>
+      /^assets\/KaTeX_.+\.(?:woff|ttf)$/u.test(output.fileName),
+    ),
+    "the math stylesheet only ships WOFF2 fonts",
+  );
   const chunks = outputs.filter((output) => output.type === "chunk");
   const rich = chunks.find((chunk) => chunk.fileName.includes("richMarkdown"));
   assert.ok(rich);
@@ -66,6 +78,14 @@ test("production HTML renderer keeps its exports and stays outside the initial i
     (chunk) => chunk.isEntry && chunk.facadeModuleId?.endsWith("index.html"),
   );
   assert.ok(entry);
+  const chunkForComponent = (name) =>
+    chunks.find((chunk) =>
+      Object.keys(chunk.modules).some((path) =>
+        path.endsWith(`/components/${name}.tsx`),
+      ),
+    );
+  const chat = chunkForComponent("Chat");
+  assert.ok(chat && entry.dynamicImports.includes(chat.fileName));
   const visited = new Set();
   function walk(chunk) {
     if (visited.has(chunk.fileName)) return;
@@ -84,6 +104,13 @@ test("production HTML renderer keeps its exports and stays outside the initial i
     }
   }
   walk(entry);
+  assert.ok(!visited.has(chat.fileName));
+  walk(chat);
+  for (const pane of ["ConversationInfo", "UserProfile"]) {
+    const chunk = chunkForComponent(pane);
+    assert.ok(chunk && chat.dynamicImports.includes(chunk.fileName));
+    assert.ok(!visited.has(chunk.fileName));
+  }
   assert.ok(!visited.has(rich.fileName));
   const frame = outputs.find(
     (output) =>
@@ -107,7 +134,13 @@ test("production HTML renderer keeps its exports and stays outside the initial i
   assert.ok(!visited.has(frameChunk.fileName));
 });
 
-test("debug artifacts allow local HTTP object storage without allowing inline scripts", async () => {
+test("debug packaging keeps JS chunks within the Vite limit and allows local HTTP storage", async (t) => {
+  const previous = process.env.NODE_ENV;
+  t.after(() => {
+    if (previous === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previous;
+  });
+  process.env.NODE_ENV = "development";
   const result = await build({
     root: fileURLToPath(new URL("..", import.meta.url)),
     configFile: fileURLToPath(new URL("../vite.config.ts", import.meta.url)),
@@ -118,6 +151,13 @@ test("debug artifacts allow local HTTP object storage without allowing inline sc
   const outputs = (Array.isArray(result) ? result : [result]).flatMap(
     (bundle) => bundle.output,
   );
+  for (const output of outputs) {
+    if (output.type === "chunk")
+      assert.ok(
+        Buffer.byteLength(output.code) <= 500_000,
+        `${output.fileName} exceeds the 500 kB chunk limit`,
+      );
+  }
   const html = outputs.find(
     (output) => output.type === "asset" && output.fileName === "index.html",
   );

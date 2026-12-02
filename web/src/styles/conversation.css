@@ -292,9 +292,6 @@ button:focus-visible {
   outline-color: var(--accent);
 }
 
-.sidebar-close:hover {
-  background: var(--wash);
-}
 .composer-resize {
   position: absolute;
   top: -8px;
@@ -337,7 +334,6 @@ button:focus-visible {
 }
 
 /* Shared icon geometry keeps controls centered independently of font metrics. */
-.sidebar-close,
 .signout,
 .navigation-toggle,
 .send-button {
@@ -348,7 +344,6 @@ button:focus-visible {
   padding: 0;
   line-height: 1;
 }
-.sidebar-close svg,
 .signout svg,
 .navigation-toggle svg,
 .send-button svg {

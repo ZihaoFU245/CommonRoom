@@ -577,8 +577,7 @@
 .library-picker .library-confirmation-remove:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent) 8%, var(--wash));
 }
-.managed-attachment,
-.attachment-loading {
+.managed-attachment {
   display: block;
 }
 .library-save {

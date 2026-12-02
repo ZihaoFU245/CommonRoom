@@ -19,26 +19,6 @@
   justify-content: space-between;
   gap: 8px;
 }
-.sidebar-close {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border-radius: 6px;
-  flex-shrink: 0;
-  line-height: 1;
-}
-.sidebar-close svg {
-  display: block;
-  width: 18px;
-  height: 18px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.75;
-  stroke-linecap: round;
-}
-
 .login-page {
   min-height: var(--app-height, 100dvh);
   display: flex;

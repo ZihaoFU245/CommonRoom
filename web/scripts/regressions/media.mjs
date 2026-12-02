@@ -595,7 +595,7 @@ export async function mediaRegressions() {
         render(null, tests);
         draw();
         check(
-          !tests.querySelector(".attachment-loading"),
+          tests.querySelector("[data-attachment]"),
           "warm rows render their content synchronously",
         );
         for (let frame = 0; frame < 12; frame++) {

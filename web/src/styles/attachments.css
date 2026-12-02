@@ -34,12 +34,9 @@
   font-weight: 500;
   overflow-wrap: anywhere;
 }
-.attachment-expired-label,
-.attachment-loading {
+.attachment-expired-label {
   color: var(--muted);
   font-size: 0.8125rem;
-}
-.attachment-expired-label {
   opacity: 0.8;
 }
 
