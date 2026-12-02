@@ -405,6 +405,7 @@ impl Engine {
             visible.rooms.push(RoomView {
                 display_names: BTreeMap::new(),
                 id: room.id.clone(),
+                avatar: room.avatar.clone(),
                 name: view.clone(),
                 owner: self.room_owner_name(&room.owner_id).into(),
                 permissions: rights.names(),
@@ -463,6 +464,7 @@ impl Engine {
                 visible.rooms.push(RoomView {
                     display_names: BTreeMap::new(),
                     id: chat.id.clone(),
+                    avatar: None,
                     name: view,
                     owner: "participants".into(),
                     permissions: rights.names(),

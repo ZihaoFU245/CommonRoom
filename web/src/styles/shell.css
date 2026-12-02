@@ -610,23 +610,29 @@
   color: inherit;
   line-height: 1;
 }
-.private-chat-icon {
+:is(.private-chat-icon, .room-chat-icon) {
   display: grid;
   place-items: center;
   width: 28px;
   height: 28px;
   flex-shrink: 0;
 }
-.private-chat-icon > * {
+:is(.private-chat-icon, .room-chat-icon) > * {
   grid-area: 1 / 1;
 }
-.private-chat-icon:has(.user-avatar:not([hidden])) .hash {
+:is(.private-chat-icon, .room-chat-icon):has(.user-avatar:not([hidden])) .hash {
   visibility: hidden;
 }
-.navigation-open .room-link:focus-visible .private-chat-icon .hash {
+.navigation-open
+  .room-link:focus-visible
+  :is(.private-chat-icon, .room-chat-icon)
+  .hash {
   visibility: visible;
 }
-.navigation-open .room-link:focus-visible .private-chat-icon .user-avatar {
+.navigation-open
+  .room-link:focus-visible
+  :is(.private-chat-icon, .room-chat-icon)
+  .user-avatar {
   visibility: hidden;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -646,14 +652,14 @@
   :where(html:not([data-touch-input]))
     .navigation-open
     .room-link:hover
-    .private-chat-icon
+    :is(.private-chat-icon, .room-chat-icon)
     .hash {
     visibility: visible;
   }
   :where(html:not([data-touch-input]))
     .navigation-open
     .room-link:hover
-    .private-chat-icon
+    :is(.private-chat-icon, .room-chat-icon)
     .user-avatar {
     visibility: hidden;
   }

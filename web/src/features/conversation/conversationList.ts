@@ -5,6 +5,7 @@ interface ConversationEntry {
   kind: "room" | "direct";
   /** Displayed room name or pair, or the peer's username for direct views. */
   name: string;
+  avatar?: string | undefined;
 }
 
 const chatNames = new Intl.Collator(undefined, {
@@ -14,17 +15,18 @@ const chatNames = new Intl.Collator(undefined, {
 
 /** Unread chats lead by latest activity. Other chats sort by displayed name. */
 export function conversationList(
-  rooms: readonly { name: string }[],
+  rooms: readonly { name: string; avatar?: string }[],
   peers: readonly string[],
   unread: Readonly<Record<string, Unread>>,
   displayNames?: Readonly<Record<string, string>>,
   markedUnread?: (view: string) => boolean,
 ): ConversationEntry[] {
   const entries: ConversationEntry[] = [
-    ...rooms.map(({ name }) => ({
+    ...rooms.map(({ name, avatar }) => ({
       view: name,
       kind: "room" as const,
       name: name.startsWith("@private:") ? name.slice(9) : name,
+      ...(avatar ? { avatar } : {}),
     })),
     ...peers.map((name) => ({
       view: `@direct:${name}`,

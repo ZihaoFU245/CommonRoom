@@ -112,7 +112,7 @@ pub(super) fn avatar_replay(
     pending_ttl: u64,
 ) -> Result<Media> {
     if media.uploader != request.media.uploader
-        || media.conversation != "@avatar"
+        || media.conversation != request.media.conversation
         || media.deleting
         || media.deleted
         || request.at.saturating_sub(media.created) >= pending_ttl

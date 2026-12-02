@@ -52,6 +52,8 @@ pub struct Reply {
 pub struct Room {
     pub id: String,
     pub owner_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
     pub members: BTreeSet<String>,
     pub revision: u64,
 }
@@ -83,6 +85,8 @@ pub struct Session {
 pub struct RoomView {
     pub display_names: BTreeMap<String, String>,
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
     pub owner: String,
     pub permissions: Vec<String>,
     pub commands: Vec<crate::commands::Command>,

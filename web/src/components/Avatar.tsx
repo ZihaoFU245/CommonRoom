@@ -1,5 +1,6 @@
 import { serverBaseUrl } from "../api/server.ts";
 import { useState } from "preact/hooks";
+import type { ComponentChildren, JSX } from "preact";
 import { useFileUrl } from "../hooks/useFileUrl.ts";
 import { avatarSource } from "../features/preferences/avatar.ts";
 import { useExternalAvatars } from "../hooks/useExternalAvatars.ts";
@@ -10,6 +11,8 @@ export function Avatar({
   fallback = false,
   decorative = true,
   preview,
+  fallbackContent,
+  imageInteraction,
 }: {
   url: string | undefined;
   name: string;
@@ -17,6 +20,10 @@ export function Avatar({
   fallback?: boolean;
   decorative?: boolean;
   preview?: string;
+  fallbackContent?: ComponentChildren;
+  imageInteraction?: Omit<JSX.HTMLAttributes<HTMLImageElement>, "class"> & {
+    class?: string;
+  };
 }) {
   const [external] = useExternalAvatars();
   const file = useFileUrl(
@@ -34,7 +41,8 @@ export function Avatar({
     source && shown?.name === name && (external || !shown.external)
       ? shown.source
       : undefined;
-  const placeholder = fallback ? <span aria-hidden="true">+</span> : null;
+  const placeholder =
+    fallbackContent ?? (fallback ? <span aria-hidden="true">+</span> : null);
   if (!source || (!painted && failed === source)) return placeholder;
   const images =
     painted === source
@@ -49,7 +57,8 @@ export function Avatar({
             <img
               // A rename must reload the reused URL so onLoad reveals the new identity.
               key={`${name}:${image}`}
-              class={`user-avatar${large ? " large" : ""}`}
+              {...(image === painted ? imageInteraction : undefined)}
+              class={`user-avatar${large ? " large" : ""}${image === painted && imageInteraction?.class ? ` ${imageInteraction.class}` : ""}`}
               src={image}
               {...(file.crossOrigin ? { crossOrigin: file.crossOrigin } : {})}
               alt={decorative ? "" : `${name}'s avatar`}

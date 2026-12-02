@@ -751,7 +751,7 @@ button:focus-visible {
   border-radius: 6px;
   text-align: start;
 }
-.message-action-items > button:has(.chat-action-icon) {
+.message-action-items > button:has(> :is(.chat-action-icon, .picker-icon)) {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -760,7 +760,8 @@ button:focus-visible {
   color: var(--accent-indicator, var(--accent));
 }
 @media (hover: hover) and (pointer: fine) {
-  .message-action-items > button:has(.chat-action-icon):hover:enabled {
+  .message-action-items
+    > button:has(> :is(.chat-action-icon, .picker-icon)):hover:enabled {
     background: var(--wash);
   }
 }

@@ -2,10 +2,12 @@ import type { JSX } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useEvent } from "./useEvent.ts";
 
-type RowEvent = JSX.TargetedPointerEvent<HTMLButtonElement>;
-
-export function useChatRowMenu(mobile: boolean, active: boolean) {
-  const trigger = useRef<HTMLButtonElement>(null);
+export function useChatRowMenu<T extends HTMLElement = HTMLButtonElement>(
+  mobile: boolean,
+  active: boolean,
+  { touchHold = mobile } = {},
+) {
+  const trigger = useRef<T>(null);
   const [menu, setMenu] = useState<{
     view: string;
     position: { x: number; y: number; keyboard: boolean; touchHold?: true };
@@ -16,7 +18,7 @@ export function useChatRowMenu(mobile: boolean, active: boolean) {
     x: number;
     y: number;
   }>();
-  const heldRow = useRef<HTMLButtonElement>();
+  const heldRow = useRef<T>();
 
   const cancelPress = useEvent(() => {
     if (!press.current) return;
@@ -26,17 +28,18 @@ export function useChatRowMenu(mobile: boolean, active: boolean) {
   const close = useEvent(() => setMenu(undefined));
   useLayoutEffect(() => {
     close();
-    if (mobile && active) window.addEventListener("scroll", cancelPress, true);
+    if (touchHold && active)
+      window.addEventListener("scroll", cancelPress, true);
     return () => {
       cancelPress();
       heldRow.current = undefined;
       window.removeEventListener("scroll", cancelPress, true);
     };
-  }, [mobile, active, cancelPress, close]);
+  }, [touchHold, active, cancelPress, close]);
 
   function open(
     view: string,
-    button: HTMLButtonElement,
+    button: T,
     position: NonNullable<typeof menu>["position"],
   ) {
     if (!active) return;
@@ -44,11 +47,7 @@ export function useChatRowMenu(mobile: boolean, active: boolean) {
     setMenu({ view, position });
   }
 
-  function openFromButton(
-    view: string,
-    button: HTMLButtonElement,
-    keyboard: boolean,
-  ) {
+  function openFromButton(view: string, button: T, keyboard: boolean) {
     if (menu?.view === view && trigger.current === button && !keyboard) {
       close();
       return;
@@ -64,11 +63,11 @@ export function useChatRowMenu(mobile: boolean, active: boolean) {
     openFromButton,
     rowEvents(view: string) {
       return {
-        onPointerDown(event: RowEvent) {
+        onPointerDown(event: JSX.TargetedPointerEvent<T>) {
           cancelPress();
           heldRow.current = undefined;
           if (
-            !mobile ||
+            !touchHold ||
             !active ||
             !event.isPrimary ||
             event.pointerType !== "touch"
@@ -86,7 +85,7 @@ export function useChatRowMenu(mobile: boolean, active: boolean) {
           }, 500);
           press.current = { timer, id, x, y };
         },
-        onPointerMove(event: RowEvent) {
+        onPointerMove(event: JSX.TargetedPointerEvent<T>) {
           const start = press.current;
           if (
             start?.id === event.pointerId &&
@@ -97,22 +96,27 @@ export function useChatRowMenu(mobile: boolean, active: boolean) {
         onPointerUp: cancelPress,
         onPointerCancel: cancelPress,
         onLostPointerCapture: cancelPress,
-        onClickCapture(event: JSX.TargetedMouseEvent<HTMLButtonElement>) {
+        onClickCapture(event: JSX.TargetedMouseEvent<T>) {
           if (!event.detail || heldRow.current !== event.currentTarget) return;
           heldRow.current = undefined;
           event.preventDefault();
           event.stopPropagation();
         },
-        onContextMenu(event: JSX.TargetedMouseEvent<HTMLButtonElement>) {
+        onContextMenu(event: JSX.TargetedMouseEvent<T>) {
           event.preventDefault();
-          if (!mobile)
+          if (
+            !mobile &&
+            !press.current &&
+            !heldRow.current &&
+            !("pointerType" in event && event.pointerType === "touch")
+          )
             open(view, event.currentTarget, {
               x: event.clientX,
               y: event.clientY,
               keyboard: false,
             });
         },
-        onKeyDown(event: JSX.TargetedKeyboardEvent<HTMLButtonElement>) {
+        onKeyDown(event: JSX.TargetedKeyboardEvent<T>) {
           if (
             event.key !== "ContextMenu" &&
             !(event.shiftKey && event.key === "F10")

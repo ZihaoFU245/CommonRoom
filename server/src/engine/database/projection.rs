@@ -23,6 +23,14 @@ pub(crate) fn entity_projection(raw: &str) -> Result<String> {
         .pointer("/metadata/@global/avatar")
         .and_then(serde_json::Value::as_str)
         .filter(|avatar| !avatar.contains('\0'));
-    serde_json::to_string(&serde_json::json!({"id":value.get("id"),"expires":value.get("expires"),"metadata":{"@global":{"avatar":avatar}}}))
+    let mut projection = serde_json::json!({"id":value.get("id"),"expires":value.get("expires"),"metadata":{"@global":{"avatar":avatar}}});
+    if let Some(avatar) = value
+        .get("avatar")
+        .and_then(serde_json::Value::as_str)
+        .filter(|avatar| !avatar.contains('\0'))
+    {
+        projection["avatar"] = serde_json::Value::String(avatar.into());
+    }
+    serde_json::to_string(&projection)
         .map_err(|_| Error::Conversion("Cannot serialize entity projection"))
 }

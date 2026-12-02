@@ -269,7 +269,13 @@ Use Message in Contact info or the member row’s chevron to open a private chat
 including with your own account. Select the @username in Contact info to copy it.
 The pen icon renames
 the room when permitted. Select a private peer’s photo to enlarge it. Medias shows
-recent attachments. Select a preview to open it, download it, or jump to the
+recent attachments. In Group Info, select the room avatar to enlarge it.
+Right-click, press and hold, or press Shift+F10 to open its actions.
+The room owner and users with `w:room.avatar` can upload or remove a photo.
+Upload opens a square crop dialog that closes after saving. Removing a photo
+requires confirmation. The sidebar shows the photo and reveals `#` on hover.
+On mobile, the avatar preview and upload dialog have a close cross at the top.
+Select a media preview to open it, download it, or jump to the
 message that shared it. Media and Docs opens the full Media gallery and Docs
 list. Select an inline image attachment in the chat to open the same viewer.
 Stickers in chat fit within 160 × 160 pixels and retain their original proportions.

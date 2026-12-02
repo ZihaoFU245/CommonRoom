@@ -264,6 +264,14 @@ pub fn router(app: App) -> Router {
         )
         .route(path("/api/avatars/{id}/file"), get(avatars::download))
         .route(
+            path("/api/rooms/{room}/avatar/uploads"),
+            post(avatars::allocate_room),
+        )
+        .route(
+            path("/api/rooms/{room}/avatar/uploads/{id}/complete"),
+            post(avatars::complete_room),
+        )
+        .route(
             path("/api/media"),
             get(attachments::list).layer(axum::Extension(attachments::Cache::default())),
         )

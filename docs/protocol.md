@@ -710,7 +710,7 @@ General metadata commands retain their su requirement.
 | Endpoint | Request | Response |
 | --- | --- | --- |
 | `POST /api/avatars` | `{url:"https://…"}` or `{url:null}` | `{ok:true}`; set or remove own avatar |
-| `POST /api/avatars/uploads` | `{size,upload_id?}` (1 byte–64 KiB, optional canonical UUID) | Existing media upload ticket shape; same owned pending ID/size replays without another allocation |
+| `POST /api/avatars/uploads` | `{size,upload_id?}` (1 byte–2 MiB, optional canonical UUID) | Existing media upload ticket shape; same owned pending ID/size replays without another allocation |
 | `POST /api/avatars/uploads/{id}/complete` | `{}` | `{ok:true,media_id,path}`; verify bytes and set own avatar |
 | `GET /api/avatars/{id}/file` | Authenticated same-origin read | 307 to private, 60-second signed S3 GET; `no-store` |
 
@@ -739,8 +739,22 @@ checks.
 External avatar URLs require an exact host in server `avatar_hosts` (default empty).
 Only HTTPS without userinfo is accepted; subdomains and suffix lookalikes do not
 inherit allowance. Disallowed stored URLs are omitted from snapshots. Managed
-avatar uploads remain available independently and retain the 64 KiB and image
+avatar uploads remain available independently and retain the 2 MiB and image
 type limits. The browser’s external-avatar preference still defaults off.
+
+## Room avatars
+
+Readable room entries may include `avatar`, a canonical `/api/avatars/<id>/file`
+path. `POST /api/rooms/{room}/avatar/uploads` and
+`POST /api/rooms/{room}/avatar/uploads/{id}/complete` use the same request and
+response formats as user avatars. Both require `w:room.avatar` on the stable
+room ID and read access to that room. Completion publishes the file and room
+reference atomically and updates the room snapshot. `POST /api/rooms/{room}`
+with `{action:"remove_avatar",avatar:"/api/avatars/<id>/file"}` requires the same
+permission. It removes the selected image, returns success if it was already
+removed, and returns 409 if another image is now selected. The avatar file endpoint
+and `POST /api/media/resolve` authorize reads against the current room reference
+and room read access. Clients evict the previous image when the reference changes.
 
 Browser engine failures include `error`, `code` and `retryable` fields. Typed domain, snapshot, media,
 avatar, session and history operations distinguish `invalid_request` (400),

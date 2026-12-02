@@ -7,6 +7,8 @@ use database::{MetadataOp, MetadataSnapshot, MetadataWrite};
 pub(super) struct RoomMetadata<'a> {
     id: &'a str,
     owner_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avatar: Option<&'a str>,
     members: &'a BTreeSet<String>,
     messages: &'static [Message],
     revision: u64,
@@ -21,6 +23,7 @@ pub(super) fn room_metadata(room: &Room) -> RoomMetadata<'_> {
     RoomMetadata {
         id: &room.id,
         owner_id: &room.owner_id,
+        avatar: room.avatar.as_deref(),
         members: &room.members,
         messages: &[],
         revision: 0,
@@ -250,12 +253,23 @@ pub(super) fn write_delta_entities(
                 )
             };
             let changed = if kind == "room" {
-                data.rooms
-                    .get(key)
-                    .map(|room| (&room.id, &room.owner_id, &room.members, room.revision))
-                    != previous_rooms
-                        .get(key)
-                        .map(|room| (&room.id, &room.owner_id, &room.members, room.revision))
+                data.rooms.get(key).map(|room| {
+                    (
+                        &room.id,
+                        &room.owner_id,
+                        &room.members,
+                        &room.avatar,
+                        room.revision,
+                    )
+                }) != previous_rooms.get(key).map(|room| {
+                    (
+                        &room.id,
+                        &room.owner_id,
+                        &room.members,
+                        &room.avatar,
+                        room.revision,
+                    )
+                })
             } else {
                 current != previous
             };

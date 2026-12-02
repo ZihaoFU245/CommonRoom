@@ -530,6 +530,7 @@ fn su_is_a_grant_group_and_only_su_can_assign_it() {
                     | Action::ColorAny
                     | Action::DisplayNameOwn
                     | Action::DisplayNameAny
+                    | Action::RoomAvatar
             )
         );
     }
@@ -1643,6 +1644,7 @@ fn every_action_has_explicit_defaults_for_each_group_and_resource_boundary() {
                     expected.insert("w:account.color.any");
                     expected.insert("w:account.displayname.any");
                     expected.insert("w:message.mention.all");
+                    expected.insert("w:room.avatar");
                 }
                 if actor == Some("alice") {
                     expected.extend(member.iter().copied());
@@ -1665,6 +1667,7 @@ fn every_action_has_explicit_defaults_for_each_group_and_resource_boundary() {
                                     | Action::ColorAny
                                     | Action::DisplayNameOwn
                                     | Action::DisplayNameAny
+                                    | Action::RoomAvatar
                             ))
                         && (matches!(scope, Scope::Room(_) | Scope::Server)
                             || *action != Action::MentionAll);

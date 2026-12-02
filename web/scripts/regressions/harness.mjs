@@ -32,6 +32,27 @@ export function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+export function dismissDialogBackdrop(dialog) {
+  check(
+    dialog.getAttribute("closedby") === "any",
+    "the dialog opts into native backdrop dismissal",
+  );
+  // Synthetic clicks do not run the trusted native dialog behavior. Exercise the fallback.
+  const prototype = HTMLDialogElement.prototype;
+  const closedBy = Object.getOwnPropertyDescriptor(prototype, "closedBy");
+  if (closedBy) delete prototype.closedBy;
+  try {
+    dialog.dispatchEvent(
+      new MouseEvent("click", {
+        bubbles: true,
+        clientX: dialog.getBoundingClientRect().left - 1,
+      }),
+    );
+  } finally {
+    if (closedBy) Object.defineProperty(prototype, "closedBy", closedBy);
+  }
+}
+
 export async function until(predicate, detail = () => "") {
   const end = Date.now() + 5000;
   while (!predicate()) {

@@ -102,7 +102,7 @@ The permission catalog has individual actions in three families:
   `account.list`, `server.config`, `policy.read`.
 - `w`: `media.upload`, `message.create`, `message.mention.all`, `message.react`, `message.edit.own`, `message.edit.any`, `message.retract.own`,
   `message.retract.any`, `room.create`, `private.create`, `account.password.own`, `account.rename.own`,
-  `account.color.own`, `account.color.any` (room-only).
+  `account.color.own`, `account.color.any`, `room.avatar` (room-only).
 - `x`: `member.add`, `member.remove`, `room.join`, `room.delete`,
   `room.rename`,
   `room.owner.transfer`, `history.clean`, `account.create`, `invite.manage`,
@@ -238,6 +238,11 @@ room identity; reusing the old name creates a distinct resource with no inherite
 access or read cursors. Existing explicit owner grants are not rewritten: su may
 delegate `x:room.rename` and `/user rename` when absent.
 
+`w:room.avatar` is scoped to one room and belongs to its current owner, including
+rooms created before this permission existed. It can be granted to a room reader
+and is rechecked at allocation and completion. Room read access authorizes
+reading the current room avatar.
+
 ## Bot connections
 
 Bots are ordinary accounts, without a bot/human flag. /bot lifecycle and credential management additionally require global admin or su membership (or stdin); room admin and a direct /bot grant alone are insufficient for those operations. Worker configuration uses mention commands and the worker's verified owner/admin policy. Legacy bot.config grants remain parseable for saved-policy compatibility and do not authorize remote configuration. The global admin bundle includes x:bot.credentials for account-wide credential management. Existing protected-su account checks apply even while targets are disabled.
@@ -325,7 +330,7 @@ deployments retain `chat_session`. Duplicate selected cookie names are rejected
 across all Cookie headers. The bounded durable authentication audit records verified
 login outcomes and valid logouts without credentials or request bodies. See [Data](data.md).
 
-Avatar uploads retain their separate 64 KiB profile limit and account quota.
+Avatar uploads use a separate 2 MiB limit and count toward account quota.
 Conversation `w:media.upload` permissions govern attachments, not self-service
 profiles. Completion retries of an already-ready avatar do not select it again
 or overwrite a later profile choice. Bot authorization call sites explicitly

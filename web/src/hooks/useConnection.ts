@@ -82,11 +82,26 @@ export function useConnection(
         console.error("Media invalidation failed", error),
       );
     };
+    const evictChangedRoomAvatars = (data: Snapshot) => {
+      const previous = currentState.current.rooms;
+      if (previous === data.rooms || !previous.some((room) => room.avatar))
+        return;
+      const current = new Map(data.rooms.map((room) => [room.id, room.avatar]));
+      const replaced = previous.flatMap((room) => {
+        if (!room.avatar || current.get(room.id) === room.avatar) return [];
+        const id = /\/avatars\/([a-f0-9-]+)\/file$/u.exec(room.avatar)?.[1];
+        return id ? [id] : [];
+      });
+      if (replaced.length) refreshMedia(replaced);
+    };
     const createSync = () =>
       snapshotSync<Snapshot>(
         () => api.me(projection.current),
         (data, baseline, source) => {
-          if (source === "http") checkpoint = data.resume ? data : undefined;
+          if (source === "http") {
+            checkpoint = data.resume ? data : undefined;
+            evictChangedRoomAvatars(data);
+          }
           const previous = currentState.current;
           currentState.current = data;
           setState(data);
@@ -242,6 +257,7 @@ export function useConnection(
             !sameMediaAuthority(currentState.current, data)
           )
             refreshMedia();
+          else evictChangedRoomAvatars(data);
           const firstSnapshot = awaitingBaseline;
           awaitingBaseline = false;
           attempts = 0;

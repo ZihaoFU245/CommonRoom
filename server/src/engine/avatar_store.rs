@@ -8,11 +8,12 @@ pub(crate) struct PendingAvatar {
     quota: u64,
 }
 impl Engine {
-    pub(crate) fn prepare_avatar_allocation(
+    pub(crate) fn prepare_avatar_upload(
         &self,
         user: &str,
         size: u64,
         id: String,
+        room: Option<&str>,
     ) -> Result<PendingAvatar, EngineError> {
         let uploader = self
             .principal_id(Some(user))
@@ -21,7 +22,10 @@ impl Engine {
             return Err("Invalid avatar upload ID.".into());
         }
         if size == 0 || size > avatars::MAX_AVATAR_SIZE {
-            return Err("Avatar must be between 1 byte and 64 KiB.".into());
+            return Err("Avatar must be between 1 byte and 2 MiB.".into());
+        }
+        if let Some(room) = room {
+            self.require_room_avatar(user, room)?;
         }
         let quota = self
             .metadata_value(user, &authorization::Scope::Server, "media.user_quota")
@@ -34,7 +38,8 @@ impl Engine {
             media: Media {
                 id,
                 uploader: uploader.into(),
-                conversation: "@avatar".into(),
+                conversation: room
+                    .map_or_else(|| "@avatar".into(), |id| format!("@room-avatar:{id}")),
                 filename: "avatar.png".into(),
                 hints: BTreeMap::new(),
                 size,

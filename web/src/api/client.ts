@@ -264,18 +264,26 @@ export const api = {
     update:
       | { action: "add" | "kick"; username: string }
       | { action: "rename"; name: string }
+      | { action: "remove_avatar"; avatar: string }
       | { action: "leave" | "delete" },
   ) => request(`rooms/${encodeURIComponent(id)}`, isOk, update),
-  allocateAvatar: (size: number, signal: AbortSignal, uploadId: string) =>
+  allocateAvatar: (
+    size: number,
+    signal: AbortSignal,
+    uploadId: string,
+    room?: string,
+  ) =>
     request(
-      "avatars/uploads",
+      room
+        ? `rooms/${encodeURIComponent(room)}/avatar/uploads`
+        : "avatars/uploads",
       isUploadTicket,
       { size, upload_id: uploadId },
       signal,
     ),
-  completeAvatar: (id: string, signal: AbortSignal) =>
+  completeAvatar: (id: string, signal: AbortSignal, room?: string) =>
     request(
-      `avatars/uploads/${encodeURIComponent(id)}/complete`,
+      `${room ? `rooms/${encodeURIComponent(room)}/avatar` : "avatars"}/uploads/${encodeURIComponent(id)}/complete`,
       isCompletedAvatar,
       {},
       signal,

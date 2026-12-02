@@ -61,6 +61,7 @@ actions! {
     BotCredentials => "x:bot.credentials",
     BotConfigRead => "r:bot.config",
     BotConfigWrite => "w:bot.config",
+    RoomAvatar => "w:room.avatar",
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -297,7 +298,8 @@ fn group_rights(group: Group, scope: &Scope) -> Rights {
             r.actions &= !(Action::ColorOwn.bit()
                 | Action::ColorAny.bit()
                 | Action::DisplayNameOwn.bit()
-                | Action::DisplayNameAny.bit());
+                | Action::DisplayNameAny.bit()
+                | Action::RoomAvatar.bit());
         }
         return r;
     }
@@ -426,7 +428,8 @@ impl CompiledPolicy {
         r.actions &= !(Action::ColorOwn.bit()
             | Action::ColorAny.bit()
             | Action::DisplayNameOwn.bit()
-            | Action::DisplayNameAny.bit());
+            | Action::DisplayNameAny.bit()
+            | Action::RoomAvatar.bit());
         if matches!(scope, Scope::Room(_))
             && self
                 .groups
@@ -439,6 +442,7 @@ impl CompiledPolicy {
                     Action::ColorAny,
                     Action::DisplayNameOwn,
                     Action::DisplayNameAny,
+                    Action::RoomAvatar,
                 ],
                 &[],
             ));
@@ -482,7 +486,8 @@ impl CompiledPolicy {
             r.actions &= !(Action::ColorOwn.bit()
                 | Action::ColorAny.bit()
                 | Action::DisplayNameOwn.bit()
-                | Action::DisplayNameAny.bit());
+                | Action::DisplayNameAny.bit()
+                | Action::RoomAvatar.bit());
         }
         if !matches!(scope, Scope::Room(_) | Scope::Server) {
             r.actions &= !Action::MentionAll.bit();
@@ -546,7 +551,7 @@ impl CompiledPolicy {
                 .or_default()
                 .entry(Scope::Room(room.id.clone()))
                 .or_default()
-                .add(rights(&[Action::MentionAll], &[]));
+                .add(rights(&[Action::MentionAll, Action::RoomAvatar], &[]));
         }
         for grant in &data.policy.grants {
             let mut mask = Rights::default();
@@ -564,6 +569,9 @@ impl CompiledPolicy {
                     && !matches!(grant.scope, Scope::Room(_) | Scope::Server)
                 {
                     return Err("@all grants require a room or global scope.".into());
+                }
+                if p == Action::RoomAvatar.name() && !matches!(grant.scope, Scope::Room(_)) {
+                    return Err("Room avatar grants require a room scope.".into());
                 }
                 mask.insert(p)?;
             }

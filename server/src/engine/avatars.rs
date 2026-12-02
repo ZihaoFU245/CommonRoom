@@ -2,7 +2,7 @@
 use super::media::Media;
 use super::*;
 
-pub(crate) const MAX_AVATAR_SIZE: u64 = 64 * 1024;
+pub(crate) const MAX_AVATAR_SIZE: u64 = 2 * 1024 * 1024;
 pub(crate) fn avatar_path(id: &str) -> String {
     format!("/api/avatars/{id}/file")
 }
@@ -89,6 +89,16 @@ impl AvatarPlan {
 }
 
 impl Engine {
+    pub(crate) fn require_room_avatar(&self, user: &str, room: &str) -> Result<(), EngineError> {
+        use authorization::{Action, Scope};
+        if !self.data.rooms.values().any(|entry| entry.id == room) {
+            return Err(EngineError::NotFound("Room not found.".into()));
+        }
+        let scope = Scope::Room(room.into());
+        self.require(Some(user), &scope, Action::Read)?;
+        self.require(Some(user), &scope, Action::RoomAvatar)
+    }
+
     pub(crate) fn avatar_plan(&self, viewer: &str, owner_id: &str) -> Option<AvatarPlan> {
         self.avatar_plan_scoped(viewer, owner_id, None)
     }
@@ -216,7 +226,7 @@ impl Engine {
             return Err("Invalid avatar upload ID.".into());
         }
         if size == 0 || size > MAX_AVATAR_SIZE {
-            return Err("Avatar must be between 1 byte and 64 KiB.".into());
+            return Err("Avatar must be between 1 byte and 2 MiB.".into());
         }
         let account = self
             .data
@@ -260,18 +270,34 @@ impl Engine {
         user: &str,
         media: &Media,
     ) -> Result<(), EngineError> {
+        self.authorize_avatar_upload(user, media, None)
+    }
+
+    pub(crate) fn authorize_avatar_upload(
+        &self,
+        user: &str,
+        media: &Media,
+        room: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let matches_target = match room {
+            Some(id) => media.room_avatar_id() == Some(id),
+            None => media.conversation == "@avatar",
+        };
         if !self.active(user)
             || self
                 .data
                 .users
                 .get(user)
                 .is_none_or(|u| u.id != media.uploader)
-            || media.conversation != "@avatar"
+            || !matches_target
             || media.deleting
             || media.deleted
             || now().saturating_sub(media.created) >= self.media.config.pending_ttl
         {
             return Err("Avatar upload unavailable.".into());
+        }
+        if let Some(room) = room {
+            self.require_room_avatar(user, room)?;
         }
         Ok(())
     }
@@ -319,6 +345,32 @@ impl Engine {
         media: &Media,
         conversations: Option<&BTreeSet<String>>,
     ) -> Result<AvatarPlan, EngineError> {
+        if let Some(id) = media.room_avatar_id() {
+            let missing = || EngineError::NotFound("Avatar not found.".into());
+            let path = avatar_path(&media.id);
+            if !media.available_at(now())
+                || conversations.is_some_and(|ids| !ids.contains(id))
+                || !self
+                    .data
+                    .rooms
+                    .values()
+                    .any(|room| room.id == id && room.avatar.as_deref() == Some(&path))
+                || !self.allows(
+                    Some(viewer),
+                    &authorization::Scope::Room(id.into()),
+                    authorization::Action::Read,
+                )
+            {
+                return Err(missing());
+            }
+            return Ok(AvatarPlan {
+                owner: String::new(),
+                value: Some(path),
+                known: true,
+                conversations: vec![],
+                history: self.history_store().clone(),
+            });
+        }
         let owner = self
             .bot_index
             .accounts

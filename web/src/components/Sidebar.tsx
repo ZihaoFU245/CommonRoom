@@ -158,7 +158,7 @@ export function Sidebar({
               </h2>
             </li>
           )}
-          {conversations.map(({ view, kind, name }) => {
+          {conversations.map(({ view, kind, name, avatar }) => {
             const displayName =
               kind === "direct" &&
               state.display_names &&
@@ -206,11 +206,11 @@ export function Sidebar({
                 {...rowEvents}
               >
                 <span
-                  class={`chat-row-icon ${kind === "direct" ? "private-chat-icon" : ""}`}
+                  class={`chat-row-icon ${kind === "direct" ? "private-chat-icon" : avatar ? "room-chat-icon" : ""}`}
                   aria-hidden="true"
                 >
                   <span class="hash">
-                    {mobile
+                    {mobile && !avatar
                       ? chatInitial(displayName)
                       : kind === "direct" || view.startsWith("@private:")
                         ? "↗"
@@ -219,6 +219,7 @@ export function Sidebar({
                   {kind === "direct" && (
                     <Avatar url={state.avatars?.[name]} name={name} />
                   )}
+                  {avatar && <Avatar url={avatar} name={name} />}
                 </span>
                 {mobile ? (
                   <span class="chat-row-details">

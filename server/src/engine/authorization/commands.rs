@@ -290,6 +290,9 @@ impl Engine {
                 {
                     return Err("@all grants require a room or global scope.".into());
                 }
+                if parts[3] == Action::RoomAvatar.name() && !matches!(scope, Scope::Room(_)) {
+                    return Err("Room avatar grants require a room scope.".into());
+                }
                 if matches!(parts[3], "w:account.color.own" | "w:account.color.any")
                     && !matches!(scope, Scope::Room(_))
                 {

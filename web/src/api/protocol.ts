@@ -30,6 +30,7 @@ export interface MessageColors {
   values: Record<string, string | null>;
 }
 export interface Room {
+  avatar?: string;
   display_names?: Record<string, string>;
   message_display_names?: MessageDisplayNames | undefined;
   /** Client-only supplemental history colors; snapshots do not send this field. */
@@ -424,6 +425,9 @@ export const isSnapshot = (v: unknown): v is Snapshot =>
       typeof r.name === "string" &&
       typeof r.id === "string" &&
       typeof r.owner === "string" &&
+      (r.avatar === undefined ||
+        (typeof r.avatar === "string" &&
+          /^\/api\/avatars\/[a-f0-9-]{36}\/file$/u.test(r.avatar))) &&
       strings(r.permissions) &&
       commands(r.commands) &&
       strings(r.members) &&

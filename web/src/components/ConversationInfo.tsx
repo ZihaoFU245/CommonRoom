@@ -10,7 +10,6 @@ import type { RefObject } from "preact";
 import appearanceIcon from "../assets/info-appearance.svg";
 import exitIcon from "../assets/info-exit.svg";
 import notificationsIcon from "../assets/info-notifications.svg";
-import cameraAdd from "../assets/camera-add.svg";
 import messageIcon from "../assets/pen-new-square-svgrepo-com.svg";
 import fileSearchIcon from "../assets/file-search-alt-svgrepo-com.svg";
 import { api } from "../api/client.ts";
@@ -34,6 +33,7 @@ import { ChatActionIcon } from "./ChatSwipeRow.tsx";
 import { PickerIcon } from "./PickerIcon.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { ConversationAvatar } from "./ConversationAvatar.tsx";
+import { RoomAvatar } from "./RoomAvatar.tsx";
 import {
   ConversationMedia,
   RecentMedia,
@@ -728,16 +728,11 @@ export function ConversationInfo({
                 label={title}
                 url={state.avatars?.[peer]}
               />
+            ) : roomChat && room ? (
+              <RoomAvatar room={room} title={title} />
             ) : (
               <div class="conversation-info-avatar" aria-hidden="true">
-                {roomChat ? (
-                  <span
-                    class="conversation-room-camera"
-                    style={{ maskImage: `url("${cameraAdd}")` }}
-                  />
-                ) : (
-                  <span>{Array.from(title)[0]?.toUpperCase()}</span>
-                )}
+                <span>{Array.from(title)[0]?.toUpperCase()}</span>
               </div>
             )}
             {roomChat ? (

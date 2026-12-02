@@ -76,6 +76,7 @@ impl MetadataNotice {
                 (Some(a), Some(b)) => {
                     a.id != b.id
                         || a.owner_id != b.owner_id
+                        || a.avatar != b.avatar
                         || a.members != b.members
                         || a.revision != b.revision
                 }

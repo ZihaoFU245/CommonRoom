@@ -26,6 +26,7 @@ import {
   deferred,
   test,
   empty,
+  dismissDialogBackdrop,
 } from "./harness.mjs";
 
 export async function mediaRegressions() {
@@ -1119,6 +1120,283 @@ export async function mediaRegressions() {
       tests.querySelector(".avatar-crop canvas") === crop,
       "the same crop can be retried without selecting a file again",
     );
+  });
+
+  await test("room avatar permissions gate the guided 1080px upload", async () => {
+    const { RoomAvatar } = await import("../../src/components/RoomAvatar.tsx");
+    const room = { id: "room-avatar-test", name: "room" };
+    const renderRoom = (permissions) =>
+      render(
+        h(RoomAvatar, { room: { ...room, permissions }, title: "#room" }),
+        tests,
+      );
+    renderRoom([]);
+    check(
+      !tests.querySelector(".room-avatar-trigger") &&
+        tests.querySelector(".room-avatar-permission code")?.textContent ===
+          "w:room.avatar",
+      "viewers without the grant see the permission requirement",
+    );
+    const allocations = [];
+    const requests = [];
+    const avatar = "/api/avatars/d523cd43-d121-4f4b-8d85-a10673cc618f/file";
+    api.allocateAvatar = async (size, _signal, _uploadId, roomId) => {
+      allocations.push([size, roomId]);
+      throw new ApiError(503, "Avatar storage unavailable.");
+    };
+    api.abandonMedia = async () => ({ ok: true });
+    renderRoom(["w:room.avatar"]);
+    const trigger = tests.querySelector(".room-avatar-trigger");
+    trigger.focus();
+    check(
+      trigger.title.includes("Right-click") && trigger.tagName !== "BUTTON",
+      "the avatar placeholder has a hover hint without a button wrapper",
+    );
+    const mobileClose = matchMedia(
+      "(max-width: 700px), (hover: none) and (pointer: coarse)",
+    ).matches;
+    const contextClick = (element) =>
+      element.dispatchEvent(
+        new PointerEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          pointerType: "mouse",
+          clientX: 120,
+          clientY: 120,
+        }),
+      );
+    const actions = () =>
+      document.querySelector(
+        '.message-action-items[aria-label="Room avatar actions"]',
+      );
+    const action = (label) =>
+      [...actions().querySelectorAll("button")].find(
+        (button) => button.textContent.trim() === label,
+      );
+    contextClick(trigger);
+    await until(actions, () => "opening actions before an avatar exists");
+    check(
+      actions().querySelectorAll("button").length === 1,
+      "an empty avatar offers only Upload",
+    );
+    action("Upload").click();
+    const dialog = () => tests.querySelector(".room-avatar-dialog[open]");
+    await until(dialog);
+    check(
+      dialog().textContent.includes("Choose image"),
+      "upload opens a guided dialog",
+    );
+    check(
+      dialog().querySelector(".info-mobile-close").checkVisibility() ===
+        mobileClose &&
+        dialog().matches(".conversation-management-dialog") &&
+        getComputedStyle(dialog().querySelector(".avatar-menu")).alignItems ===
+          "center",
+      "upload uses the Info dialog style and aligned chooser",
+    );
+    dismissDialogBackdrop(dialog());
+    await until(
+      () =>
+        !dialog() &&
+        !tests.querySelector(".room-avatar-dialog .avatar-settings"),
+    );
+    check(
+      document.activeElement === trigger,
+      "dismissing from the backdrop returns focus to the avatar",
+    );
+    trigger.click();
+    await until(dialog);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 32;
+    const blob = await new Promise((resolve) =>
+      canvas.toBlob(resolve, "image/png"),
+    );
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], "room.png", { type: "image/png" }));
+    const input = dialog().querySelector('input[type="file"]');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    const confirm = () =>
+      [...dialog().querySelectorAll("button")].find(
+        (button) => button.textContent.trim() === "Confirm and upload",
+      );
+    await until(() => confirm() && !confirm().disabled);
+    const crop = dialog().querySelector(".avatar-crop canvas");
+    check(
+      crop.width === 1080 &&
+        crop.height === 1080 &&
+        getComputedStyle(crop).justifySelf === "center",
+      "room uploads use the larger centered square crop",
+    );
+    confirm().click();
+    await until(
+      () => allocations.length && dialog().querySelector('[role="alert"]'),
+    );
+    check(
+      allocations.every(([size, id]) => size > 0 && id === room.id),
+      "allocation targets the room",
+    );
+    const originalXHR = window.XMLHttpRequest;
+    const fetch = window.fetch;
+    const serviceWorker = Object.getOwnPropertyDescriptor(
+      navigator,
+      "serviceWorker",
+    );
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: undefined,
+    });
+    window.fetch = async (address, options) => {
+      if (String(address).endsWith(avatar)) return new Response(blob);
+      if (String(address).endsWith("/api/media/resolve"))
+        return mediaResolution(address, options, {
+          content_type: "image/png",
+          size: blob.size,
+        });
+      return fetch(address, options);
+    };
+    window.XMLHttpRequest = class {
+      status = 200;
+      open() {}
+      setRequestHeader() {}
+      send() {
+        queueMicrotask(() => this.onload());
+      }
+    };
+    api.allocateAvatar = async () => ({
+      media_id: "room-photo",
+      upload: { url: "/staging", headers: {} },
+    });
+    api.completeAvatar = async (id, _signal, roomId) => {
+      check(
+        id === "room-photo" && roomId === room.id,
+        "completion targets the room",
+      );
+      return { path: avatar };
+    };
+    try {
+      await until(() => !confirm().disabled);
+      confirm().click();
+      await until(() => !dialog());
+      const activeAvatar = () =>
+        tests.querySelector(".room-avatar-trigger:not([hidden])");
+      await until(() => activeAvatar()?.tagName === "IMG");
+      const image = activeAvatar();
+      const { width, height } = image.getBoundingClientRect();
+      check(
+        width === 96 && height === 96 && !image.closest("button"),
+        "the image itself fills the avatar slot and opens actions",
+      );
+      image.click();
+      const preview = () =>
+        tests.querySelector(".conversation-avatar-dialog[open]");
+      await until(preview);
+      const cross = preview().querySelector(".info-mobile-close");
+      check(
+        !actions() && cross.checkVisibility() === mobileClose,
+        "left click opens the preview and the cross appears on mobile",
+      );
+      if (mobileClose) {
+        cross.focus();
+        check(
+          getComputedStyle(cross).outlineStyle === "none",
+          "the mobile cross has no focus outline",
+        );
+        cross.click();
+      } else dismissDialogBackdrop(preview());
+      await until(() => !preview());
+      const touch = (type, x = 120) =>
+        image.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            isPrimary: true,
+            pointerId: 1,
+            pointerType: "touch",
+            clientX: x,
+            clientY: 120,
+          }),
+        );
+      if (mobileClose) {
+        touch("pointerdown");
+        touch("pointermove", 150);
+        await sleep(520);
+        check(!actions(), "panning the photo does not open its menu");
+        touch("pointerup");
+        touch("pointerdown");
+        await until(actions, () => "holding the avatar opens the action menu");
+        touch("pointerup");
+        image.dispatchEvent(
+          new MouseEvent("click", {
+            bubbles: true,
+            cancelable: true,
+            detail: 1,
+          }),
+        );
+        check(!preview(), "releasing the long press does not open the preview");
+      } else {
+        contextClick(image);
+        await until(
+          actions,
+          () => "right-clicking the avatar opens the action menu",
+        );
+      }
+      check(
+        action("Upload") &&
+          action("Remove") &&
+          actions().children.length === 2 &&
+          !actions().contains(document.activeElement) &&
+          !preview() &&
+          (mobileClose || actions().closest(".chat-action-menu")),
+        "actions reuse the sidebar menu without focusing its first row on pointer open",
+      );
+      api.updateRoom = async (...args) => {
+        requests.push(args);
+      };
+      const removalConfirmation = () =>
+        tests.querySelector("dialog.delete-confirmation[open]");
+      action("Remove").click();
+      await until(removalConfirmation);
+      const cancel = removalConfirmation().querySelector('[value="cancel"]');
+      check(
+        document.activeElement === cancel && requests.length === 0,
+        "Remove opens a confirmation with Cancel focused before sending a request",
+      );
+      cancel.click();
+      await until(() => !removalConfirmation());
+      check(
+        activeAvatar() === image && requests.length === 0,
+        "Cancel keeps the current avatar without sending a request",
+      );
+      contextClick(image);
+      await until(actions);
+      action("Remove").click();
+      await until(removalConfirmation);
+      removalConfirmation().querySelector('[value="remove"]').click();
+      await until(
+        () =>
+          activeAvatar()?.tagName === "SPAN" &&
+          activeAvatar().getAttribute("aria-busy") === "false",
+      );
+      contextClick(activeAvatar());
+      await until(actions, () => "opening actions after removing the photo");
+      check(
+        requests.length === 1 &&
+          requests[0][0] === room.id &&
+          requests[0][1].action === "remove_avatar" &&
+          requests[0][1].avatar === avatar &&
+          !action("Remove"),
+        "Remove clears the selected photo and restores Upload-only actions",
+      );
+    } finally {
+      render(null, tests);
+      window.XMLHttpRequest = originalXHR;
+      window.fetch = fetch;
+      if (serviceWorker)
+        Object.defineProperty(navigator, "serviceWorker", serviceWorker);
+      else delete navigator.serviceWorker;
+      httpImageCache.invalidate();
+    }
   });
 
   await test("message images learn dimensions once and preserve responsive sizing on virtual remount", async () => {

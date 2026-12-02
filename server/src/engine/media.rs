@@ -67,6 +67,9 @@ impl Media {
         Ok(media)
     }
     pub(crate) fn final_key(&self) -> String {
+        if let Some(room) = self.room_avatar_id() {
+            return format!("avatars/rooms/{room}/{}", self.id);
+        }
         if self.conversation == "@avatar" {
             return format!("avatars/{}/{}", self.uploader, self.id);
         }
@@ -76,6 +79,10 @@ impl Media {
             age => format!("{age}s"),
         };
         format!("media/{class}/{}", self.id)
+    }
+
+    pub(crate) fn room_avatar_id(&self) -> Option<&str> {
+        self.conversation.strip_prefix("@room-avatar:")
     }
 }
 pub(super) enum MediaAccess {

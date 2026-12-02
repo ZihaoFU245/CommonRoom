@@ -271,7 +271,7 @@ export function MessageActionMenu({
   className = "",
 }: {
   position: MenuPosition;
-  trigger: RefObject<HTMLButtonElement>;
+  trigger: RefObject<HTMLElement>;
   actions: MessageAction[];
   reaction?:
     { label: string; render: (onDone: () => void) => VNode } | undefined;

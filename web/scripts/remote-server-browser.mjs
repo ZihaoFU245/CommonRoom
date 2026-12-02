@@ -1264,7 +1264,7 @@ async function runHttpDebug({ fixture, events, evaluate, wait, pressEnter }) {
     "HTTP avatar allocation/PUT/completion without randomUUID",
   );
   await wait(
-    '[...document.querySelectorAll(".account-avatar img")].some(image => !image.hidden && image.complete && image.naturalWidth === 256)',
+    '[...document.querySelectorAll(".account-avatar img")].some(image => !image.hidden && image.complete && image.naturalWidth === 1080)',
     "uploaded HTTP avatar displays",
   );
   assert.ok(

@@ -23,6 +23,7 @@ export const permissionNames = [
   "w:message.edit.any",
   "w:message.retract.own",
   "w:message.retract.any",
+  "w:room.avatar",
   "w:room.create",
   "w:private.create",
   "w:account.rename.own",

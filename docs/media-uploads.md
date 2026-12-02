@@ -635,14 +635,14 @@ restart. The library list API exposes backlog size/count, oldest pending timesta
 and paused status for operators. Transactional derived counters and an oldest-item
 index keep admission independent of a scan of the asset catalogue.
 
-## Account avatars
+## Account and room avatars
 
 Avatar uploads share this private bucket, signing, quota/rate limits and cleanup
 worker, but do not require room media permissions. The authenticated account owns
 its profile. Settings accepts local PNG/JPEG/WebP sources up to 20 MiB and 40
-megapixels, crops and resizes to at most 256×256, and encodes WebP at 80% quality
-(PNG fallback). It reduces dimensions further if needed to fit 64 KiB before
-uploading; the server caps new allocations at 64 KiB. Previously saved avatars
+megapixels, crops and resizes to at most 1080×1080, and encodes WebP at 0.92
+quality with a PNG fallback. It reduces dimensions further if needed to fit the
+2 MiB upload cap. Previously saved avatars
 remain readable. External URLs load the original bytes without this size limit.
 Completion accepts raster PNG/JPEG/WebP. The original
 rectangle is never uploaded. Final files use `avatars/<account-id>/<upload-id>`;
@@ -656,6 +656,13 @@ to 24 hours; failed storage deletion retains the charge for retry. Browser loads
 and updates propagate through the public avatar projection
 in snapshots. External HTTPS avatar URLs work even with storage disabled.
 See [Protocol](protocol.md#user-avatars).
+
+Group Info uses the same crop and encoder for room avatars. `w:room.avatar`
+authorizes allocation and completion in that room. Final files use
+`avatars/rooms/<stable-room-id>/<upload-id>` and count toward the uploading
+account’s quota. The current room reference protects the file from cleanup.
+Room readers can load it through the same client cache and read leases as user
+avatars. Replacing the photo or deleting the room releases the reference.
 
 Failed S3 availability probes are reused for at most one second so repeated
 allocations fail promptly during an outage. Concurrent probes share in-flight

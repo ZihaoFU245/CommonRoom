@@ -43,15 +43,15 @@ export function cropSquare(
     size,
   };
 }
-export const AVATAR_SIZE = 256;
-export const MAX_AVATAR_BYTES = 64 * 1024;
+export const AVATAR_SIZE = 1080;
+export const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 
 export async function encodeAvatar(source: HTMLCanvasElement): Promise<Blob> {
   const output = source.ownerDocument.createElement("canvas");
   const context = output.getContext("2d");
   if (!context) throw new Error("Unable to resize avatar.");
   // PNG fallback in browsers without WebP encoding must fit the same byte cap.
-  for (const size of [AVATAR_SIZE, 128, 96]) {
+  for (const size of [AVATAR_SIZE, 960, 720, 512]) {
     output.width = size;
     output.height = size;
     context.drawImage(source, 0, 0, size, size);
@@ -62,12 +62,12 @@ export async function encodeAvatar(source: HTMLCanvasElement): Promise<Blob> {
             ? resolve(value)
             : reject(new Error("Unable to encode avatar.")),
         "image/webp",
-        0.8,
+        0.92,
       ),
     );
     if (blob.size > 0 && blob.size <= MAX_AVATAR_BYTES) return blob;
   }
-  throw new Error("Compressed avatar exceeds 64 KiB.");
+  throw new Error("Compressed avatar exceeds 2 MiB.");
 }
 
 export interface CompletedAvatar {

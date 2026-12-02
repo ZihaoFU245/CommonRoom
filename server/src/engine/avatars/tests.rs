@@ -160,7 +160,7 @@ fn avatar_upload_ownership_type_limits_and_cleanup_lifecycle() {
     for size in [0, MAX_AVATAR_SIZE + 1] {
         assert!(e.allocate_avatar("bob", size).is_err());
     }
-    assert_eq!(MAX_AVATAR_SIZE, 65_536);
+    assert_eq!(MAX_AVATAR_SIZE, 2_097_152);
     {
         let boundary_engine = super::super::tests::engine();
         let boundary = boundary_engine

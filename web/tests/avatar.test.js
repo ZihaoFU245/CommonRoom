@@ -26,18 +26,20 @@ test("avatar encoding bounds bytes, requests WebP and shrinks PNG fallback", asy
   };
   const source = { ownerDocument: { createElement: () => output } };
   const blob = await encodeAvatar(source);
-  assert.equal(MAX_AVATAR_BYTES, 65536);
+  assert.equal(MAX_AVATAR_BYTES, 2 * 1024 * 1024);
   assert.equal(blob.type, "image/png");
-  assert.equal(blob.size, MAX_AVATAR_BYTES);
+  assert.equal(blob.size, 720 * 720 * 4);
   assert.deepEqual(attempts, [
-    [256, 256, "image/webp", 0.8],
-    [128, 128, "image/webp", 0.8],
+    [1080, 1080, "image/webp", 0.92],
+    [960, 960, "image/webp", 0.92],
+    [720, 720, "image/webp", 0.92],
   ]);
   output.toBlob = (callback) =>
     callback(new Blob(["small"], { type: "image/webp" }));
   assert.equal((await encodeAvatar(source)).type, "image/webp");
-  output.toBlob = (callback) => callback(new Blob([new Uint8Array(65537)]));
-  await assert.rejects(encodeAvatar(source), /exceeds 64 KiB/u);
+  output.toBlob = (callback) =>
+    callback(new Blob([new Uint8Array(MAX_AVATAR_BYTES + 1)]));
+  await assert.rejects(encodeAvatar(source), /exceeds 2 MiB/u);
   output.toBlob = (callback) => callback(null);
   await assert.rejects(encodeAvatar(source), /Unable to encode/u);
 });

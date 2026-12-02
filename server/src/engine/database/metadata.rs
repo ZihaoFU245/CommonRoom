@@ -11,6 +11,10 @@ pub(crate) struct MetadataWrite<'a> {
     pub(crate) operations: Vec<MetadataOp<'a>>,
 }
 pub(crate) enum MetadataOp<'a> {
+    ReadyRoomAvatar {
+        media: Box<crate::engine::media::Media>,
+        at: u64,
+    },
     CheckInviteExpiry {
         expires: u64,
     },

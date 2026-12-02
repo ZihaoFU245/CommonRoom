@@ -8,6 +8,7 @@ pub(crate) enum RoomUpdate {
     Add { username: String },
     Kick { username: String },
     Rename { name: String },
+    RemoveAvatar { avatar: String },
     Leave,
     Delete,
 }
@@ -110,6 +111,60 @@ pub(crate) fn native_metadata_command(input: &str) -> bool {
     crate::commands::execution(input) == crate::commands::Execution::Metadata
 }
 impl Engine {
+    pub(crate) fn prepare_room_avatar_completion(
+        &mut self,
+        actor: &str,
+        room_id: &str,
+        media: media::Media,
+        current: &media::Media,
+    ) -> Result<Option<PendingMetadata>, EngineError> {
+        self.authorize_avatar_upload(actor, current, Some(room_id))?;
+        if media.id != current.id
+            || media.uploader != current.uploader
+            || media.conversation != current.conversation
+            || !media.ready
+            || !matches!(
+                media.content_type.as_str(),
+                "image/png" | "image/jpeg" | "image/webp"
+            )
+        {
+            return Err("Avatar must be a PNG, JPEG or WebP image.".into());
+        }
+        if current.ready {
+            return Ok(None);
+        }
+        let name = self
+            .data
+            .rooms
+            .iter()
+            .find(|(_, room)| room.id == room_id)
+            .map(|(name, _)| name.clone())
+            .ok_or_else(|| EngineError::NotFound("Room not found.".into()))?;
+        let at = now();
+        let media = media.completed_record(at)?;
+        let before = MetadataChange::keyed(
+            &self.data,
+            changes::DirtyKeys {
+                rooms: [name.clone()].into(),
+                ..Default::default()
+            },
+        );
+        if let Some(room) = self.data.rooms.get_mut(&name) {
+            room.avatar = Some(avatars::avatar_path(&media.id));
+        }
+        let pending = self.capture_metadata(&before, vec![]);
+        before.restore(&mut self.data);
+        let mut pending = pending?;
+        pending.operations.insert(
+            0,
+            MetadataOp::ReadyRoomAvatar {
+                media: Box::new(media),
+                at,
+            },
+        );
+        Ok(Some(pending))
+    }
+
     pub(crate) fn prepare_metadata(
         &mut self,
         actor: Option<&str>,
@@ -296,6 +351,17 @@ impl Engine {
         let room = room.clone();
         let scope = authorization::Scope::Room(room_id.into());
         self.require(Some(actor), &scope, authorization::Action::Read)?;
+        if let RoomUpdate::RemoveAvatar { avatar } = &update {
+            self.require(Some(actor), &scope, authorization::Action::RoomAvatar)?;
+            let Some(current) = &target.avatar else {
+                return Ok(None);
+            };
+            if current != avatar {
+                return Err(EngineError::Conflict(
+                    "Room avatar changed. Try again.".into(),
+                ));
+            }
+        }
         if matches!(&update, RoomUpdate::Leave) && !target.members.contains(actor) {
             return Ok(None);
         }
@@ -334,6 +400,13 @@ impl Engine {
                 }
                 RoomUpdate::Leave => self.leave_room(actor, &room),
                 RoomUpdate::Delete => self.delete_room(Some(actor), &room),
+                RoomUpdate::RemoveAvatar { .. } => {
+                    if let Some(target) = self.data.rooms.get_mut(&room) {
+                        target.avatar = None;
+                        self.metadata_dirty = true;
+                    }
+                    Ok(())
+                }
                 RoomUpdate::Rename { .. } => {
                     Err(EngineError::Internal("Missing room rename plan.".into()))
                 }

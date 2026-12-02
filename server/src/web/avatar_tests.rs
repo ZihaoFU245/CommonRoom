@@ -1,6 +1,163 @@
 use super::super::media::tests::{app, request, storage_server};
 use super::*;
 
+async fn room_avatar_contract(mut app: App) -> String {
+    let (storage, server) = storage_server().await;
+    app.media = Some(storage);
+    let room = {
+        let mut engine = app.engine().unwrap();
+        engine
+            .execute(Some("alice"), None, "/room new photos")
+            .unwrap();
+        engine
+            .execute(Some("alice"), None, "/room add bob #photos")
+            .unwrap();
+        engine.data.rooms["photos"].id.clone()
+    };
+    let uploads = format!("/api/rooms/{room}/avatar/uploads");
+    assert_eq!(
+        request(&app, "bob", "POST", &uploads, json!({"size":8}))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, ticket) = request(&app, "alice", "POST", &uploads, json!({"size":8})).await;
+    assert_eq!(status, StatusCode::OK, "{ticket}");
+    let first = ticket["media_id"].as_str().unwrap();
+    let complete = format!("{uploads}/{first}/complete");
+    let (status, result) = request(&app, "alice", "POST", &complete, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let original = result["path"].as_str().unwrap();
+    let (_, member) = request(&app, "bob", "GET", "/api/me", json!(null)).await;
+    let entry = &member["rooms"][0];
+    assert_eq!(entry["avatar"], original);
+    assert!(
+        !entry["permissions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("w:room.avatar"))
+    );
+    assert_eq!(
+        request(&app, "bob", "GET", original, json!(null)).await.0,
+        StatusCode::TEMPORARY_REDIRECT
+    );
+    assert_eq!(
+        request(&app, "carol", "GET", original, json!(null)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let batch = json!({"items":[{"id":first,"kind":"avatars","link":true}]});
+    let (_, resolved) = request(&app, "bob", "POST", "/api/media/resolve", batch.clone()).await;
+    assert_eq!(resolved["items"][0]["status"], 200, "{resolved}");
+    assert!(resolved["items"][0]["lease_seconds"].as_u64().unwrap() > 0);
+
+    app.engine()
+        .unwrap()
+        .execute(None, None, "/grant bob #photos w:room.avatar")
+        .unwrap();
+    let (status, ticket) = request(&app, "bob", "POST", &uploads, json!({"size":8})).await;
+    assert_eq!(status, StatusCode::OK, "{ticket}");
+    let second = ticket["media_id"].as_str().unwrap();
+    let replacement = format!("{uploads}/{second}/complete");
+    app.engine()
+        .unwrap()
+        .execute(None, None, "/revoke bob #photos w:room.avatar")
+        .unwrap();
+    assert_eq!(
+        request(&app, "bob", "POST", &replacement, json!({}))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    app.engine()
+        .unwrap()
+        .execute(None, None, "/grant bob #photos w:room.avatar")
+        .unwrap();
+    let (status, result) = request(&app, "bob", "POST", &replacement, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let new_path = result["path"].as_str().unwrap();
+    // A replay of the first completed upload cannot replace the newer image.
+    assert_eq!(
+        request(&app, "alice", "POST", &complete, json!({})).await.0,
+        StatusCode::OK
+    );
+    let (_, resolved) = request(&app, "bob", "POST", "/api/media/resolve", batch).await;
+    assert_eq!(resolved["items"][0]["status"], 404, "{resolved}");
+    assert_eq!(
+        request(&app, "bob", "GET", new_path, json!(null)).await.0,
+        StatusCode::TEMPORARY_REDIRECT
+    );
+    let store = app.engine_read().unwrap().media_store();
+    let expired = store
+        .expired(crate::engine::media::timestamp() + 1)
+        .await
+        .unwrap();
+    assert!(expired.iter().any(|entry| entry.id == first));
+    assert!(!expired.iter().any(|entry| entry.id == second));
+    let update = format!("/api/rooms/{room}");
+    let remove = json!({"action":"remove_avatar","avatar":new_path});
+    app.engine()
+        .unwrap()
+        .execute(None, None, "/revoke bob #photos w:room.avatar")
+        .unwrap();
+    assert_eq!(
+        request(&app, "bob", "POST", &update, remove.clone())
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(
+            &app,
+            "alice",
+            "POST",
+            &update,
+            json!({"action":"remove_avatar","avatar":original})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            request(&app, "alice", "POST", &update, remove.clone())
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        request(&app, "bob", "GET", new_path, json!(null)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let expired = store
+        .expired(crate::engine::media::timestamp() + 1)
+        .await
+        .unwrap();
+    assert!(expired.iter().any(|entry| entry.id == second));
+    server.abort();
+    room
+}
+
+#[tokio::test]
+async fn sqlite_room_avatar_enforces_permissions_caches_and_recovers() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("chat.sqlite");
+    let room = room_avatar_contract(app(Engine::open(&path).unwrap())).await;
+    let engine = Engine::open(&path).unwrap();
+    assert_eq!(engine.data.rooms["photos"].id, room);
+    assert!(engine.data.rooms["photos"].avatar.is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
+async fn postgres_room_avatar_enforces_permissions_caches_and_recovers() {
+    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let room = room_avatar_contract(app(Engine::open_postgres(&fixture.url).unwrap())).await;
+    let engine = Engine::open_postgres(&fixture.url).unwrap();
+    assert_eq!(engine.data.rooms["photos"].id, room);
+    assert!(engine.data.rooms["photos"].avatar.is_none());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_http_abort_during_profile_commit_still_publishes_and_stays_healthy() {

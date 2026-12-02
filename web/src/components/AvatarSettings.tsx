@@ -4,7 +4,7 @@ import { controlMotion } from "../features/preferences/motion.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import autoAnimate from "@formkit/auto-animate";
 import { Avatar } from "./Avatar.tsx";
-import type { Snapshot } from "../api/protocol.ts";
+import type { Room, Snapshot } from "../api/protocol.ts";
 import { saveErrorMessage } from "../features/preferences/saveFeedback.ts";
 import { api } from "../api/client.ts";
 import { uploadFile } from "../api/media.ts";
@@ -15,7 +15,13 @@ import {
   encodeAvatar,
 } from "../features/preferences/avatar.ts";
 
-export function AvatarSettings({ state }: { state: Snapshot }) {
+export function AvatarSettings({
+  state,
+  room,
+  onUploaded,
+}:
+  | { state: Snapshot; room?: never; onUploaded?: never }
+  | { state?: never; room: Room; onUploaded: (path: string) => void }) {
   const [menu, setMenu] = useState(false);
   const [urlMode, setUrlMode] = useState(false);
   const [url, setUrl] = useState("");
@@ -35,7 +41,7 @@ export function AvatarSettings({ state }: { state: Snapshot }) {
     previous: string | undefined;
   }>();
   const avatarButton = useRef<HTMLButtonElement>(null);
-  const currentAvatar = state.avatars?.[state.username];
+  const currentAvatar = state ? state.avatars?.[state.username] : room.avatar;
   useEffect(() => {
     if (committed && currentAvatar !== committed.previous)
       setCommitted(undefined);
@@ -73,7 +79,7 @@ export function AvatarSettings({ state }: { state: Snapshot }) {
       const working = document.createElement("canvas");
       const scale = Math.min(
         1,
-        1024 / Math.max(decoded.naturalWidth, decoded.naturalHeight),
+        2160 / Math.max(decoded.naturalWidth, decoded.naturalHeight),
       );
       working.width = Math.max(1, Math.round(decoded.naturalWidth * scale));
       working.height = Math.max(1, Math.round(decoded.naturalHeight * scale));
@@ -168,13 +174,18 @@ export function AvatarSettings({ state }: { state: Snapshot }) {
     );
     const blob = await encodeAvatar(element);
     signal.throwIfAborted();
-    setPreview(URL.createObjectURL(blob));
+    if (state) setPreview(URL.createObjectURL(blob));
     setMenu(false);
     focusControl(avatarButton.current);
     const uploadId = randomUuid();
     let allocated = false;
     try {
-      const ticket = await api.allocateAvatar(blob.size, signal, uploadId);
+      const ticket = await api.allocateAvatar(
+        blob.size,
+        signal,
+        uploadId,
+        room?.id,
+      );
       allocated = true;
       await uploadFile(
         ticket,
@@ -185,7 +196,15 @@ export function AvatarSettings({ state }: { state: Snapshot }) {
         ),
         signal,
       );
-      const complete = await api.completeAvatar(ticket.media_id, signal);
+      const complete = await api.completeAvatar(
+        ticket.media_id,
+        signal,
+        room?.id,
+      );
+      if (onUploaded) {
+        if (!signal.aborted) onUploaded(complete.path);
+        return;
+      }
       setCommitted({ path: complete.path, previous: currentAvatar });
       setPreview(undefined);
       setFile(null);
@@ -202,7 +221,12 @@ export function AvatarSettings({ state }: { state: Snapshot }) {
       // A replay cannot reserve another slot, even when the first request is late.
       if (!allocated)
         await api
-          .allocateAvatar(blob.size, new AbortController().signal, uploadId)
+          .allocateAvatar(
+            blob.size,
+            new AbortController().signal,
+            uploadId,
+            room?.id,
+          )
           .catch(() => {});
       await api.abandonMedia(uploadId).catch(() => {});
       throw error;
@@ -210,35 +234,37 @@ export function AvatarSettings({ state }: { state: Snapshot }) {
   }
   return (
     <div class="avatar-settings" ref={animatedSettings}>
-      <div class="account-card">
-        <button
-          type="button"
-          class="account-avatar"
-          aria-label="Change avatar"
-          aria-expanded={menu}
-          ref={avatarButton}
-          aria-busy={busy}
-          onClick={() => {
-            if (!busy) setMenu(!menu);
-          }}
-        >
-          <Avatar
-            key={avatarVersion}
-            url={displayed}
-            {...(preview ? { preview } : {})}
-            decorative={false}
-            name={state.username}
-            large
-            fallback
-          />
-        </button>
-        <div>
-          <strong>
-            <DisplayName name={state.username} />
-          </strong>
-          <p>Groups: {state.groups.join(", ") || "none"}</p>
+      {state && (
+        <div class="account-card">
+          <button
+            type="button"
+            class="account-avatar"
+            aria-label="Change avatar"
+            aria-expanded={menu}
+            ref={avatarButton}
+            aria-busy={busy}
+            onClick={() => {
+              if (!busy) setMenu(!menu);
+            }}
+          >
+            <Avatar
+              key={avatarVersion}
+              url={displayed}
+              {...(preview ? { preview } : {})}
+              decorative={false}
+              name={state.username}
+              large
+              fallback
+            />
+          </button>
+          <div>
+            <strong>
+              <DisplayName name={state.username} />
+            </strong>
+            <p>Groups: {state.groups.join(", ") || "none"}</p>
+          </div>
         </div>
-      </div>
+      )}
       {feedback && (
         <p
           class={failed ? "account-error" : "account-summary"}
@@ -257,6 +283,14 @@ export function AvatarSettings({ state }: { state: Snapshot }) {
         >
           Cancel upload
         </button>
+      )}
+      {room && !file && !busy && (
+        <div class="avatar-menu">
+          <button type="button" onClick={() => input.current?.click()}>
+            Choose image
+          </button>
+          <p class="account-summary">PNG, JPEG or WebP up to 20 MiB.</p>
+        </div>
       )}
       {menu && (
         <div class="avatar-menu" aria-label="Avatar actions">
