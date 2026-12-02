@@ -13,6 +13,7 @@ import {
 } from "../../src/features/preferences/inputFocus.ts";
 import { useSettingsMotion } from "../../src/hooks/useSettingsMotion.ts";
 import { Chat } from "../../src/components/Chat.tsx";
+import { AppErrorBoundary } from "../../src/components/AppErrorBoundary.tsx";
 import { api } from "../../src/api/client.ts";
 import { defaultSeeds } from "../../src/features/preferences/palette.ts";
 import { applyAppearance } from "../../src/features/preferences/appearance.ts";
@@ -27,7 +28,139 @@ import {
   dismissDialogBackdrop,
 } from "./harness.mjs";
 
+import { page, sticker } from "./library-fixtures.mjs";
+
 export async function navigationRegressions() {
+  await test("profile uses the chat pane and separates sticker previews from management", async () => {
+    const url = location.href;
+    const entry = history.state;
+    const sidebar = localStorage.getItem("commonroom-sidebar-open");
+    const narrow = matchMedia(mobileLayout).matches;
+    history.replaceState(null, "", location.pathname + location.search);
+    localStorage.setItem("commonroom-sidebar-open", "true");
+    api.library = async () => page([sticker]);
+    api.mediaConfig = async () => ({ enabled: true, max_size: 10000 });
+    try {
+      render(
+        h(Chat, {
+          initial: empty,
+          onLogout() {},
+          appearance: {
+            theme: "light",
+            setTheme() {},
+            seeds: defaultSeeds,
+            setSeeds() {},
+          },
+        }),
+        tests,
+      );
+      const trigger = tests.querySelector(".settings-toggle");
+      check(
+        !tests.querySelector(".profile-identity button"),
+        "the account identity is passive",
+      );
+      trigger.click();
+      await until(() =>
+        tests.querySelector(".conversation-pane > #user-profile"),
+      );
+      const pane = tests.querySelector("#user-profile");
+      check(
+        !pane.closest("dialog"),
+        "the profile is a page in the conversation pane",
+      );
+      check(
+        tests.querySelector(".conversation-pane > main").inert,
+        "chat is inactive beneath the profile",
+      );
+      check(
+        trigger.checkVisibility() !== narrow,
+        "the desktop sidebar stays available",
+      );
+      await until(() => pane.querySelector(".profile-sticker-preview li"));
+      const storage = pane.querySelector(
+        ".profile-stickers-summary > .library-quota",
+      );
+      check(
+        storage?.querySelector('[role="progressbar"]') &&
+          !storage.closest(".conversation-settings-rows"),
+        "the storage widget appears above Settings",
+      );
+      check(
+        !pane.querySelector(".profile-stickers"),
+        "sticker management is absent from the overview",
+      );
+      const row = pane.querySelector('[data-profile-page="stickers"]');
+      row.click();
+      await until(() => pane.querySelector('[aria-label="Preview wave.gif"]'));
+      check(
+        pane.querySelector("h1").textContent === "Stickers" &&
+          !pane.querySelector(".profile-sticker-preview").checkVisibility() &&
+          !storage.checkVisibility() &&
+          !pane.querySelector('.profile-stickers [role="progressbar"]'),
+        "the Stickers row opens management inside the same pane",
+      );
+      history.back();
+      await until(() => document.activeElement === row);
+      pane.querySelector('[aria-label="Close profile"]').click();
+      await until(() => !tests.querySelector("#user-profile"));
+      check(
+        document.activeElement === trigger,
+        "closing the profile restores focus",
+      );
+      location.hash = "settings=security";
+      await new Promise((resolve) =>
+        window.addEventListener("hashchange", resolve, { once: true }),
+      );
+      check(
+        !tests.querySelector("#user-profile"),
+        "legacy settings fragments do not open a page",
+      );
+    } finally {
+      render(null, tests);
+      history.replaceState(entry, "", url);
+      if (sidebar === null) localStorage.removeItem("commonroom-sidebar-open");
+      else localStorage.setItem("commonroom-sidebar-open", sidebar);
+    }
+  });
+
+  await test("pane rendering errors leave the surrounding UI active and reset on navigation", async () => {
+    function Pane({ route }) {
+      if (route === "broken") throw new Error("Broken settings fixture");
+      return h("p", null, "Security settings");
+    }
+    const show = (route) =>
+      render(
+        h("div", null, [
+          h("button", { id: "outside-pane" }, "Conversations"),
+          h(
+            AppErrorBoundary,
+            {
+              scope: "Profile (fixture)",
+              resetKey: route,
+              fallback: h("p", { role: "alert" }, "Couldn’t open settings"),
+            },
+            h(Pane, { route }),
+          ),
+        ]),
+        tests,
+      );
+    show("broken");
+    await until(() => tests.querySelector('[role="alert"]'));
+    const outside = tests.querySelector("#outside-pane");
+    outside.focus();
+    check(
+      document.activeElement === outside,
+      "the rest of the app stays active",
+    );
+    show("security");
+    await until(() => tests.textContent.includes("Security settings"));
+    check(
+      !tests.querySelector('[role="alert"]') &&
+        tests.querySelector("#outside-pane") === outside,
+      "the next page renders without remounting surrounding controls",
+    );
+  });
+
   await test("account pins follow remote updates and retain stable identities across renames", async () => {
     let revision = 0;
     let values = {};
@@ -291,12 +424,12 @@ export async function navigationRegressions() {
         check(document.activeElement !== field, `${selector} stays unfocused`);
       }
     }
-    for (const [editor, input, section] of [
-      ["rename", "name", "account"],
-      ["displayname", "displayname", "account"],
-      ["password", "old-password", "security"],
+    for (const [editor, input] of [
+      ["rename", "name"],
+      ["displayname", "displayname"],
+      ["password", "old-password"],
     ]) {
-      render(h(AccountEditor, { state, section }), tests);
+      render(h(AccountEditor, { state }), tests);
       tests.querySelector(`[aria-controls="account-${editor}-editor"]`).click();
       await checkEditor(`#account-${input}`, desktop);
       render(null, tests);
@@ -2843,74 +2976,37 @@ export async function conversationNavigationRegressions() {
           "returning to the conversation list leaves every room unhighlighted",
         );
         tests.querySelector(".settings-toggle").click();
-        await until(() => tests.querySelector(".settings-dialog")?.open);
+        await until(() => tests.querySelector("#user-profile"));
         await checkMotion("forward");
-        const settings = tests.querySelector(".settings-dialog");
-        const title = settings.querySelector("#settings-title");
+        const profile = tests.querySelector("#user-profile");
+        const title = profile.querySelector("#user-profile-heading");
+        const account = profile.querySelector('[data-profile-page="account"]');
         check(
           document.activeElement === title &&
-            getComputedStyle(title).outlineStyle === "none",
-          "Settings opens with focus on its static title and no focus ring",
+            profile.getBoundingClientRect().width === innerWidth,
+          "mobile Profile & Settings takes the full viewport and focuses its title",
         );
-        const layout = settings.getBoundingClientRect();
-        const sections = settings.querySelector(".settings-navigation");
-        check(
-          layout.width === innerWidth,
-          "mobile settings take the full viewport width",
-        );
-        check(
-          !settings.querySelector(".settings-content"),
-          "settings start at the section list",
-        );
-        sections.querySelector("button").click();
-        await until(() => document.activeElement?.id === "settings-title");
+        account.click();
+        await until(() => title.textContent === "Account");
         await checkMotion("forward");
         check(
-          getComputedStyle(sections).display === "none",
-          "a section takes the full page",
-        );
-        check(
-          settings.querySelector(".settings-content")?.getBoundingClientRect()
-            .width > 0,
-          "the selected section is visible",
-        );
-        check(
-          location.hash.includes("settings=account"),
-          "Settings sections have a history entry",
+          location.hash.includes("profile=account"),
+          "Account has a history entry",
         );
         await traverseHistory(
           "back",
-          () => !settings.querySelector(".settings-content"),
+          () => title.textContent === "Profile & Settings",
         );
-        check(
-          location.hash.includes("settings=index"),
-          "browser Back returns to the Settings index",
-        );
-        await traverseHistory("forward", () =>
-          settings.querySelector(".settings-content"),
-        );
-        settings.querySelector(".settings-back").click();
-        await until(
-          () => document.activeElement === sections.querySelector("button"),
-        );
+        await traverseHistory("forward", () => title.textContent === "Account");
+        profile.querySelector('[aria-label="Back to profile"]').click();
+        await until(() => document.activeElement === account);
         await checkMotion("back");
-        await traverseHistory(
-          "back",
-          () => !tests.querySelector(".settings-dialog"),
-        );
-        await traverseHistory(
-          "forward",
-          () => tests.querySelector(".settings-dialog")?.open,
-        );
-        tests.querySelector(".settings-navigation button").click();
-        await until(() => tests.querySelector(".settings-back"));
-        await checkMotion("forward");
-        tests.querySelector(".settings-close").click();
-        await until(() => !tests.querySelector(".settings-dialog"));
+        profile.querySelector('[aria-label="Close profile"]').click();
+        await until(() => !tests.querySelector("#user-profile"));
         await checkMotion("back");
         check(
           conversation.inert && getComputedStyle(list).display !== "none",
-          "closing settings returns to the conversation list",
+          "closing Profile & Settings returns to the conversation list",
         );
         beta.click();
         await until(

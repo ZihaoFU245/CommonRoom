@@ -41,7 +41,9 @@ import { SidebarResizeHandle } from "./SidebarResizeHandle.tsx";
 import { ConversationInfo } from "./ConversationInfo.tsx";
 import { ChatHeader } from "./ChatHeader.tsx";
 import { OutgoingPane } from "./OutgoingPane.tsx";
-import { Settings } from "./Settings.tsx";
+import { UserProfile } from "./UserProfile.tsx";
+import { AppErrorBoundary } from "./AppErrorBoundary.tsx";
+import { PickerIcon } from "./PickerIcon.tsx";
 import { BotProgress } from "./BotProgress.tsx";
 import { Composer } from "./Composer.tsx";
 import { LibrarySourceContext } from "./LibrarySourceContext.ts";
@@ -140,10 +142,10 @@ export function Chat({
           NotificationClass: window.Notification,
           worker: navigator.serviceWorker?.ready,
           background: document.hidden || !document.hasFocus(),
-          selected: infoOpen ? "" : selectedRef.current,
+          selected: covered ? "" : selectedRef.current,
           open: (view) => {
             window.focus();
-            if (narrow || infoOpen) choose(view, { focusComposer: false });
+            if (narrow || covered) choose(view, { focusComposer: false });
             else setSelected(view);
           },
         }),
@@ -165,8 +167,12 @@ export function Chat({
     narrow,
     mobileHome,
     conversationListOpen,
-    settings,
-    settingsOpen,
+    profile,
+    profileOpen,
+    openProfile,
+    openProfilePage,
+    backToProfile,
+    closeProfile,
     hasConversation,
     infoOpen,
     infoView,
@@ -184,10 +190,6 @@ export function Chat({
     backFromConversationInfoPage,
     closeConversationInfo,
     finishConversationExit,
-    openSettings,
-    openSettingsSection,
-    backToSettingsIndex,
-    closeSettings,
   } = useChatNavigation({
     initial,
     state,
@@ -212,11 +214,15 @@ export function Chat({
   useEffect(() => {
     writeStorage("commonroom-sidebar-open", String(menu));
   }, [menu]);
+  const covered = infoOpen || profileOpen;
+  const paneTitle = profileOpen ? "Profile & Settings" : "Conversation Info";
+  const settingsButton = useRef<HTMLButtonElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const listHeading = useRef<HTMLHeadingElement>(null);
   const conversationHeading = useRef<HTMLHeadingElement>(null);
   const infoHeading = useRef<HTMLHeadingElement>(null);
   const infoButton = useRef<HTMLButtonElement>(null);
+  const profileHeading = useRef<HTMLHeadingElement>(null);
   const previousMobilePage = useRef({ narrow, mobileHome, selected });
   useLayoutEffect(() => {
     const previous = previousMobilePage.current;
@@ -245,17 +251,22 @@ export function Chat({
     requestAnimationFrame(() => focusControl(menuButton.current));
   }
   const infoBackdrop = useRef<HTMLButtonElement>(null);
-  const dismissInfo = useEvent(() => {
+  const focusPaneFailure = useEvent((element: HTMLButtonElement | null) => {
+    focusControl(element, { preventScroll: true });
+  });
+  const dismissPane = useEvent(() => {
+    const close = profileOpen ? closeProfile : closeConversationInfo;
     const backdrop = infoBackdrop.current;
-    const panel =
-      infoHeading.current?.closest<HTMLElement>(".conversation-info");
+    const panel = (
+      profileOpen ? profileHeading : infoHeading
+    ).current?.closest<HTMLElement>(".conversation-info");
     if (
       !backdrop ||
       !panel ||
       !backdrop.checkVisibility() ||
       !matchMedia("(prefers-reduced-motion: no-preference)").matches
     ) {
-      closeConversationInfo();
+      close();
       return;
     }
     if (panel.inert) return;
@@ -274,28 +285,29 @@ export function Chat({
     );
     void slide.finished.then(
       () => {
-        if (backdrop === infoBackdrop.current) closeConversationInfo();
+        if (backdrop === infoBackdrop.current) close();
       },
       () => {},
     );
   });
   useEffect(() => {
-    if (settingsOpen || (!infoOpen && (narrow || !menu))) return;
+    if (!covered && (narrow || !menu)) return;
     const close = (event: KeyboardEvent) => {
       if (
         event.key === "Escape" &&
         !event.defaultPrevented &&
         !document.querySelector("dialog:modal")
       ) {
-        if (infoOpen) {
+        if (covered) {
           event.preventDefault();
-          dismissInfo();
+          if (profile && profile !== "index") backToProfile();
+          else dismissPane();
         } else closeMenu();
       }
     };
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
-  }, [narrow, menu, settingsOpen, infoOpen, dismissInfo]);
+  }, [narrow, menu, covered, profile, backToProfile, dismissPane]);
   const desiredRoom = useRef<string | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const historyElement = useRef<HTMLElement>(null);
@@ -334,23 +346,27 @@ export function Chat({
     return request;
   });
   useEffect(() => {
-    if (!conversationListOpen && infoView !== selected)
+    if (!conversationListOpen && !profileOpen && infoView !== selected)
       clearChatUnread(selected);
-  }, [selected, conversationListOpen, clearChatUnread, infoView]);
+  }, [selected, conversationListOpen, clearChatUnread, infoView, profileOpen]);
   const [showBotStatus, setShowBotStatus] = useBotStatus(
     state.account_access.id,
     state.bot_status_preference === true,
   );
-  const wasInfoOpen = useRef(false);
+  const previousPane = useRef({ infoOpen: false, profileOpen: false });
   useLayoutEffect(() => {
-    if (infoOpen !== wasInfoOpen.current) {
-      if (!conversationListOpen)
-        focusControl((infoOpen ? infoHeading : infoButton).current, {
-          preventScroll: true,
-        });
-      wasInfoOpen.current = infoOpen;
-    }
-  }, [infoOpen, conversationListOpen]);
+    const previous = previousPane.current;
+    previousPane.current = { infoOpen, profileOpen };
+    if (profileOpen) return;
+    if (infoOpen && !previous.infoOpen)
+      focusControl(infoHeading.current, { preventScroll: true });
+    else if (previous.profileOpen) {
+      const trigger = settingsButton.current;
+      if (trigger?.checkVisibility())
+        focusControl(trigger, { preventScroll: true });
+    } else if (previous.infoOpen && !conversationListOpen)
+      focusControl(infoButton.current, { preventScroll: true });
+  }, [infoOpen, profileOpen, conversationListOpen]);
   const tail = useMemo(
     () =>
       direct
@@ -373,7 +389,7 @@ export function Chat({
   );
   const commands = useCommands({
     setNotificationsMuted: setMuted,
-    openNotificationSettings: () => openSettingsSection("notifications"),
+    openNotificationSettings: () => openProfilePage("notifications"),
 
     botCommands: useBotCommands(
       room?.id ?? state.private_access[selected]?.id,
@@ -464,7 +480,7 @@ export function Chat({
   const displaySelection = useRef<{ name: string; started: number }>();
   const displayStart = useRef<number>();
   const conversationDisplayed =
-    !conversationListOpen && !infoOpen && (Boolean(room) || direct);
+    !conversationListOpen && !covered && (Boolean(room) || direct);
   useLayoutEffect(() => {
     if (!conversationDisplayed) return;
     const pending = displaySelection.current;
@@ -535,7 +551,7 @@ export function Chat({
     messages,
     historyReady,
     output,
-    settingsOpen: settingsOpen || infoOpen,
+    conversationCovered: covered,
     conversationListOpen,
     status,
     loadSequence,
@@ -667,6 +683,37 @@ export function Chat({
   async function changeNameColor(color: NameColor | null, room: string | null) {
     await api.color(color, room);
   }
+  const settingsProps = {
+    state,
+    aliases: commands.aliases,
+    onSaveAlias: commands.saveAliasMapping,
+    onRemoveAlias: commands.removeAliasMapping,
+    fonts,
+    theme,
+    seeds,
+    markdown: commands.markdown,
+    onMarkdownChange: commands.changeMarkdown,
+    alwaysSendWithEnter,
+    onAlwaysSendWithEnterChange: setAlwaysSendWithEnter,
+    latex,
+    onLatexChange: setLatex,
+    nameColors: showNameColors,
+    onNameColorsChange: setShowNameColors,
+    messageBarOpacity,
+    onMessageBarOpacityChange: setMessageBarOpacity,
+    messageBars,
+    onMessageBarsChange: setMessageBars,
+    nameBorders,
+    onNameBordersChange: setNameBorders,
+    showBotStatus,
+    onShowBotStatusChange: setShowBotStatus,
+    allowHtml,
+    onAllowHtmlChange: setAllowHtml,
+    onChange: setFonts,
+    onThemeChange: setTheme,
+    onSeedsChange: setSeeds,
+    onNameColorChange: changeNameColor,
+  };
   const view = (
     <div
       class={`chat-shell ${!narrow && menu ? "navigation-open" : ""} ${conversationListOpen ? "mobile-conversation-list" : ""} ${messageBars ? "show-message-bars" : ""} ${nameBorders ? "show-name-borders" : ""}`}
@@ -696,48 +743,11 @@ export function Chat({
           onConfirm={commands.confirmDelete}
         />
       )}
-      {settingsOpen && (
-        <Settings
-          state={state}
-          aliases={commands.aliases}
-          onSaveAlias={commands.saveAliasMapping}
-          onRemoveAlias={commands.removeAliasMapping}
-          fonts={fonts}
-          theme={theme}
-          seeds={seeds}
-          markdown={commands.markdown}
-          onMarkdownChange={commands.changeMarkdown}
-          alwaysSendWithEnter={alwaysSendWithEnter}
-          onAlwaysSendWithEnterChange={setAlwaysSendWithEnter}
-          latex={latex}
-          onLatexChange={setLatex}
-          nameColors={showNameColors}
-          onNameColorsChange={setShowNameColors}
-          messageBarOpacity={messageBarOpacity}
-          onMessageBarOpacityChange={setMessageBarOpacity}
-          messageBars={messageBars}
-          onMessageBarsChange={setMessageBars}
-          nameBorders={nameBorders}
-          onNameBordersChange={setNameBorders}
-          showBotStatus={showBotStatus}
-          onShowBotStatusChange={setShowBotStatus}
-          allowHtml={allowHtml}
-          onAllowHtmlChange={setAllowHtml}
-          onChange={setFonts}
-          onThemeChange={setTheme}
-          onSeedsChange={setSeeds}
-          onNameColorChange={changeNameColor}
-          screen={settings}
-          onSection={openSettingsSection}
-          onBack={backToSettingsIndex}
-          onClose={closeSettings}
-        />
-      )}
       <div class="chat-layout" ref={animatedLayout}>
         {(narrow || menu) && (
           <Sidebar
             mobile={narrow}
-            active={!settingsOpen && (!narrow || conversationListOpen)}
+            active={!narrow || conversationListOpen}
             heading={listHeading}
             state={state}
             selected={selected}
@@ -745,7 +755,9 @@ export function Chat({
             preferences={chatListPreferences}
             markRead={markChatRead}
             choose={choose}
-            openSettings={openSettings}
+            openProfile={openProfile}
+            profileOpen={profileOpen}
+            settingsButton={settingsButton}
             toggleNotifications={() => {
               toggleNotifications().catch(reportUnexpectedError);
             }}
@@ -759,8 +771,8 @@ export function Chat({
           <DisplayNamesContext.Provider value={viewDisplayNames}>
             <main
               class="conversation"
-              inert={conversationListOpen || infoOpen}
-              data-info-covered={infoOpen || undefined}
+              inert={conversationListOpen || covered}
+              data-info-covered={covered || undefined}
             >
               <ChatHeader
                 heading={conversationHeading}
@@ -779,7 +791,7 @@ export function Chat({
                 {preferenceSyncError && (
                   <p role="status">{preferenceSyncError}</p>
                 )}
-                {!infoOpen && (showJumpToUnread || showJumpToBottom) && (
+                {!covered && (showJumpToUnread || showJumpToBottom) && (
                   <div class="unread-bar" key={selected}>
                     <button
                       onClick={showJumpToUnread ? jumpToUnread : jumpToBottom}
@@ -884,15 +896,18 @@ export function Chat({
               />
             </main>
           </DisplayNamesContext.Provider>
-          {infoOpen && (
+          {covered && (
             <>
               <button
+                key={profileOpen ? "profile" : "info"}
                 class="conversation-info-backdrop"
                 ref={infoBackdrop}
                 type="button"
-                aria-label="Dismiss conversation info"
+                aria-label={
+                  profileOpen ? "Dismiss profile" : "Dismiss conversation info"
+                }
                 tabIndex={-1}
-                onClick={dismissInfo}
+                onClick={dismissPane}
                 onWheel={(event) => {
                   const history = historyElement.current;
                   if (!history || event.ctrlKey || event.deltaY === 0) return;
@@ -928,64 +943,122 @@ export function Chat({
                   backdropTouchY.current = y;
                 }}
               />
-              <DisplayNamesContext.Provider
-                value={
-                  contact || peer
-                    ? (state.display_names ?? {})
-                    : viewDisplayNames
+              <AppErrorBoundary
+                scope={
+                  profile
+                    ? `Profile (${profile})`
+                    : `Conversation Info (${infoPage ?? "overview"})`
+                }
+                resetKey={
+                  profile
+                    ? `profile:${profile}`
+                    : `info:${infoSelected}:${infoPage ?? ""}`
+                }
+                fallback={
+                  <section
+                    class="conversation conversation-info"
+                    aria-label={paneTitle}
+                  >
+                    <header class="conversation-info-header">
+                      <button
+                        type="button"
+                        aria-label={
+                          profileOpen
+                            ? "Close profile"
+                            : "Close conversation info"
+                        }
+                        ref={focusPaneFailure}
+                        onClick={
+                          profileOpen ? closeProfile : closeConversationInfo
+                        }
+                      >
+                        <PickerIcon name="close" />
+                      </button>
+                      <h1>{paneTitle}</h1>
+                    </header>
+                    <div class="conversation-info-scroll conversation-settings-page">
+                      <p role="alert">
+                        This page couldn’t be displayed. Close it and reopen it
+                        to try again.
+                      </p>
+                    </div>
+                  </section>
                 }
               >
-                <ConversationInfo
-                  key={
-                    room?.id ?? state.private_access[selected]?.id ?? selected
-                  }
-                  heading={infoHeading}
-                  state={state}
-                  selected={infoSelected}
-                  room={contact ? undefined : room}
-                  peer={contact ?? peer}
-                  pinned={
-                    chatListPreferences.pinPosition(infoSelected) !== undefined
-                  }
-                  showNameColors={showNameColors}
-                  allowHtml={allowHtml}
-                  onPin={
-                    infoSelected.startsWith("@direct:") &&
-                    !state.private_access[infoSelected]
-                      ? () =>
-                          saveAccountPreferences(() =>
-                            api.pinContact(infoSelected.slice(8)),
-                          )
-                      : () =>
-                          chatListPreferences.change(
-                            "pinned",
-                            infoSelected,
-                            chatListPreferences.pinPosition(infoSelected) ===
-                              undefined,
-                          )
-                  }
-                  onMessage={openDirectChat}
-                  onContact={openMemberContact}
-                  onBackToRoom={contact ? backToRoomInfo : undefined}
-                  page={room && infoContact && !contact ? undefined : infoPage}
-                  onOpenPage={openConversationInfoPage}
-                  onBack={backFromConversationInfoPage}
-                  onClose={dismissInfo}
-                  onJumpToMessage={(sequence) => {
-                    setMediaJump({ view: selected, sequence });
-                    dismissInfo();
-                  }}
-                  onExit={finishConversationExit}
-                  onNameColorChange={changeNameColor}
-                />
-              </DisplayNamesContext.Provider>
+                {profile ? (
+                  <UserProfile
+                    {...settingsProps}
+                    heading={profileHeading}
+                    screen={profile}
+                    onOpenPage={openProfilePage}
+                    onBack={backToProfile}
+                    onClose={dismissPane}
+                  />
+                ) : (
+                  <DisplayNamesContext.Provider
+                    value={
+                      contact || peer
+                        ? (state.display_names ?? {})
+                        : viewDisplayNames
+                    }
+                  >
+                    <ConversationInfo
+                      key={
+                        room?.id ??
+                        state.private_access[selected]?.id ??
+                        selected
+                      }
+                      heading={infoHeading}
+                      state={state}
+                      selected={infoSelected}
+                      room={contact ? undefined : room}
+                      peer={contact ?? peer}
+                      pinned={
+                        chatListPreferences.pinPosition(infoSelected) !==
+                        undefined
+                      }
+                      showNameColors={showNameColors}
+                      allowHtml={allowHtml}
+                      onPin={
+                        infoSelected.startsWith("@direct:") &&
+                        !state.private_access[infoSelected]
+                          ? () =>
+                              saveAccountPreferences(() =>
+                                api.pinContact(infoSelected.slice(8)),
+                              )
+                          : () =>
+                              chatListPreferences.change(
+                                "pinned",
+                                infoSelected,
+                                chatListPreferences.pinPosition(
+                                  infoSelected,
+                                ) === undefined,
+                              )
+                      }
+                      onMessage={openDirectChat}
+                      onContact={openMemberContact}
+                      onBackToRoom={contact ? backToRoomInfo : undefined}
+                      page={
+                        room && infoContact && !contact ? undefined : infoPage
+                      }
+                      onOpenPage={openConversationInfoPage}
+                      onBack={backFromConversationInfoPage}
+                      onClose={dismissPane}
+                      onJumpToMessage={(sequence) => {
+                        setMediaJump({ view: selected, sequence });
+                        dismissPane();
+                      }}
+                      onExit={finishConversationExit}
+                      onNameColorChange={changeNameColor}
+                    />
+                  </DisplayNamesContext.Provider>
+                )}
+              </AppErrorBoundary>
             </>
           )}
         </div>
       </div>
-      {!narrow && (
-        <SidebarResizeHandle shell={shell} hidden={!menu || settingsOpen} />
-      )}
+      {!narrow && <SidebarResizeHandle shell={shell} hidden={!menu} />}
     </div>
   );
   return (

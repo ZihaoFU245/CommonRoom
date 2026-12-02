@@ -258,6 +258,21 @@ handle or focus it and use the left and right arrow keys.
 Home and End set the sidebar to its minimum and maximum. The sidebar starts at
 280px and can range from 240px to 480px while leaving at least 360px for the chat
 column. The browser remembers the chosen width.
+Select the Settings gear at the bottom of the sidebar to open Profile & Settings in
+the chat pane, using the same layout as conversation Info. Select the centered
+avatar to enlarge it, or select the username to copy it. The Stickers row opens
+the full collection beneath the profile header. The profile overview shows a
+strip of owned sticker previews. The Stickers page arranges images in a
+borderless waterfall at their original proportions. Select Add sticker to
+upload. Right-click a sticker, press and hold, or press Shift+F10 to open its
+actions. You can save a hidden owned sticker to the picker or delete it to
+release ownership. The Media storage widget below the sticker previews shows
+the account’s usage and quota. Use the pen by the profile avatar to change it,
+or the pens in Account to edit your username and display name. Appearance
+shows controls in rows. Its header reset restores the default theme, font
+sizes, and custom palette after confirmation. Alias, Preferences,
+Notifications, and Security open in the same pane.
+
 Select the conversation title area to open its info. When the chat column is
 at least 800px wide, Info slides in on the right and leaves the sidebar exposed.
 The panel grows up to 760px wide while keeping at least 360px of chat visible.
@@ -341,7 +356,7 @@ can still focus their container or a button. ESLint enforces the shared helper
 for scripted focus and disallows field `autoFocus` in web components.
 The same input policy makes mobile Return insert a newline. The Send button
 submits the draft.
-In the phone layout, Settings opens full-screen. The Settings index and its
+In the phone layout, Profile & Settings opens full-screen. The overview and its
 sections are browser history entries, so Back and Forward work across those
 screens. These screens use directional View Transitions when supported and
 switch instantly with reduced motion.

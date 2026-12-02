@@ -11,11 +11,10 @@ import { privatePeers } from "../features/conversation/console.ts";
 import { mobileLayout } from "../features/preferences/inputFocus.ts";
 import { animateNavigation } from "../features/preferences/navigationMotion.ts";
 import {
-  settingsDepth,
-  settingsScreen,
-  type SettingsScreen,
-  type SettingsSection,
-} from "../features/preferences/settingsRoute.ts";
+  parseProfileScreen,
+  type ProfilePage,
+  type ProfileScreen,
+} from "../features/preferences/profileRoute.ts";
 import { useEvent } from "./useEvent.ts";
 
 function routeParams(hash = location.hash) {
@@ -55,6 +54,10 @@ function conversationInfoPage(
     : undefined;
 }
 
+function profileDepth(screen: ProfileScreen | undefined) {
+  return screen === undefined ? 0 : screen === "index" ? 1 : 2;
+}
+
 export function useChatNavigation({
   initial,
   state,
@@ -68,14 +71,15 @@ export function useChatNavigation({
   rememberPosition: () => void;
   focusConversationInput: (afterInfo: boolean) => void;
 }) {
-  const [desktopSettingsOpen, setDesktopSettingsOpen] = useState(false);
-  const [settings, setSettings] = useState(() => settingsScreen(routeParams()));
-  const settingsOpen = desktopSettingsOpen || settings !== undefined;
+  const [profile, setProfile] = useState(() =>
+    parseProfileScreen(routeParams().get("profile")),
+  );
+  const profileOpen = profile !== undefined;
   const [narrow, setNarrow] = useState(() => matchMedia(mobileLayout).matches);
   const [mobileHome, setMobileHome] = useState(
     () => !routeParams().has("room"),
   );
-  const conversationListOpen = narrow && mobileHome;
+  const conversationListOpen = narrow && mobileHome && !profileOpen;
   useEffect(() => {
     const media = matchMedia(mobileLayout);
     const update = () => {
@@ -130,7 +134,10 @@ export function useChatNavigation({
   const peer = selected.startsWith("@direct:") ? selected.slice(8) : null;
   const hasConversation = Boolean(room || (peer && peers.includes(peer)));
   const infoOpen =
-    hasConversation && infoView === selected && !conversationListOpen;
+    hasConversation &&
+    infoView === selected &&
+    !conversationListOpen &&
+    !profileOpen;
   const contact =
     room?.permissions.includes("r:member.list") &&
     infoContact &&
@@ -155,7 +162,7 @@ export function useChatNavigation({
       (!params.has("room") && (narrow || selected === initialSelection.current))
     )
       return;
-    if (!infoOpen) {
+    if (!infoOpen && !(profileOpen && infoView === selected)) {
       params.delete("info");
       params.delete("contact");
     }
@@ -172,7 +179,7 @@ export function useChatNavigation({
       "",
       routeUrl(params),
     );
-  }, [selected, narrow, infoOpen, room?.id]);
+  }, [selected, narrow, infoOpen, infoView, profileOpen, room?.id]);
   const traversedHash = useRef<string>();
   const historyTimer = useRef<number>();
   function goBack(steps: number, fallback: () => void) {
@@ -188,6 +195,56 @@ export function useChatNavigation({
     }, 500);
     history.go(-steps);
   }
+  function profileHistoryDepth() {
+    const depth = historyEntry().commonroomProfileDepth;
+    return depth === 1 || depth === 2 ? depth : 0;
+  }
+  function writeProfile(
+    screen: ProfileScreen | undefined,
+    depth: 0 | 1 | 2,
+    replace = false,
+  ) {
+    const params = routeParams();
+    if (screen) params.set("profile", screen);
+    else params.delete("profile");
+    const entry = { ...historyEntry(), commonroomProfileDepth: depth };
+    if (replace) history.replaceState(entry, "", routeUrl(params));
+    else history.pushState(entry, "", routeUrl(params));
+    setProfile(screen);
+  }
+  function openProfile() {
+    if (!profileOpen)
+      animateNavigation(narrow ? "forward" : undefined, () =>
+        writeProfile("index", 1),
+      );
+    else if (profile !== "index") backToProfile();
+  }
+  function openProfilePage(screen: ProfilePage) {
+    if (profile === screen) return;
+    animateNavigation(narrow ? "forward" : undefined, () => {
+      if (!profileOpen) writeProfile("index", 1);
+      const depth = profileHistoryDepth();
+      writeProfile(screen, depth ? 2 : 0, depth !== 1);
+    });
+  }
+  const backToProfile = useEvent(() => {
+    const fallback = () =>
+      animateNavigation(narrow ? "back" : undefined, () =>
+        writeProfile("index", 0, true),
+      );
+    if (profileHistoryDepth() === 2) goBack(1, fallback);
+    else fallback();
+  });
+  function closeProfile() {
+    const depth = profileHistoryDepth();
+    const fallback = () =>
+      animateNavigation(narrow ? "back" : undefined, () =>
+        writeProfile(undefined, 0, true),
+      );
+    if (depth) goBack(depth, fallback);
+    else fallback();
+  }
+
   function openConversationInfo() {
     const params = routeParams();
     if (room) {
@@ -356,14 +413,14 @@ export function useChatNavigation({
       else params.delete("room");
       history.replaceState(history.state, "", routeUrl(params));
     }
-    const nextSettings = settingsScreen(params);
+    const nextProfile = parseProfileScreen(params.get("profile"));
     const home = !room;
     const requested = room || initialSelection.current;
     const hasRequested =
       state.rooms.some((room) => room.name === requested) ||
       (requested.startsWith("@direct:") && peers.includes(requested.slice(8)));
     const restore = () => {
-      setSettings(nextSettings);
+      setProfile(nextProfile);
       setMobileHome(home);
       const info = params.get("info");
       const page = conversationInfoPage(info);
@@ -375,7 +432,7 @@ export function useChatNavigation({
         setSelected(requested);
       }
     };
-    const depthChange = settingsDepth(nextSettings) - settingsDepth(settings);
+    const depthChange = profileDepth(nextProfile) - profileDepth(profile);
     const direction = !narrow
       ? undefined
       : depthChange
@@ -409,7 +466,8 @@ export function useChatNavigation({
     name: string,
     { focusComposer = true }: { focusComposer?: boolean } = {},
   ) {
-    const routeChanged = name !== selected || conversationListOpen || infoOpen;
+    const routeChanged =
+      name !== selected || conversationListOpen || infoOpen || profileOpen;
     beforeChoose(name, routeChanged);
     const select = () => {
       if (routeChanged) {
@@ -417,11 +475,13 @@ export function useChatNavigation({
         params.set("room", name);
         params.delete("info");
         params.delete("contact");
+        params.delete("profile");
         history.pushState(
           {
             ...historyEntry(),
             commonroomFromList: conversationListOpen,
             commonroomFromConversation: false,
+            commonroomProfileDepth: 0,
           },
           "",
           `#${params.toString()}`,
@@ -429,6 +489,7 @@ export function useChatNavigation({
       }
       rememberPosition();
       setMobileHome(false);
+      setProfile(undefined);
       setInfoView(null);
       setInfoContact(null);
       setSelected(name);
@@ -439,7 +500,7 @@ export function useChatNavigation({
         : undefined,
       select,
     );
-    if (focusComposer) focusConversationInput(infoOpen);
+    if (focusComposer) focusConversationInput(infoOpen || profileOpen);
   }
   function backToConversations() {
     if (historyEntry().commonroomFromList === true)
@@ -455,57 +516,6 @@ export function useChatNavigation({
       routeUrl(params),
     );
     animateNavigation("back", () => setMobileHome(true));
-  }
-  function ownedSettingsDepth() {
-    const depth = historyEntry().commonroomSettingsDepth;
-    return depth === 1 || depth === 2 ? depth : 0;
-  }
-  function writeSettingsRoute(
-    screen: SettingsScreen | undefined,
-    replace: boolean,
-  ) {
-    const params = routeParams();
-    if (screen) params.set("settings", screen);
-    else params.delete("settings");
-    const url = routeUrl(params);
-    const entry = {
-      ...historyEntry(),
-      commonroomSettingsDepth: replace ? 0 : settingsDepth(screen),
-    };
-    if (replace) history.replaceState(entry, "", url);
-    else history.pushState(entry, "", url);
-    setSettings(screen);
-  }
-  function openSettings() {
-    if (narrow)
-      animateNavigation("forward", () => writeSettingsRoute("index", false));
-    else setDesktopSettingsOpen(true);
-  }
-  function openSettingsSection(section: SettingsSection) {
-    animateNavigation("forward", () => {
-      if (!settings) {
-        writeSettingsRoute("index", false);
-        setDesktopSettingsOpen(false);
-      }
-      writeSettingsRoute(section, !ownedSettingsDepth());
-    });
-  }
-  function backToSettingsIndex() {
-    const fallback = () =>
-      animateNavigation("back", () => writeSettingsRoute("index", true));
-    if (ownedSettingsDepth() === 2) goBack(1, fallback);
-    else fallback();
-  }
-  function closeSettings() {
-    setDesktopSettingsOpen(false);
-    if (!settings) return;
-    const depth = ownedSettingsDepth();
-    const fallback = () =>
-      animateNavigation(narrow ? "back" : undefined, () =>
-        writeSettingsRoute(undefined, true),
-      );
-    if (depth) goBack(depth, fallback);
-    else fallback();
   }
   function renameSelection(view: string, renamedView: string) {
     setSelected(renamedView);
@@ -529,8 +539,12 @@ export function useChatNavigation({
     narrow,
     mobileHome,
     conversationListOpen,
-    settings,
-    settingsOpen,
+    profile,
+    profileOpen,
+    openProfile,
+    openProfilePage,
+    backToProfile,
+    closeProfile,
     hasConversation,
     infoOpen,
     infoView,
@@ -548,9 +562,5 @@ export function useChatNavigation({
     backFromConversationInfoPage,
     closeConversationInfo,
     finishConversationExit,
-    openSettings,
-    openSettingsSection,
-    backToSettingsIndex,
-    closeSettings,
   };
 }

@@ -624,10 +624,14 @@ export async function userCardsRegressions() {
         tests.querySelector('[aria-label="Open navigation"]').click();
       await until(() => tests.querySelector('[aria-label="Settings"]'));
       tests.querySelector('[aria-label="Settings"]').click();
-      await until(() => tests.querySelector('[data-section="notifications"]'));
-      tests.querySelector('[data-section="notifications"]').click();
+      await until(() =>
+        tests.querySelector('[data-profile-page="notifications"]'),
+      );
+      tests.querySelector('[data-profile-page="notifications"]').click();
       const panel = () =>
-        tests.querySelector('.settings-content[aria-label="Notifications"]');
+        tests.querySelector(
+          '.profile-settings-content[aria-label="Notifications"]',
+        );
       await until(() =>
         panel()?.textContent.includes("disabled on this server"),
       );
@@ -692,8 +696,10 @@ export async function userCardsRegressions() {
           values["notification_default_direct.alice-bob"] === undefined &&
           incomingDms().checked,
       );
-      tests.querySelector('[aria-label="Close settings"]').click();
-      await until(() => !tests.querySelector(".settings-dialog[open]"));
+      tests.querySelector('[aria-label="Back to profile"]').click();
+      await until(() => !tests.querySelector('[aria-label="Back to profile"]'));
+      tests.querySelector('[aria-label="Close profile"]').click();
+      await until(() => !tests.querySelector("#user-profile"));
       location.hash = new URLSearchParams({ room: "@direct:bob" }).toString();
       await until(() => tests.querySelector(".composer textarea"));
       const input = tests.querySelector(".composer textarea");

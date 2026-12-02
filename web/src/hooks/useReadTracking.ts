@@ -19,7 +19,7 @@ interface Context {
   messages: Message[];
   historyReady: boolean;
   output: LocalOutput[];
-  settingsOpen: boolean;
+  conversationCovered: boolean;
   conversationListOpen: boolean;
   status: string;
   loadSequence: (sequence: number) => void;
@@ -37,7 +37,7 @@ export function useReadTracking({
   messages,
   historyReady,
   output,
-  settingsOpen,
+  conversationCovered,
   conversationListOpen,
   status,
   loadSequence,
@@ -285,7 +285,7 @@ export function useReadTracking({
       !historyReady ||
       document.hidden ||
       !document.hasFocus() ||
-      settingsOpen ||
+      conversationCovered ||
       conversationListOpen
     )
       return;
@@ -344,7 +344,7 @@ export function useReadTracking({
     unread,
     historyReady,
     conversationListOpen,
-    settingsOpen,
+    conversationCovered,
     status,
     acknowledgeVisible,
   ]);

@@ -949,6 +949,11 @@ button.conversation-appearance-action:hover:enabled,
   input:focus-visible:not(.conversation-appearance-field > input) {
   outline: 2px solid var(--ink);
 }
+/* Keep the focus indicator within text fields so it reads as a single border. */
+:is(.conversation-info-group, .conversation-settings-page)
+  input:focus-visible:where(:not([type]), [type="text"], [type="password"]) {
+  outline-offset: -2px;
+}
 .conversation-exit-confirmation,
 .conversation-exit-confirmation::backdrop {
   overscroll-behavior: contain;
@@ -1225,4 +1230,104 @@ button.conversation-appearance-action:hover:enabled,
 .conversation-cleanup-preview {
   margin-block-start: 16px;
   color: var(--muted);
+}
+
+.profile-settings-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+[data-profile-page="stickers"] > .picker-sticker-icon {
+  color: var(--ink);
+  color: light-dark(#000, var(--ink));
+}
+.profile-sticker-preview > li {
+  align-self: center;
+}
+.profile-sticker-preview img {
+  display: block;
+  inline-size: auto;
+  block-size: var(--media-strip-height);
+  max-inline-size: min(340px, 75vw);
+  object-fit: contain;
+}
+.profile-stickers-summary > .library-quota {
+  margin-block-start: 12px;
+}
+.profile-sticker-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 12px;
+  margin-block-end: 8px;
+}
+.profile-sticker-upload {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 32px;
+  padding-inline: 8px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-label);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.profile-sticker-upload > .picker-icon {
+  inline-size: 16px;
+  block-size: 16px;
+}
+@media (pointer: coarse) {
+  .profile-sticker-upload {
+    min-block-size: 44px;
+  }
+}
+.profile-sticker-upload:has(input:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
+.profile-sticker-upload:not(:has(input:disabled)):hover {
+  background: var(--accent-hover);
+}
+.profile-sticker-upload:focus-within {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.profile-sticker-grid {
+  columns: 140px;
+  column-gap: 6px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.profile-sticker-grid > li {
+  display: grid;
+  break-inside: avoid;
+  margin-block-end: 6px;
+}
+.profile-sticker-trigger {
+  display: grid;
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: 0;
+  text-align: start;
+  -webkit-touch-callout: none;
+}
+.profile-sticker-trigger[aria-disabled="true"] {
+  cursor: default;
+}
+.profile-sticker-trigger:focus-visible {
+  outline-offset: 1px;
+}
+.profile-sticker-thumbnail {
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.profile-sticker-thumbnail img {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
 }

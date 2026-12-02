@@ -15,6 +15,7 @@ import { focusControl } from "../features/preferences/inputFocus.ts";
 import { useChatRowMenu } from "../hooks/useChatRowMenu.ts";
 import { Avatar } from "./Avatar.tsx";
 import { AvatarSettings } from "./AvatarSettings.tsx";
+import { AvatarUploadDialog } from "./AvatarUploadDialog.tsx";
 import {
   AvatarPhotoDialog,
   ConversationAvatar,
@@ -35,7 +36,6 @@ export function RoomAvatar({ room, title }: { room: Room; title: string }) {
   }>();
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState("");
-  const heading = useId();
   const removeHeading = useId();
   const menuId = useId();
   const menu = useChatRowMenu<HTMLElement>(false, canEdit && !removing, {
@@ -53,8 +53,6 @@ export function RoomAvatar({ room, title }: { room: Room; title: string }) {
       setCommitted(undefined);
   }, [room.avatar, committed]);
   useLayoutEffect(() => {
-    if (uploadOpen && dialog.current && !dialog.current.open)
-      dialog.current.showModal();
     if (!canEdit && uploadOpen) setUploadOpen(false);
   }, [uploadOpen, canEdit]);
 
@@ -230,33 +228,21 @@ export function RoomAvatar({ room, title }: { room: Room; title: string }) {
         </dialog>
       )}
       {canEdit && (
-        <dialog
-          ref={dialog}
-          class="delete-confirmation conversation-management-dialog room-avatar-dialog"
-          {...lightDismissDialog()}
-          aria-labelledby={heading}
+        <AvatarUploadDialog
+          dialog={dialog}
+          open={uploadOpen}
+          title="Upload room avatar"
+          closeLabel="Close room avatar upload"
           onClose={() => setUploadOpen(false)}
         >
-          <h1 id={heading}>Upload room avatar</h1>
-          <form method="dialog" class="info-mobile-close-form">
-            <button
-              type="submit"
-              class="info-mobile-close"
-              aria-label="Close room avatar upload"
-            >
-              <PickerIcon name="close" />
-            </button>
-          </form>
-          {uploadOpen && (
-            <AvatarSettings
-              room={room}
-              onUploaded={(path) => {
-                setCommitted({ previous: room.avatar, path });
-                dialog.current?.close();
-              }}
-            />
-          )}
-        </dialog>
+          <AvatarSettings
+            room={room}
+            onUploaded={(path) => {
+              setCommitted({ previous: room.avatar, path });
+              dialog.current?.close();
+            }}
+          />
+        </AvatarUploadDialog>
       )}
     </>
   );

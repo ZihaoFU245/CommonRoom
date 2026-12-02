@@ -184,21 +184,18 @@
   background: transparent;
   pointer-events: none;
 }
-.library-picker button,
-.sticker-settings button {
+.library-picker button {
   color: var(--ink);
   background: transparent;
   border: 0;
   cursor: pointer;
   font: inherit;
 }
-.library-picker button:disabled,
-.sticker-settings button:disabled {
+.library-picker button:disabled {
   opacity: 0.45;
   cursor: default;
 }
-.library-picker button:focus-visible,
-.sticker-settings button:focus-visible {
+.library-picker button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -449,17 +446,6 @@
 .library-add-sticker:focus-within {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
-}
-.sticker-settings {
-  display: grid;
-  gap: 12px;
-  margin-top: 0;
-  padding-top: 16px;
-  font-size: 0.85rem;
-}
-.sticker-settings h4 {
-  margin: 0;
-  font-size: 1rem;
 }
 .library-picker .library-grid {
   margin: 8px 0 12px;

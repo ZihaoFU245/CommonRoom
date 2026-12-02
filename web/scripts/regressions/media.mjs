@@ -1083,6 +1083,36 @@ export async function mediaRegressions() {
     };
     api.abandonMedia = async () => ({ ok: true });
     render(h(AvatarSettings, { state: empty }), tests);
+    const change = tests.querySelector('button[aria-label="Change avatar"]');
+    const action = (label) =>
+      document.querySelector(
+        `.message-action-menu button[aria-label="${label}"]`,
+      );
+    change.click();
+    await until(() => action("Set avatar URL"));
+    check(
+      action("Upload") && action("Remove")?.disabled,
+      "the avatar menu offers Upload, Set and Remove with no avatar to remove",
+    );
+    action("Set avatar URL").click();
+    await until(() => tests.querySelector("#avatar-url"));
+    tests
+      .querySelector("#avatar-url")
+      .form.querySelector('[type="button"]')
+      .click();
+    await until(() => !tests.querySelector("#avatar-url"));
+    const file = tests.querySelector('input[type="file"]');
+    let pickerRequests = 0;
+    file.addEventListener("click", () => pickerRequests++);
+    change.click();
+    await until(() => action("Upload"));
+    action("Upload").click();
+    const dialog = () => tests.querySelector(".room-avatar-dialog[open]");
+    await until(() => !action("Upload"));
+    check(
+      pickerRequests === 1 && !dialog(),
+      "Upload activates the file input directly with no intermediate dialog",
+    );
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 32;
     const blob = await new Promise((resolve) =>
@@ -1090,9 +1120,21 @@ export async function mediaRegressions() {
     );
     const transfer = new DataTransfer();
     transfer.items.add(new File([blob], "avatar.png", { type: "image/png" }));
-    const file = tests.querySelector('input[type="file"]');
     file.files = transfer.files;
     file.dispatchEvent(new Event("change", { bubbles: true }));
+    await until(dialog);
+    check(
+      dialog().querySelector(".avatar-crop canvas") &&
+        !dialog().textContent.includes("Choose image"),
+      "selecting a file opens the shared dialog directly at the crop step",
+    );
+    for (let frame = 0; frame < 3; frame++) {
+      check(
+        dialog().getAnimations({ subtree: true }).length === 0,
+        "the profile crop dialog opens without animation",
+      );
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
     const confirm = () =>
       [...tests.querySelectorAll("button")].find(
         (button) => button.textContent.trim() === "Confirm and upload",
@@ -1117,9 +1159,12 @@ export async function mediaRegressions() {
     confirm().click();
     await until(() => attempts === 4 && !confirm()?.disabled);
     check(
-      tests.querySelector(".avatar-crop canvas") === crop,
+      dialog().querySelector(".avatar-crop canvas") === crop,
       "the same crop can be retried without selecting a file again",
     );
+    dialog().close();
+    await until(() => !tests.querySelector(".avatar-crop"));
+    check(document.activeElement === change, "closing restores pencil focus");
   });
 
   await test("room avatar permissions gate the guided 1080px upload", async () => {

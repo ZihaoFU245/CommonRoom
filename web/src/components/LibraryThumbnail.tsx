@@ -16,7 +16,7 @@ export function LibraryThumbnail({
   item: LibraryItem;
   preview?: string;
   onReady?: () => void;
-  onSize: (width: number, height: number) => void;
+  onSize?: (width: number, height: number) => void;
 }) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -36,7 +36,7 @@ export function LibraryThumbnail({
           alt=""
           decoding="async"
           onLoad={({ currentTarget }) =>
-            onSize(currentTarget.naturalWidth, currentTarget.naturalHeight)
+            onSize?.(currentTarget.naturalWidth, currentTarget.naturalHeight)
           }
         />
       )}
@@ -53,7 +53,7 @@ export function LibraryThumbnail({
           decoding="async"
           onError={() => setFailed(true)}
           onLoad={({ currentTarget }) => {
-            onSize(currentTarget.naturalWidth, currentTarget.naturalHeight);
+            onSize?.(currentTarget.naturalWidth, currentTarget.naturalHeight);
             setLoaded(true);
             if (currentTarget.naturalWidth)
               observeFirstClientImage(currentTarget, true);

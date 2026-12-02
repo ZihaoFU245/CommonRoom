@@ -222,11 +222,20 @@ export async function profileAppearanceRegressions() {
         "color picker stays unloaded while disabled",
       );
       async function selectSettingsTab(label) {
-        [...tests.querySelectorAll(".settings-navigation button")]
+        const back = tests.querySelector('[aria-label="Back to profile"]');
+        if (back) {
+          back.click();
+          await until(
+            () => !tests.querySelector('[aria-label="Back to profile"]'),
+          );
+        }
+        [...tests.querySelectorAll("[data-profile-page]")]
           .find((button) => button.textContent === label)
           .click();
         await until(() =>
-          tests.querySelector(`.settings-content[aria-label="${label}"]`),
+          tests.querySelector(
+            `.profile-settings-content[aria-label="${label}"]`,
+          ),
         );
       }
       async function preferences() {
@@ -235,7 +244,7 @@ export async function profileAppearanceRegressions() {
           await until(() => tests.querySelector('[aria-label="Settings"]'));
         }
         tests.querySelector('[aria-label="Settings"]').click();
-        await until(() => tests.querySelector(".settings-dialog[open]"));
+        await until(() => tests.querySelector("#user-profile"));
         await selectSettingsTab("Preferences");
       }
       await preferences();
@@ -312,12 +321,18 @@ export async function profileAppearanceRegressions() {
       );
       await selectSettingsTab("Appearance");
       await until(() => tests.querySelector("#name-color-scope"));
-      check(
-        tests
-          .querySelector('.settings-content[aria-label="Appearance"]')
-          .lastElementChild.matches(".settings-reset"),
-        "Reset defaults is the last control in Appearance",
+      const resetAppearance = tests.querySelector(
+        'header [aria-label="Reset appearance defaults"]',
       );
+      check(resetAppearance, "the Appearance header contains the reset action");
+      resetAppearance.click();
+      const confirmation = tests.querySelector("dialog[open]");
+      check(
+        confirmation?.textContent.includes("Reset appearance defaults?"),
+        "reset asks for confirmation",
+      );
+      confirmation.querySelector('button[value="cancel"]').click();
+      await until(() => !tests.querySelector("dialog[open]"));
       await until(() =>
         performance
           .getEntriesByType("resource")
@@ -344,7 +359,7 @@ export async function profileAppearanceRegressions() {
         );
       check(
         getComputedStyle(scopes).backgroundColor ===
-          getComputedStyle(tests.querySelector(".settings-dialog"))
+          getComputedStyle(tests.querySelector("#user-profile"))
             .backgroundColor,
         "scope menu uses the settings surface",
       );
@@ -386,8 +401,8 @@ export async function profileAppearanceRegressions() {
       );
       check(
         document.activeElement === colorPickerToggle &&
-          tests.querySelector(".settings-dialog[open]"),
-        `picker Escape returns focus without closing Settings: active=${document.activeElement?.outerHTML.slice(0, 200)}, dialog=${!!tests.querySelector(".settings-dialog[open]")}`,
+          tests.querySelector("#user-profile"),
+        `picker Escape returns focus without closing Settings: active=${document.activeElement?.outerHTML.slice(0, 200)}, profile=${!!tests.querySelector("#user-profile")}`,
       );
 
       await until(
@@ -508,7 +523,7 @@ export async function profileAppearanceRegressions() {
         const menu = tests.querySelector("#name-color-scopes:not([inert])");
         check(
           getComputedStyle(menu).backgroundColor ===
-            getComputedStyle(tests.querySelector(".settings-dialog"))
+            getComputedStyle(tests.querySelector("#user-profile"))
               .backgroundColor,
           `${theme}: scope menu follows the current surface`,
         );
@@ -547,7 +562,10 @@ export async function profileAppearanceRegressions() {
         !tests.querySelector("#message-bar-opacity"),
         "Appearance hides the opacity slider when bars are disabled",
       );
-      tests.querySelector('[aria-label="Close settings"]').click();
+      tests.querySelector('[aria-label="Back to profile"]').click();
+      await until(() => !tests.querySelector('[aria-label="Back to profile"]'));
+      tests.querySelector('[aria-label="Close profile"]').click();
+      await until(() => !tests.querySelector("#user-profile"));
       state = {
         ...state,
         rooms: [{ ...state.rooms[0], messages: [current, live] }],
@@ -610,7 +628,10 @@ export async function profileAppearanceRegressions() {
         !tests.querySelector(".name-color-setting"),
         "Appearance hides the picker when name colors are disabled",
       );
-      tests.querySelector('[aria-label="Close settings"]').click();
+      tests.querySelector('[aria-label="Back to profile"]').click();
+      await until(() => !tests.querySelector('[aria-label="Back to profile"]'));
+      tests.querySelector('[aria-label="Close profile"]').click();
+      await until(() => !tests.querySelector("#user-profile"));
       check(
         requests.slice(afterEnabled).every((enabled) => !enabled),
         "disabled requests stop fetching colors",
@@ -643,7 +664,7 @@ export async function profileAppearanceRegressions() {
       render(
         h(
           "div",
-          { class: "settings-content" },
+          { class: "conversation-info-scroll" },
           h(NameColorSettings, {
             state,
             onNameColorChange(color, room) {
@@ -861,7 +882,7 @@ export async function profileAppearanceRegressions() {
     render(
       h(
         "section",
-        { class: "settings-content", tabIndex: 0 },
+        { class: "conversation-info-scroll", tabIndex: 0 },
         h(NameColorSettings, {
           state: { ...empty, colors: { alice: "red" } },
           onNameColorChange: async () => {},
@@ -1103,7 +1124,6 @@ export async function profileAppearanceRegressions() {
           },
         ],
       },
-      section: "account",
       pending: false,
       onAccountCommand: async () => {
         throw new Error("unexpected username command");
@@ -1379,7 +1399,6 @@ export async function profileAppearanceRegressions() {
           ],
         },
         pending: false,
-        section: "account",
         onAccountCommand: async () => ({ kind: "notice", id: 1, text: "ok" }),
       };
       const saved = [];
@@ -1607,7 +1626,6 @@ export async function profileAppearanceRegressions() {
         ],
       },
       pending: false,
-      section: "account",
       onAccountCommand: async () => {
         throw new Error("unexpected command");
       },

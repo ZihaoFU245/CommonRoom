@@ -1,11 +1,7 @@
 import { lazy, Suspense } from "preact/compat";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { defaultSeeds, parseHex } from "../../features/preferences/palette.ts";
-import {
-  defaultFonts,
-  defaultTheme,
-  type Theme,
-} from "../../features/preferences/settings.ts";
+import type { Theme } from "../../features/preferences/settings.ts";
 import { useSettingsMotion } from "../../hooks/useSettingsMotion.ts";
 import type { SettingsProps } from "./types.ts";
 
@@ -110,9 +106,13 @@ export function AppearanceSettings({
 >) {
   const chatSettings = useSettingsMotion<HTMLDivElement>();
   return (
-    <>
-      <fieldset class="theme-setting">
-        <legend>Theme</legend>
+    <div class="profile-appearance-settings">
+      <div
+        class="theme-setting"
+        role="group"
+        aria-labelledby="appearance-theme-label"
+      >
+        <span id="appearance-theme-label">Theme</span>
         <div class="theme-choices">
           {themes.map((choice) => (
             <label class="theme-choice" key={choice.value}>
@@ -127,7 +127,7 @@ export function AppearanceSettings({
             </label>
           ))}
         </div>
-      </fieldset>
+      </div>
       {theme === "custom" && (
         <div class="palette-seeds">
           <SeedField
@@ -142,7 +142,6 @@ export function AppearanceSettings({
             value={seeds.accent}
             onChange={(accent) => onSeedsChange({ ...seeds, accent })}
           />
-          <hr class="palette-divider" />
         </div>
       )}
       <div class="font-setting">
@@ -218,16 +217,6 @@ export function AppearanceSettings({
           </div>
         )}
       </div>
-      <button
-        class="settings-reset"
-        onClick={() => {
-          onChange({ ...defaultFonts });
-          onThemeChange(defaultTheme);
-          onSeedsChange({ ...defaultSeeds });
-        }}
-      >
-        Reset defaults
-      </button>
-    </>
+    </div>
   );
 }

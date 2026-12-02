@@ -41,5 +41,4 @@ export interface SettingsProps {
     color: NameColor | null,
     room: string | null,
   ) => Promise<void>;
-  onClose: () => void;
 }

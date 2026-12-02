@@ -2,6 +2,7 @@ import { focusControl } from "../features/preferences/inputFocus.ts";
 import { useRef, useState } from "preact/hooks";
 import { errorMessage } from "../api/protocol.ts";
 import type { Aliases } from "../features/conversation/aliases.ts";
+import { PickerIcon } from "./PickerIcon.tsx";
 import { redactCommand } from "../features/conversation/console.ts";
 
 export function AliasSettings({
@@ -23,13 +24,12 @@ export function AliasSettings({
   );
   return (
     <>
-      <h3>Alias</h3>
       <p class="account-summary">
         Map a command name to another command, such as /rooms to /room ls. Saved
         in this browser and shared by accounts using it.
       </p>
       <form
-        class="account-form"
+        class="account-form profile-settings-form"
         onSubmit={(event) => {
           event.preventDefault();
           try {
@@ -44,32 +44,38 @@ export function AliasSettings({
           }
         }}
       >
-        <label for="alias-name">Command name</label>
-        <input
-          id="alias-name"
-          ref={nameInput}
-          value={name}
-          placeholder="/rooms"
-          autoComplete="off"
-          spellcheck={false}
-          required
-          onInput={(event) => setName(event.currentTarget.value)}
-        />
-        <label for="alias-target">Expands to</label>
-        <input
-          id="alias-target"
-          value={target}
-          placeholder="/room ls"
-          autoComplete="off"
-          spellcheck={false}
-          required
-          onInput={(event) => setTarget(event.currentTarget.value)}
-        />
+        <div class="profile-settings-field">
+          <label for="alias-name">Command name</label>
+          <input
+            id="alias-name"
+            ref={nameInput}
+            value={name}
+            placeholder="/rooms"
+            autoComplete="off"
+            spellcheck={false}
+            required
+            onInput={(event) => setName(event.currentTarget.value)}
+          />
+        </div>
+        <div class="profile-settings-field">
+          <label for="alias-target">Expands to</label>
+          <input
+            id="alias-target"
+            value={target}
+            placeholder="/room ls"
+            autoComplete="off"
+            spellcheck={false}
+            required
+            onInput={(event) => setTarget(event.currentTarget.value)}
+          />
+        </div>
         <p class="account-summary">
           Saving an existing name replaces its mapping. /alias, /sudo and
           /markdown cannot be remapped.
         </p>
-        <button type="submit">Save alias</button>
+        <div class="profile-settings-form-actions">
+          <button type="submit">Save alias</button>
+        </div>
       </form>
       {feedback && (
         <p
@@ -92,6 +98,7 @@ export function AliasSettings({
               <div class="alias-actions">
                 <button
                   type="button"
+                  class="conversation-appearance-action conversation-pen"
                   aria-label={`Edit ${alias}`}
                   onClick={() => {
                     setName(alias);
@@ -99,11 +106,10 @@ export function AliasSettings({
                     setFeedback("");
                     focusControl(nameInput.current);
                   }}
-                >
-                  Edit
-                </button>
+                />
                 <button
                   type="button"
+                  class="conversation-appearance-action"
                   aria-label={`Remove ${alias}`}
                   onClick={() => {
                     try {
@@ -120,7 +126,7 @@ export function AliasSettings({
                     }
                   }}
                 >
-                  Remove
+                  <PickerIcon name="delete" />
                 </button>
               </div>
             </li>

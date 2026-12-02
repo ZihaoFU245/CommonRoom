@@ -80,7 +80,7 @@ export function useSettingsMenu(viewportPopup = false) {
       const bounds = viewportPopup
         ? undefined
         : container.current
-            ?.closest(".settings-content, .conversation-info-scroll")
+            ?.closest(".conversation-info-scroll")
             ?.getBoundingClientRect();
       const top = viewportPopup
         ? (viewport?.offsetTop ?? 0) + 8

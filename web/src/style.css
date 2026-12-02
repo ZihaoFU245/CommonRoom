@@ -36,10 +36,7 @@
     min-width: 44px;
     min-height: 44px;
   }
-  :is(.attach-button, .settings-navigation button):active:not(
-      :disabled,
-      :has(input:disabled)
-    ) {
+  .attach-button:active:not(:disabled, :has(input:disabled)) {
     background: var(--wash);
   }
   :is(.primary, .send-button):active:enabled {

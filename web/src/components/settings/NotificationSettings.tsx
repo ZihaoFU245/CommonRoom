@@ -127,7 +127,7 @@ export function NotificationDefaults({
       {!fixedScope && (
         <>
           <h3>Notification filters</h3>
-          <div class="name-color-setting name-color-scope">
+          <div class="name-color-setting name-color-scope profile-notification-scope">
             <span id="notification-scope-label">Scope</span>
             <ScopePicker
               id="notification-scope"
@@ -171,15 +171,11 @@ export function NotificationDefaults({
         const id = `${fixedScope ? "conversation" : "settings"}-${key}`;
         return (
           <label
-            class={
-              fixedScope
-                ? "conversation-notification-row"
-                : "security-choice notification-choice"
-            }
+            class={`conversation-notification-row${fixedScope ? "" : " profile-toggle-row"}`}
             for={id}
             key={key}
           >
-            {fixedScope && <span>{label}</span>}
+            <span>{label}</span>
             <input
               id={id}
               type="checkbox"
@@ -189,7 +185,6 @@ export function NotificationDefaults({
                 save({ [setting]: String(event.currentTarget.checked) });
               }}
             />
-            {!fixedScope && <span>{label}</span>}
           </label>
         );
       })}
@@ -321,7 +316,7 @@ export function NotificationSettings({
   return (
     <>
       <div class="notification-device">
-        <h3>Background notifications</h3>
+        <strong>Background notifications</strong>
         <button
           type="button"
           class={`notification-device-action ${remove ? "account-setting-action" : "primary"}`}
@@ -343,7 +338,9 @@ export function NotificationSettings({
         >
           {remove ? "Uninstall" : loadFailed ? "Retry" : "Install"}
         </button>
-        <p class="account-summary">Receives background notification pushes.</p>
+        <p class="account-summary">
+          Receive notifications while CommonRoom is in the background.
+        </p>
       </div>
       {issue && (
         <p role="status" class="account-summary">

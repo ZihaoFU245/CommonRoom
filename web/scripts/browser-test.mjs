@@ -484,5 +484,6 @@ try {
   await fixture?.close();
   server?.httpServer?.closeAllConnections();
   await server?.close();
-  await rm(profile, { recursive: true, force: true });
+  // Chrome helpers can still be closing files after the main process exits.
+  await rm(profile, { recursive: true, force: true, maxRetries: 3 });
 }

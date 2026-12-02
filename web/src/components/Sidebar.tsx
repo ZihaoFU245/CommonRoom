@@ -1,4 +1,3 @@
-import { UserCardTrigger } from "./UserCardTrigger.tsx";
 import { DisplayName } from "./DisplayName.tsx";
 import { Avatar } from "./Avatar.tsx";
 import type { Snapshot } from "../api/protocol.ts";
@@ -46,7 +45,9 @@ interface Props {
   preferences: ReturnType<typeof useChatListPreferences>;
   markRead: (view: string) => Promise<void>;
   choose: (name: string) => void;
-  openSettings: () => void;
+  openProfile: () => void;
+  profileOpen: boolean;
+  settingsButton: RefObject<HTMLButtonElement>;
   toggleNotifications: () => void;
   notifications: boolean;
   logout: () => void;
@@ -61,7 +62,9 @@ export function Sidebar({
   preferences,
   markRead,
   choose,
-  openSettings,
+  openProfile,
+  profileOpen,
+  settingsButton,
   toggleNotifications,
   notifications,
   logout,
@@ -368,27 +371,38 @@ export function Sidebar({
       )}
       <div class="sidebar-bottom">
         <div class="profile">
-          <UserCardTrigger name={state.username} avatar>
+          <div class="profile-identity">
             <Avatar
               url={state.avatars?.[state.username]}
               name={state.username}
+              fallbackContent={
+                <span class="profile-initial" aria-hidden="true">
+                  {chatInitial(
+                    state.display_names?.[state.username] ?? state.username,
+                  ).toUpperCase()}
+                </span>
+              }
             />
-          </UserCardTrigger>
-          <div class="profile-name">
-            <strong>
-              <DisplayName name={state.username} interactive />
-            </strong>
-            <small>
-              {state.groups.includes("su")
-                ? "su"
-                : state.groups.join(", ") || "user"}
-            </small>
+            <span class="profile-name">
+              <strong>
+                <DisplayName name={state.username} />
+              </strong>
+              <small>
+                {state.groups.includes("su")
+                  ? "su"
+                  : state.groups.join(", ") || "user"}
+              </small>
+            </span>
           </div>
           <button
+            type="button"
             class="settings-toggle"
-            onClick={openSettings}
+            ref={settingsButton}
+            aria-expanded={profileOpen}
+            aria-controls={profileOpen ? "user-profile" : undefined}
+            onClick={openProfile}
             aria-label="Settings"
-            title="Settings"
+            title="Profile & Settings"
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m9 3-.6 2.2-1.7 1L4.5 6l-2 3.5L4 11v2l-1.5 1.5 2 3.5 2.2-.2 1.7 1L9 21h4l.6-2.2 1.7-1 2.2.2 2-3.5L18 13v-2l1.5-1.5-2-3.5-2.2.2-1.7-1L13 3H9Z" />

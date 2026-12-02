@@ -14,9 +14,9 @@ import { useTheme } from "../../src/hooks/useTheme.ts";
 import { useExternalAvatars } from "../../src/hooks/useExternalAvatars.ts";
 import { h, render } from "preact";
 import { Composer } from "../../src/components/Composer.tsx";
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { useCommandComposer } from "../../src/hooks/useCommandComposer.ts";
-import { Settings } from "../../src/components/Settings.tsx";
+import { UserProfile } from "../../src/components/UserProfile.tsx";
 import { ConsoleOutput } from "../../src/components/ConsoleOutput.tsx";
 import { defaultSeeds } from "../../src/features/preferences/palette.ts";
 import { applyAppearance } from "../../src/features/preferences/appearance.ts";
@@ -32,6 +32,50 @@ import {
 } from "./harness.mjs";
 
 export async function preferencesRegressions() {
+  await test("Page title input keeps its focus border inside the field", async () => {
+    let libraryRequests = 0;
+    api.library = async () => {
+      libraryRequests++;
+      throw new Error("Unexpected sticker library request");
+    };
+    function PreferencesCase() {
+      return h(UserProfile, {
+        state: empty,
+        screen: "preferences",
+        heading: useRef(null),
+      });
+    }
+
+    render(h(PreferencesCase), tests);
+    const edit = () => tests.querySelector('[aria-label="Edit page title"]');
+    await until(edit);
+    edit().click();
+    const field = () => tests.querySelector("#page-title");
+    await until(field);
+    check(
+      libraryRequests === 0,
+      "Preferences skips the sticker library request",
+    );
+    const input = field();
+    input.focus();
+    check(
+      document.activeElement === input && input.matches(":focus-visible"),
+      "the open editor has a visibly focused text field",
+    );
+    const focused = getComputedStyle(input);
+    const width = Number.parseFloat(focused.outlineWidth);
+    const offset = Number.parseFloat(focused.outlineOffset);
+    check(
+      focused.outlineStyle === "solid" && width > 0 && offset + width <= 0,
+      `the focus indicator stays inside the field (width ${width}px, offset ${offset}px)`,
+    );
+    edit().focus();
+    check(
+      getComputedStyle(input).outlineStyle === "none",
+      "the input focus indicator clears when focus returns to the pencil",
+    );
+  });
+
   await test("settings panel switches clear credentials and ignore late account results", async () => {
     const pending = deferred(),
       changes = [];
@@ -70,7 +114,9 @@ export async function preferencesRegressions() {
     };
     function click(text) {
       const button = [...tests.querySelectorAll("button")].find(
-        (button) => button.textContent.trim() === text,
+        (button) =>
+          (button.getAttribute("aria-label") ?? button.textContent.trim()) ===
+          text,
       );
       check(button, `missing ${text} button`);
       button.click();
@@ -82,27 +128,36 @@ export async function preferencesRegressions() {
     }
     function SettingsCase() {
       const [screen, setScreen] = useState("index");
-      return h(Settings, {
+      return h(UserProfile, {
         ...props,
         screen,
-        onSection: setScreen,
+        heading: useRef(null),
+        onOpenPage: setScreen,
         onBack: () => setScreen("index"),
       });
     }
     async function openSection(text) {
-      const back = tests.querySelector(".settings-back");
+      const back = tests.querySelector('[aria-label="Back to profile"]');
       if (back) {
         back.click();
-        await until(() => !tests.querySelector(".settings-back"));
+        await until(
+          () => !tests.querySelector('[aria-label="Back to profile"]'),
+        );
       }
       click(text);
     }
     render(h(SettingsCase), tests);
     try {
-      await until(() => tests.querySelector("dialog")?.open);
+      await until(() => tests.querySelector("#user-profile"));
       await openSection("Security");
       await until(() => tests.querySelector("#markdown-html-description"));
-      click("Change");
+      check(
+        !tests.querySelector('[aria-label="Change password"]'),
+        "password changes belong to Account",
+      );
+      await openSection("Account");
+      await until(() => tests.querySelector('[aria-label="Change password"]'));
+      click("Change password");
       await until(() => tests.querySelector("#account-old-password"));
       type("account-old-password", "old");
       type("account-new-password", "new");
@@ -122,48 +177,64 @@ export async function preferencesRegressions() {
       await until(() => tests.querySelector("#chat-font-size"));
       pending.resolve({ ok: true });
       await sleep(50);
-      await openSection("Security");
-      await until(() => tests.querySelector("#markdown-html-description"));
+      await openSection("Account");
+      await until(() => tests.querySelector('[aria-label="Change password"]'));
       check(
         !tests.textContent.includes("Password changed."),
         "late results cannot enter a replacement panel",
       );
-      click("Change");
+      click("Change password");
       await until(() => tests.querySelector("#account-old-password"));
       check(
         [...tests.querySelectorAll('input[type="password"]')].every(
           (input) => input.value === "",
         ),
-        "credentials must clear when leaving security",
+        "credentials must clear when leaving Account",
       );
-      click("Account");
-      await until(
-        () =>
-          tests.querySelector(".account-setting-detail strong")?.textContent ===
-          "Username",
-      );
-      click("Edit");
+      type("account-old-password", "draft");
+      click("Edit username");
       await until(() => tests.querySelector("#account-name"));
-      click("Appearance");
-      await until(() => tests.querySelector("#chat-font-size"));
-      click("Account");
-      await until(
-        () =>
-          tests.querySelector(".account-setting-detail strong")?.textContent ===
-          "Username",
+      click("Change password");
+      await until(() => tests.querySelector("#account-old-password"));
+      check(
+        tests.querySelector("#account-old-password").value === "",
+        "switching editors clears the password draft",
       );
+      click("Edit username");
+      await until(() => tests.querySelector("#account-name"));
+      await openSection("Appearance");
+      await until(() => tests.querySelector("#chat-font-size"));
+      await openSection("Account");
+      await until(() => tests.querySelector('[aria-label="Edit username"]'));
       check(
         !tests.querySelector("#account-name"),
         "account editor closes on tab changes",
       );
       await openSection("Preferences");
+      await until(() => tests.querySelector('[aria-label="Edit page title"]'));
+      check(!tests.querySelector("#page-title"), "page title starts collapsed");
+      click("Edit page title");
+      await until(() => tests.querySelector("#page-title"));
+      type("page-title", "Discard this draft");
+      click("Cancel");
+      await until(() => !tests.querySelector("#page-title"));
+      check(document.title === originalTitle, "cancelling preserves the title");
+      click("Edit page title");
       await until(() => tests.querySelector("#page-title"));
       type("page-title", "  My chat tab  ");
       click("Save title");
       await until(() => document.title === "My chat tab");
-      await openSection("Appearance");
       await until(() => !tests.querySelector("#page-title"));
+      check(
+        tests.querySelector(".profile-title-row p")?.textContent ===
+          "My chat tab",
+        "the collapsed row displays the saved title",
+      );
+      await openSection("Appearance");
+      await until(() => tests.querySelector("#chat-font-size"));
       await openSection("Preferences");
+      await until(() => tests.querySelector('[aria-label="Edit page title"]'));
+      click("Edit page title");
       await until(
         () => tests.querySelector("#page-title")?.value === "My chat tab",
       );
@@ -520,7 +591,7 @@ export async function preferencesRegressions() {
     api.changePassword = async () => {
       throw new Error(error);
     };
-    const props = { state, section: "account" };
+    const props = { state };
     render(h(AccountEditor, props), tests);
     tests.querySelector(".account-setting-action").click();
     await until(() => tests.querySelector("#account-name"));
@@ -571,8 +642,8 @@ export async function preferencesRegressions() {
     );
     render(null, tests);
     error = "Current password is incorrect.";
-    render(h(AccountEditor, { ...props, section: "security" }), tests);
-    tests.querySelector(".account-setting-action").click();
+    render(h(AccountEditor, props), tests);
+    tests.querySelector('[aria-label="Change password"]').click();
     await until(() => tests.querySelector("#account-old-password"));
     for (const [id, value] of [
       ["account-old-password", "old"],

@@ -1,10 +1,7 @@
 import { LoginServerSettings } from "../../src/components/LoginServerSettings.tsx";
 import { savedServerUrl, saveServerUrl } from "../../src/api/server.ts";
 import { h, render } from "preact";
-import {
-  mobileLayout,
-  prefersManualTextInput,
-} from "../../src/features/preferences/inputFocus.ts";
+import { prefersManualTextInput } from "../../src/features/preferences/inputFocus.ts";
 import { Login } from "../../src/components/Login.tsx";
 import { api } from "../../src/api/client.ts";
 import { tests, sleep, check, until, test, empty } from "./harness.mjs";
@@ -204,10 +201,9 @@ export async function loginRegressions() {
     }
   });
 
-  await test("settings panels stay within the iOS keyboard viewport", async () => {
+  await test("login server settings stay within the iOS keyboard viewport", async () => {
     const root = document.documentElement.style;
     const iosWebKit = CSS.supports("-webkit-touch-callout", "none");
-    const compact = matchMedia(mobileLayout).matches;
     const height = Math.min(380, innerHeight - 100);
     const top = 55;
     render(
@@ -215,7 +211,6 @@ export async function loginRegressions() {
         "div",
         null,
         h(LoginServerSettings, { disabled: false, onSave() {} }),
-        h("dialog", { class: "settings-dialog" }, "Settings"),
         h(
           "div",
           { class: "reply-composer" },
@@ -225,7 +220,6 @@ export async function loginRegressions() {
       tests,
     );
     const gear = tests.querySelector(".login-server-trigger");
-    const settings = tests.querySelector(".settings-dialog");
     const bounds = (element) => element.getBoundingClientRect();
     gear.click();
     await until(serverSettingsFocus);
@@ -255,22 +249,7 @@ export async function loginRegressions() {
           "other engines retain the existing login card position",
         );
       }
-
-      settings.showModal();
-      if (iosWebKit || compact) {
-        check(
-          bounds(settings).top >= top &&
-            bounds(settings).bottom <= top + height,
-          "the Settings dialog fits the visible viewport",
-        );
-      } else {
-        check(
-          bounds(settings).height > height,
-          "wide Settings in other engines retains layout viewport sizing",
-        );
-      }
     } finally {
-      settings.close();
       root.removeProperty("--app-height");
       root.removeProperty("--app-top");
     }

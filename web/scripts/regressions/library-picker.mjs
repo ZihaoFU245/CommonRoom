@@ -1,6 +1,6 @@
-import { h, render, options } from "preact";
+import { createRef, h, render, options } from "preact";
 import { useRef } from "preact/hooks";
-import { Settings } from "../../src/components/Settings.tsx";
+import { UserProfile } from "../../src/components/UserProfile.tsx";
 import { LibraryPicker } from "../../src/components/LibraryPicker.tsx";
 import { ManagedAttachment } from "../../src/components/ManagedAttachment.tsx";
 import { LibrarySourceContext } from "../../src/components/LibrarySourceContext.ts";
@@ -117,7 +117,7 @@ export async function libraryPickerRegressions() {
     }
   });
 
-  await test("media library has minimal sticker sections with independent pagination and Account quota", async () => {
+  await test("media library has minimal sticker sections with independent pagination and profile quota", async () => {
     const later = {
       ...sticker,
       media_id: "d5cd8a44-d8b7-4c63-91fe-3cc63f106179",
@@ -222,19 +222,16 @@ export async function libraryPickerRegressions() {
     );
 
     render(
-      h(Settings, {
+      h(UserProfile, {
         state: empty,
-        screen: "account",
-        pending: false,
-        onAccountCommand: async () => ({ kind: "notice", id: 1, text: "ok" }),
+        screen: "index",
+        heading: createRef(),
         onClose() {},
       }),
       tests,
     );
     await until(() =>
-      tests.querySelector(
-        '.settings-content[aria-label="Account"] .library-quota',
-      ),
+      tests.querySelector(".profile-stickers-summary .library-quota"),
     );
     check(
       tests

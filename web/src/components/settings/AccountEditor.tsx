@@ -12,12 +12,7 @@ import {
 } from "../../features/preferences/displayNames.ts";
 import type { SettingsProps } from "./types.ts";
 
-export function AccountEditor({
-  state,
-  section,
-}: Pick<SettingsProps, "state"> & {
-  section: "account" | "security";
-}) {
+export function AccountEditor({ state }: Pick<SettingsProps, "state">) {
   useEffect(
     () => () => {
       operation.current += 1;
@@ -121,11 +116,10 @@ export function AccountEditor({
     restoreEditorFocus.current = false;
   }, [editor]);
   useEffect(() => {
-    if (!content.current || (section !== "account" && section !== "security"))
-      return;
+    if (!content.current) return;
     const animation = autoAnimate(content.current, controlMotion);
     return () => animation.destroy?.();
-  }, [section]);
+  }, []);
   function submit(save: () => Promise<unknown>, password = false) {
     if (pending) return;
     const currentOperation = ++operation.current;
@@ -192,302 +186,281 @@ export function AccountEditor({
       });
   }
   return (
-    <div ref={content}>
-      {section === "account" ? (
-        <>
-          <div class="account-setting-row">
-            <div class="account-setting-detail">
-              <strong>Username</strong>
-              <p>{state.username}</p>
-            </div>
+    <div ref={content} class="profile-account-settings">
+      <div class="account-setting-row">
+        <div class="account-setting-detail">
+          <strong>Username</strong>
+          <p>{state.username}</p>
+        </div>
+        <button
+          type="button"
+          class="account-setting-action conversation-appearance-action conversation-pen"
+          aria-label="Edit username"
+          aria-expanded={editor === "rename"}
+          aria-controls="account-rename-editor"
+          disabled={
+            pending || savingDisplayName || !canRename || editor === "rename"
+          }
+          onClick={(event) => {
+            editorButton.current = event.currentTarget;
+            setFeedback("");
+            clearPassword();
+            setName(state.username);
+            setEditor("rename");
+          }}
+        />
+      </div>
+      {editor === "rename" && (
+        <form
+          class="account-form account-editor"
+          id="account-rename-editor"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!name || /\s/u.test(name)) {
+              setFailed(true);
+              setFeedback("Username cannot contain whitespace.");
+              return;
+            }
+            submit(() => api.renameAccount(name));
+          }}
+        >
+          <label for="account-name">Username</label>
+          <input
+            id="account-name"
+            ref={editorInput}
+            disabled={pending}
+            autoComplete="username"
+            value={name}
+            required
+            onInput={(event) => setName(event.currentTarget.value)}
+          />
+          <div class="account-editor-actions">
+            <button
+              type="submit"
+              disabled={pending || !canRename || name === state.username}
+            >
+              {pending ? "Saving…" : "Save"}
+            </button>
             <button
               type="button"
-              class="account-setting-action"
-              aria-expanded={editor === "rename"}
-              aria-controls="account-rename-editor"
-              disabled={
-                pending ||
-                savingDisplayName ||
-                !canRename ||
-                editor === "rename"
-              }
-              onClick={(event) => {
-                editorButton.current = event.currentTarget;
-                setFeedback("");
-                setEditor("rename");
-              }}
+              class="account-cancel"
+              disabled={pending}
+              onClick={closeEditor}
             >
-              Edit
+              Cancel
             </button>
           </div>
-          {editor === "rename" && (
-            <form
-              class="account-form account-editor"
-              id="account-rename-editor"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!name || /\s/u.test(name)) {
-                  setFailed(true);
-                  setFeedback("Username cannot contain whitespace.");
-                  return;
-                }
-                submit(() => api.renameAccount(name));
-              }}
-            >
-              <label for="account-name">Username</label>
-              <input
-                id="account-name"
-                ref={editorInput}
-                disabled={pending}
-                autoComplete="username"
-                value={name}
-                required
-                onInput={(event) => setName(event.currentTarget.value)}
-              />
-              <div class="account-editor-actions">
-                <button
-                  type="submit"
-                  disabled={pending || !canRename || name === state.username}
-                >
-                  {pending ? "Saving…" : "Save"}
-                </button>
-                <button
-                  type="button"
-                  class="account-cancel"
-                  disabled={pending}
-                  onClick={closeEditor}
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
-          )}
-          <div class="account-setting-row displayname-setting-row">
-            <div class="account-setting-detail displayname-setting-detail">
-              <strong>Display name</strong>
-              <DisplayNameRecords
-                records={displayNameRecords}
-                editing={editor === "displayname"}
-                saving={pending || savingDisplayName}
-                removingScope={removingDisplayName}
-                onRemove={(id) =>
-                  updateDisplayName(null, id ?? undefined, true)
-                }
-              />
-            </div>
-            <button
-              type="button"
-              class="account-setting-action"
-              aria-expanded={editor === "displayname"}
-              aria-controls="account-displayname-editor"
-              disabled={
-                pending || savingDisplayName || editor === "displayname"
+        </form>
+      )}
+      <div class="account-setting-row displayname-setting-row">
+        <div class="account-setting-detail displayname-setting-detail">
+          <strong>Display name</strong>
+          <DisplayNameRecords
+            records={displayNameRecords}
+            editing={editor === "displayname"}
+            saving={pending || savingDisplayName}
+            removingScope={removingDisplayName}
+            onRemove={(id) => updateDisplayName(null, id ?? undefined, true)}
+          />
+        </div>
+        <button
+          type="button"
+          class="account-setting-action conversation-appearance-action conversation-pen"
+          aria-label="Edit display name"
+          aria-expanded={editor === "displayname"}
+          aria-controls="account-displayname-editor"
+          disabled={pending || savingDisplayName || editor === "displayname"}
+          onClick={(event) => {
+            editorButton.current = event.currentTarget;
+            setFeedback("");
+            displayNameEdited.current = false;
+            setDisplayNameScope({ id: null, label: "Everywhere" });
+            setDisplayName(globalDisplayName ?? "");
+            clearPassword();
+            setEditor("displayname");
+          }}
+        />
+      </div>
+      {editor === "displayname" && (
+        <form
+          class="account-form account-editor"
+          id="account-displayname-editor"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!displayNameScopeAvailable) return;
+            updateDisplayName(
+              displayName.trim() || null,
+              displayNameScope.id ?? undefined,
+            );
+          }}
+        >
+          <label for="account-displayname">Display name</label>
+          <div class="account-displayname-field">
+            <input
+              id="account-displayname"
+              ref={editorInput}
+              value={displayName}
+              disabled={savingDisplayName}
+              autoComplete="nickname"
+              maxLength={256}
+              placeholder={
+                displayNameScope.id !== null
+                  ? (globalDisplayName ?? state.username)
+                  : state.username
               }
-              onClick={(event) => {
-                editorButton.current = event.currentTarget;
-                setFeedback("");
-                displayNameEdited.current = false;
-                setDisplayNameScope({ id: null, label: "Everywhere" });
-                setDisplayName(globalDisplayName ?? "");
-                setEditor("displayname");
+              onInput={(event) => {
+                displayNameEdited.current = true;
+                setDisplayName(event.currentTarget.value);
               }}
-            >
-              Edit
-            </button>
-          </div>
-          {editor === "displayname" && (
-            <form
-              class="account-form account-editor"
-              id="account-displayname-editor"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!displayNameScopeAvailable) return;
-                updateDisplayName(
-                  displayName.trim() || null,
-                  displayNameScope.id ?? undefined,
+            />
+            <ScopePicker
+              id="displayname-scope"
+              label="Display name scope"
+              selected={{
+                id: displayNameScope.id,
+                label: displayNameRoom
+                  ? `#${displayNameRoom.name}`
+                  : displayNameScope.label,
+              }}
+              scopes={[
+                { id: null, label: "Everywhere" },
+                ...displayNameRooms.map((room) => ({
+                  id: room.id,
+                  label: `#${room.name}`,
+                })),
+              ]}
+              saving={savingDisplayName}
+              onChoose={(id) => {
+                const room = displayNameRooms.find(
+                  (candidate) => candidate.id === id,
                 );
+                setDisplayNameScope({
+                  id,
+                  label: room ? `#${room.name}` : "Everywhere",
+                });
+                setFeedback("");
               }}
-            >
-              <label for="account-displayname">Display name</label>
-              <div class="account-displayname-field">
-                <input
-                  id="account-displayname"
-                  ref={editorInput}
-                  value={displayName}
-                  disabled={savingDisplayName}
-                  autoComplete="nickname"
-                  maxLength={256}
-                  placeholder={
-                    displayNameScope.id !== null
-                      ? (globalDisplayName ?? state.username)
-                      : state.username
-                  }
-                  onInput={(event) => {
-                    displayNameEdited.current = true;
-                    setDisplayName(event.currentTarget.value);
-                  }}
-                />
-                <ScopePicker
-                  id="displayname-scope"
-                  label="Display name scope"
-                  selected={{
-                    id: displayNameScope.id,
-                    label: displayNameRoom
-                      ? `#${displayNameRoom.name}`
-                      : displayNameScope.label,
-                  }}
-                  scopes={[
-                    { id: null, label: "Everywhere" },
-                    ...displayNameRooms.map((room) => ({
-                      id: room.id,
-                      label: `#${room.name}`,
-                    })),
-                  ]}
-                  saving={savingDisplayName}
-                  onChoose={(id) => {
-                    const room = displayNameRooms.find(
-                      (candidate) => candidate.id === id,
-                    );
-                    setDisplayNameScope({
-                      id,
-                      label: room ? `#${room.name}` : "Everywhere",
-                    });
-                    setFeedback("");
-                  }}
-                />
-              </div>
-              {!displayNameScopeAvailable && (
-                <p class="account-error" role="alert">
-                  Choose an available scope before saving.
-                </p>
-              )}
-              <div class="account-editor-actions">
-                <button
-                  type="submit"
-                  disabled={
-                    pending || savingDisplayName || !displayNameScopeAvailable
-                  }
-                >
-                  {savingDisplayName ? "Saving…" : "Save"}
-                </button>
-                <button
-                  type="button"
-                  class="account-cancel"
-                  disabled={savingDisplayName}
-                  onClick={closeEditor}
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
-          )}
-          {feedback && (
-            <p
-              class={failed ? "account-error" : "account-feedback"}
-              role={failed ? "alert" : "status"}
-            >
-              {feedback}
+            />
+          </div>
+          {!displayNameScopeAvailable && (
+            <p class="account-error" role="alert">
+              Choose an available scope before saving.
             </p>
           )}
-        </>
-      ) : (
-        <>
-          <h3>Security</h3>
-          <div class="account-setting-row">
-            <div class="account-setting-detail">
-              <strong>Password</strong>
-              <p>Update your account password.</p>
-            </div>
+          <div class="account-editor-actions">
+            <button
+              type="submit"
+              disabled={
+                pending || savingDisplayName || !displayNameScopeAvailable
+              }
+            >
+              {savingDisplayName ? "Saving…" : "Save"}
+            </button>
             <button
               type="button"
-              class="account-setting-action"
-              aria-expanded={editor === "password"}
-              aria-controls="account-password-editor"
-              disabled={pending || !canChangePassword || editor === "password"}
-              onClick={(event) => {
-                editorButton.current = event.currentTarget;
-                setFeedback("");
-                setEditor("password");
-              }}
+              class="account-cancel"
+              disabled={savingDisplayName}
+              onClick={closeEditor}
             >
-              Change
+              Cancel
             </button>
           </div>
-          {editor === "password" && (
-            <form
-              class="account-form account-editor"
-              id="account-password-editor"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (newPassword !== confirmation) {
-                  setFailed(true);
-                  setFeedback("New passwords do not match.");
-                  return;
-                }
-                submit(
-                  () => api.changePassword(oldPassword, newPassword),
-                  true,
-                );
-              }}
+        </form>
+      )}
+      <div class="account-setting-row">
+        <div class="account-setting-detail">
+          <strong>Password</strong>
+          <p>Update your account password.</p>
+        </div>
+        <button
+          type="button"
+          class="account-setting-action conversation-appearance-action conversation-pen"
+          aria-label="Change password"
+          aria-expanded={editor === "password"}
+          aria-controls="account-password-editor"
+          disabled={
+            pending ||
+            savingDisplayName ||
+            !canChangePassword ||
+            editor === "password"
+          }
+          onClick={(event) => {
+            editorButton.current = event.currentTarget;
+            setFeedback("");
+            setEditor("password");
+          }}
+        />
+      </div>
+      {editor === "password" && (
+        <form
+          class="account-form account-editor"
+          id="account-password-editor"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (newPassword !== confirmation) {
+              setFailed(true);
+              setFeedback("New passwords do not match.");
+              return;
+            }
+            submit(() => api.changePassword(oldPassword, newPassword), true);
+          }}
+        >
+          <label for="account-old-password">Current password</label>
+          <input
+            id="account-old-password"
+            ref={editorInput}
+            type="password"
+            disabled={pending}
+            autoComplete="current-password"
+            required
+            value={oldPassword}
+            onInput={(event) => setOldPassword(event.currentTarget.value)}
+          />
+          <label for="account-new-password">New password</label>
+          <input
+            id="account-new-password"
+            type="password"
+            disabled={pending}
+            autoComplete="new-password"
+            required
+            value={newPassword}
+            onInput={(event) => setNewPassword(event.currentTarget.value)}
+          />
+          <label for="account-confirm-password">Confirm new password</label>
+          <input
+            id="account-confirm-password"
+            type="password"
+            disabled={pending}
+            autoComplete="new-password"
+            required
+            value={confirmation}
+            onInput={(event) => setConfirmation(event.currentTarget.value)}
+          />
+          <p class="account-summary">
+            Changing your password signs out your other sessions.
+          </p>
+          <div class="account-editor-actions">
+            <button type="submit" disabled={pending || !canChangePassword}>
+              {pending ? "Saving…" : "Save password"}
+            </button>
+            <button
+              type="button"
+              class="account-cancel"
+              disabled={pending}
+              onClick={closeEditor}
             >
-              <label for="account-old-password">Current password</label>
-              <input
-                id="account-old-password"
-                ref={editorInput}
-                type="password"
-                disabled={pending}
-                autoComplete="current-password"
-                required
-                value={oldPassword}
-                onInput={(event) => setOldPassword(event.currentTarget.value)}
-              />
-              <label for="account-new-password">New password</label>
-              <input
-                id="account-new-password"
-                type="password"
-                disabled={pending}
-                autoComplete="new-password"
-                required
-                value={newPassword}
-                onInput={(event) => setNewPassword(event.currentTarget.value)}
-              />
-              <label for="account-confirm-password">Confirm new password</label>
-              <input
-                id="account-confirm-password"
-                type="password"
-                disabled={pending}
-                autoComplete="new-password"
-                required
-                value={confirmation}
-                onInput={(event) => setConfirmation(event.currentTarget.value)}
-              />
-              <p class="account-summary">
-                Changing your password signs out your other sessions.
-              </p>
-              <div class="account-editor-actions">
-                <button type="submit" disabled={pending || !canChangePassword}>
-                  {pending ? "Saving…" : "Save password"}
-                </button>
-                <button
-                  type="button"
-                  class="account-cancel"
-                  disabled={pending}
-                  onClick={closeEditor}
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
-          )}
-          {feedback && (
-            <p
-              class={failed ? "account-error" : "account-feedback"}
-              role={failed ? "alert" : "status"}
-            >
-              {feedback}
-            </p>
-          )}
-        </>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+      {feedback && (
+        <p
+          class={failed ? "account-error" : "account-feedback"}
+          role={failed ? "alert" : "status"}
+        >
+          {feedback}
+        </p>
       )}
     </div>
   );

@@ -1,8 +1,9 @@
 import { mediaResolution } from "../../tests/helpers/mediaResolve.js";
-import { h, render } from "preact";
+import { createRef, h, render } from "preact";
 import { useRef } from "preact/hooks";
-import { StickerSettings } from "../../src/components/settings/StickerSettings.tsx";
+import { UserProfile } from "../../src/components/UserProfile.tsx";
 import { LibraryPicker } from "../../src/components/LibraryPicker.tsx";
+import { ProfileStickers } from "../../src/components/ProfileStickers.tsx";
 import { LibrarySourceContext } from "../../src/components/LibrarySourceContext.ts";
 import { Composer } from "../../src/components/Composer.tsx";
 import { ConsoleMessage } from "../../src/components/ConsoleMessage.tsx";
@@ -11,51 +12,169 @@ import { useMediaUploads } from "../../src/hooks/useMediaUploads.ts";
 import { httpImageCache } from "../../src/features/conversation/httpImageCache.ts";
 import { api, ApiError } from "../../src/api/client.ts";
 import { serverBaseUrl } from "../../src/api/server.ts";
-import { test, tests, until, check, sleep } from "./harness.mjs";
+import { test, tests, until, check, sleep, empty } from "./harness.mjs";
 import { id, sticker, page, click, manage } from "./library-fixtures.mjs";
 
+function quotaProfile(account = empty.username, screen = "index") {
+  return h(UserProfile, {
+    state: { ...empty, username: account },
+    screen,
+    heading: createRef(),
+  });
+}
+
 export async function libraryOwnershipRegressions() {
-  await test("media library picker and quota share GETs", async () => {
-    const calls = [],
-      pending = [];
-    api.mediaConfig = async () => ({ enabled: true, max_size: 10000 });
-    api.library = (view, after, signal) => {
-      calls.push({ view, after, signal });
-      return new Promise((resolve) => pending.push(() => resolve(page([]))));
+  await test("profile stickers manage owned items hidden from the picker", async () => {
+    let owned = { ...sticker, saved: false, owner_count: 1 };
+    const changes = [];
+    api.library = async (view) => {
+      check(view === "owned", "profile requests ownerships");
+      return page(owned ? [owned] : []);
+    };
+    api.libraryChange = async (mediaId, action, source, confirmLast) => {
+      changes.push({ mediaId, action, source, confirmLast });
+      if (action === "save") owned = { ...owned, saved: true };
+      else owned = null;
+      return { ok: true };
     };
     render(
-      h(
-        "div",
-        null,
-        h(LibraryPicker, {
-          account: "shared-library-page",
-          canSelect: true,
-          select() {},
-          close() {},
-        }),
-        h(StickerSettings, { account: "shared-library-page" }),
-      ),
+      h(ProfileStickers, {
+        account: "profile-stickers-test",
+        heading: createRef(),
+      }),
       tests,
     );
-    click("Stickers");
-    await until(() => pending.length === 2);
+
+    const stickerTrigger = () =>
+      tests.querySelector(".profile-sticker-trigger");
+    const action = (name) =>
+      document.querySelector(
+        `.message-action-menu button[aria-label="${name}"]`,
+      );
+    const openContextMenu = () =>
+      stickerTrigger().dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 48,
+          clientY: 72,
+        }),
+      );
+    await until(stickerTrigger);
     check(
-      calls.filter((call) => call.view === "library").length === 1,
-      "the collection and quota share one initial library GET",
+      !action("Delete wave.gif"),
+      "sticker deletion is hidden until its menu opens",
     );
+    stickerTrigger().click();
+    const preview = () =>
+      tests.querySelector("dialog.conversation-media-viewer[open]");
+    await until(preview);
     check(
-      calls.filter((call) => call.view === "recent").length === 1,
-      "Recent keeps its distinct query",
+      preview().getAttribute("aria-label") === "wave.gif" &&
+        !action("Delete wave.gif"),
+      "a primary click previews the sticker without opening its action menu",
     );
-    for (const resolve of pending.splice(0)) resolve();
+    preview().close();
+    await until(() => !tests.querySelector(".conversation-media-viewer"));
+
+    stickerTrigger().focus();
+    stickerTrigger().dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "F10",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await until(
+      () => action("Delete wave.gif"),
+      () => "after Shift+F10",
+    );
+    await until(
+      () => document.activeElement?.matches(".message-action-menu button"),
+      () =>
+        `active: ${document.activeElement?.tagName} ${document.activeElement?.getAttribute("aria-label")}`,
+    );
+    action("Delete wave.gif").click();
+    await until(() => tests.querySelector("dialog[open]"));
+    const confirmation = tests.querySelector("dialog[open]");
+    check(changes.length === 0, "release waits for confirmation");
+    confirmation.querySelector("button[type=submit]").click();
+    await until(() => !tests.querySelector("dialog[open]"));
+    check(changes.length === 0, "cancel keeps ownership");
+
+    await until(() => !tests.querySelector("#profile-sticker-confirmation"));
+    openContextMenu();
+    await until(() => action("Save wave.gif to sticker picker"));
+    action("Save wave.gif to sticker picker").click();
+    await until(
+      () =>
+        changes.length === 1 &&
+        stickerTrigger().getAttribute("aria-disabled") === "false",
+    );
+    check(changes[0]?.action === "save", "save adds the sticker to the picker");
+
+    await until(() => !document.querySelector(".message-action-menu"));
+    stickerTrigger().dispatchEvent(
+      new PointerEvent("pointerdown", {
+        pointerType: "touch",
+        pointerId: 7,
+        isPrimary: true,
+        bubbles: true,
+        clientX: 48,
+        clientY: 72,
+      }),
+    );
+    await until(
+      () => action("Delete wave.gif"),
+      () => "after press and hold",
+    );
+    stickerTrigger().dispatchEvent(
+      new PointerEvent("pointerup", {
+        pointerType: "touch",
+        pointerId: 7,
+        bubbles: true,
+      }),
+    );
+    stickerTrigger().dispatchEvent(
+      new MouseEvent("click", {
+        bubbles: true,
+        detail: 1,
+      }),
+    );
+    check(!preview(), "releasing a long press leaves the menu open");
+    action("Delete wave.gif").click();
+    await until(() => tests.querySelector("dialog[open]"));
+    confirmation.querySelector("button[type=button]").click();
+    await until(() => !tests.querySelector(".profile-sticker-grid"));
+    check(
+      changes[1]?.mediaId === id &&
+        changes[1].action === "release_and_remove" &&
+        changes[1].confirmLast,
+      "confirmed release updates the owned list and the picker",
+    );
+  });
+
+  await test("profile sticker management and quota share the owned GET", async () => {
+    const calls = [];
+    const pending = [];
+    api.mediaConfig = async () => ({ enabled: true, max_size: 10000 });
+    api.library = (view) => {
+      calls.push(view);
+      return new Promise((resolve) => pending.push(() => resolve(page([]))));
+    };
+    render(quotaProfile("shared-library-page", "stickers"), tests);
+    await until(() => pending.length > 0);
+    check(
+      calls.length === 1 && calls[0] === "owned",
+      "both consumers share the owned request",
+    );
+    pending.shift()();
     await until(() => tests.querySelector(".library-quota"));
     window.dispatchEvent(new Event("commonroom-library-change"));
-    await until(() => pending.length === 2);
-    check(
-      calls.filter((call) => call.view === "library").length === 2,
-      "invalidation starts one fresh library GET for both consumers",
-    );
-    for (const resolve of pending.splice(0)) resolve();
+    await until(() => pending.length > 0);
+    check(calls.length === 2, "both consumers share one fresh request");
+    pending.shift()();
     await sleep(30);
   });
 
@@ -197,7 +316,7 @@ export async function libraryOwnershipRegressions() {
   await test("media library quota preserves the displayed value during invalidation and reopens from account cache", async () => {
     let finish;
     api.library = async () => ({ ...page([]), usage: 800 });
-    render(h(StickerSettings, { account: "quota-a" }), tests);
+    render(quotaProfile("quota-a"), tests);
     await until(() => tests.querySelector(".library-quota"));
     const quota = tests.querySelector(".library-quota");
     const fill = tests.querySelector(".library-quota-fill");
@@ -229,7 +348,7 @@ export async function libraryOwnershipRegressions() {
     );
     render(null, tests);
     finish = undefined;
-    render(h(StickerSettings, { account: "quota-a" }), tests);
+    render(quotaProfile("quota-a"), tests);
     check(
       tests.querySelector(".library-quota").title.includes("1,500 /"),
       "reopening instantly displays the last cached usage",
@@ -237,7 +356,7 @@ export async function libraryOwnershipRegressions() {
     await sleep(100);
     check(finish === undefined, "fresh quota reopening skips the network");
     render(null, tests);
-    render(h(StickerSettings, { account: "quota-b" }), tests);
+    render(quotaProfile("quota-b"), tests);
     check(
       !tests.querySelector(".library-quota"),
       "a different account never sees the cached quota",
@@ -504,16 +623,6 @@ export async function libraryOwnershipRegressions() {
       actions.at(-1).confirmed === true &&
         actions.at(-1).action === "release_and_remove",
       "confirmed removal releases final ownership and clears the entry in one action",
-    );
-    render(h(StickerSettings), tests);
-    await until(() => tests.querySelector(".library-quota"));
-    check(
-      !tests.querySelector("details, input, .library-management"),
-      "Account settings only shows storage usage",
-    );
-    check(
-      !tests.querySelector("button"),
-      "storage usage updates without extra management controls",
     );
   });
 

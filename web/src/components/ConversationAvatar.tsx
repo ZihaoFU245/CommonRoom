@@ -9,11 +9,13 @@ export function ConversationAvatar({
   label,
   url,
   placeholder,
+  preview,
 }: {
   name: string;
   label: string;
   url: string | undefined;
   placeholder?: ComponentChildren;
+  preview?: string;
 }) {
   const [photo, setPhoto] = useState<string>();
 
@@ -25,6 +27,7 @@ export function ConversationAvatar({
         )}
         <Avatar
           url={url}
+          {...(preview ? { preview } : {})}
           name={name}
           large
           decorative={false}

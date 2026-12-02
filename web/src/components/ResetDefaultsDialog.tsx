@@ -4,10 +4,12 @@ import { lightDismissDialog } from "../features/preferences/lightDismissDialog.t
 
 export function ResetDefaultsDialog({
   dialog,
+  title = "Reset to global defaults?",
   description,
   onConfirm,
 }: {
   dialog: RefObject<HTMLDialogElement>;
+  title?: string;
   description: string;
   onConfirm: () => void;
 }) {
@@ -26,7 +28,7 @@ export function ResetDefaultsDialog({
         if (confirmed) onConfirm();
       }}
     >
-      <h2 id={titleId}>Reset to global defaults?</h2>
+      <h2 id={titleId}>{title}</h2>
       <p id={descriptionId}>{description}</p>
       <form method="dialog" class="delete-confirmation-actions">
         <button type="submit" value="cancel" autoFocus>
