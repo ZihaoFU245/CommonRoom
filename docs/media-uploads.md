@@ -101,10 +101,11 @@ before network I/O. Current identity/grants are rechecked after verification.
 The composer holds a separate attachment card/preview with Remove, while text
 remains editable. Selecting an attachment focuses the message input; successful
 upload completion restores that focus so Enter can send it directly. Uploaded
-images and library selections use the same preview
-layout. Local upload previews reuse their Blob URL; stored images load through
-the authorized media cache without allocating or uploading another object. Pasting an image from the clipboard attaches it through the
-same upload path as the attach picker: the paste is consumed, no Markdown or
+images and library selections use the same preview layout. The composer previews
+supported raster uploads from the local file at any allowed upload size. Stored
+library images load through the authorized media cache without allocating or
+uploading another object. Pasting an image from the clipboard attaches it through
+the same upload path as the attach picker: the paste is consumed, no Markdown or
 image URL reaches the textarea, and an unnamed screenshot receives a filename
 from its image type. The picker and pasted images share one availability rule,
 so both are refused while console view, read-only access, an in-flight upload, a
@@ -460,7 +461,7 @@ Single PUT/copy uploads have a conservative portable 5,000,000,000-byte ceiling;
 provider/ingress limits may be lower. A PUT URL must be used within five minutes;
 that expiry does not terminate an already admitted transfer. The client uses a
 separate 15-minute transfer timeout, deduplicates progress at most 10 times per
-second, and creates local image previews only for files up to 4 MiB.
+second, and uses an object URL for local image previews.
 
 ## Client object hints
 

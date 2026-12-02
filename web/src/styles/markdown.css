@@ -138,12 +138,12 @@
   width: auto;
   height: auto;
   max-width: 100%;
-  max-height: 500px;
+  max-height: var(--message-image-max-height, 500px);
   object-fit: contain;
 }
 .managed-attachment[data-sticker] .message-image {
+  --message-image-max-height: 160px;
   max-inline-size: min(100%, 160px);
-  max-block-size: 160px;
 }
 .message-image[aria-haspopup="dialog"] {
   cursor: zoom-in;

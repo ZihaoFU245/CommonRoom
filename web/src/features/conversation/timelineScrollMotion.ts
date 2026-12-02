@@ -60,8 +60,8 @@ export class TimelineScrollMotion {
       complete?.();
       return;
     }
-    const from = this.viewport.scrollTop;
     const started = performance.now();
+    let remaining = 1;
     const tick = (now: number) => {
       const top = this.target?.();
       if (top === undefined) {
@@ -69,7 +69,13 @@ export class TimelineScrollMotion {
         return;
       }
       const progress = Math.min(1, Math.max(0, (now - started) / 300));
-      this.viewport.scrollTop = from + (top - from) * (1 - (1 - progress) ** 3);
+      const nextRemaining = (1 - progress) ** 3;
+      // Apply the easing to the distance still ahead. A change to the virtual
+      // extent must not replay the elapsed part of the jump at a new distance.
+      const current = this.viewport.scrollTop;
+      this.viewport.scrollTop =
+        current + (top - current) * (1 - nextRemaining / remaining);
+      remaining = nextRemaining;
       this.update();
       if (progress < 1) this.frame = requestAnimationFrame(tick);
       else {

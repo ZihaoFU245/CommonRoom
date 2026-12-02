@@ -9,6 +9,9 @@ import { useState } from "preact/hooks";
 import { Chat } from "../../src/components/Chat.tsx";
 import { messageDate } from "../../src/features/conversation/messages.ts";
 import { mediaStatusCache } from "../../src/features/conversation/mediaStatusCache.ts";
+import { httpImageCache } from "../../src/features/conversation/httpImageCache.ts";
+import { mediaResolution } from "../../tests/helpers/mediaResolve.js";
+import { serverBaseUrl } from "../../src/api/server.ts";
 import { api } from "../../src/api/client.ts";
 import { defaultSeeds } from "../../src/features/preferences/palette.ts";
 import {
@@ -24,13 +27,185 @@ import {
 } from "./harness.mjs";
 
 export async function timelineRegressions() {
+  await test("room switch preserves the pixel inside a delayed sticker", async () => {
+    const url = location.href;
+    const entryState = history.state;
+    const originalSocket = window.WebSocket;
+    const originalLoad = httpImageCache.load;
+    const worker = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    const stickerId = "39f07922-6a1a-469c-95fb-42345c78f01b";
+    const path = new URL(`api/media/${stickerId}/file`, serverBaseUrl())
+      .pathname;
+    const canvas = document.createElement("canvas");
+    canvas.width = 120;
+    canvas.height = 240;
+    const bytes = await new Promise((resolve) => canvas.toBlob(resolve));
+    const media = {
+      media_id: stickerId,
+      path,
+      filename: "sticker.png",
+      size: bytes.size,
+      content_type: "image/png",
+      library: true,
+      expired: false,
+      expires: null,
+    };
+    const gate = deferred();
+    let delay = false;
+    const rooms = ["a", "b"].map((name) => ({
+      id: `${name}-sticker-restore`,
+      name,
+      owner: "alice",
+      members: ["alice"],
+      permissions: ["r:message.read"],
+      commands: [],
+      messages: Array.from({ length: 60 }, (_, index) => ({
+        ...message(index + 1),
+        id: `${name}-${index}`,
+        text: `Message ${index + 1}`,
+        ...(name === "a" && index === 5
+          ? { text: `![sticker](${path})`, markdown: true }
+          : {}),
+      })),
+    }));
+    const state = {
+      ...empty,
+      rooms,
+      unread: Object.fromEntries(
+        rooms.map(({ name }) => [
+          name,
+          {
+            revision: 1,
+            oldest: 1,
+            through: 60,
+            count: 0,
+            first: null,
+          },
+        ]),
+      ),
+    };
+    const pick = (name) =>
+      [...tests.querySelectorAll(".room-link")]
+        .find(
+          (button) =>
+            button.querySelector(".chat-row-name")?.textContent === name,
+        )
+        .click();
+    try {
+      Object.defineProperty(navigator, "serviceWorker", {
+        configurable: true,
+        value: undefined,
+      });
+      httpImageCache.load = async (_, signal) => {
+        if (delay) await gate.promise;
+        signal.throwIfAborted();
+        return URL.createObjectURL(bytes);
+      };
+      api.cachedMediaStatus = () => media;
+      api.mediaStatus = async () => media;
+      api.me = async () => state;
+      api.read = async () => ({ ok: true });
+      api.mediaConfig = async () => ({ enabled: false, max_size: 0 });
+      api.botCommands = async (id) => ({ conversation_id: id, bots: [] });
+      window.WebSocket = class {
+        static OPEN = 1;
+        readyState = 1;
+        constructor() {
+          queueMicrotask(() => this.onopen?.());
+        }
+        send() {}
+        close() {
+          this.readyState = 3;
+        }
+      };
+      history.replaceState(null, "", "#room=a");
+      render(
+        h(Chat, {
+          initial: state,
+          onLogout() {},
+          appearance: {
+            theme: "light",
+            seeds: defaultSeeds,
+            setTheme() {},
+            setSeeds() {},
+          },
+        }),
+        tests,
+      );
+      const viewport = tests.querySelector(".message-list");
+      const anchor = () => viewport.querySelector('[data-virtual-key="a-5"]');
+      const offset = () =>
+        anchor()?.getBoundingClientRect().top -
+        viewport.getBoundingClientRect().top;
+      const loaded = () =>
+        anchor()?.querySelector("img.message-image")?.naturalWidth;
+      const describe = () =>
+        JSON.stringify({
+          view: location.hash,
+          top: viewport.scrollTop,
+          offset: offset(),
+          rows: [...viewport.querySelectorAll("[data-sequence]")].map(
+            (row) => row.dataset.sequence,
+          ),
+          anchor: anchor()?.innerText,
+          height: anchor()?.getBoundingClientRect().height,
+          image: anchor()?.querySelector("img.message-image")?.outerHTML,
+          complete: anchor()?.querySelector("img.message-image")?.complete,
+        });
+      await sleep(120);
+      viewport.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -120, bubbles: true }),
+      );
+      viewport.scrollTop = 0;
+      await until(loaded, describe);
+      await sleep(250);
+      check(
+        anchor().getBoundingClientRect().height > 150,
+        "the viewport can start inside the sticker",
+      );
+      viewport.scrollTop += offset() + 120;
+      await until(() => Math.abs(offset() + 120) <= 1);
+      const saved = offset();
+      pick("b");
+      await until(() => viewport.querySelector('[data-virtual-key^="b-"]'));
+      delay = true;
+      pick("a");
+      await until(
+        () => anchor()?.querySelector("[data-layout-pending]"),
+        describe,
+      );
+      await sleep(350);
+      check(
+        Math.abs(offset() - saved) <= 1 &&
+          anchor().getBoundingClientRect().bottom >
+            viewport.getBoundingClientRect().top,
+        `the pending sticker still contains the saved pixel: wanted ${saved}, got ${offset()}, ${describe()}`,
+      );
+      gate.resolve();
+      await until(loaded, describe);
+      await sleep(250);
+      check(
+        Math.abs(offset() - saved) <= 1,
+        `room switch restores the same pixel inside the sticker: wanted ${saved}, got ${offset()}`,
+      );
+    } finally {
+      gate.resolve();
+      render(null, tests);
+      httpImageCache.load = originalLoad;
+      window.WebSocket = originalSocket;
+      if (worker) Object.defineProperty(navigator, "serviceWorker", worker);
+      else delete navigator.serviceWorker;
+      history.replaceState(entryState, "", url);
+    }
+  });
+
   for (const { arrived, older } of [
     { arrived: false, older: false },
     { arrived: false, older: true },
     { arrived: true, older: false },
     { arrived: true, older: true },
   ]) {
-    await test(`chat reload preserves the viewport ${arrived ? "with" : "without"} new messages ${older ? "while reading older history" : "from the bottom"}`, async () => {
+    await test(`chat reload opens at ${arrived ? "the first unread message" : "the bottom"} ${older ? "after reading older history" : "from the bottom"}`, async () => {
       const url = location.href;
       const entryState = history.state;
       const positionKey = "commonroom-reading-position";
@@ -146,52 +321,62 @@ export async function timelineRegressions() {
             viewport().getBoundingClientRect().top,
         );
         const sequence = Number(visible.dataset.sequence);
-        const previousOffset = offset(sequence);
         if (older) {
-          // A settled scroll survives even when the browser skips pagehide.
-          await until(
-            () =>
-              JSON.parse(sessionStorage.getItem(positionKey))?.bottom === false,
+          // A reload after upgrading may still see a saved anchor from an older client.
+          sessionStorage.setItem(
+            positionKey,
+            JSON.stringify({
+              owner: JSON.stringify([
+                serverBaseUrl(),
+                snapshot.account_access.id,
+                snapshot.sync?.instance,
+              ]),
+              id: "reload-room",
+              bottom: false,
+              sequence,
+              offset: offset(sequence),
+              through: 80,
+            }),
           );
-        } else {
-          window.dispatchEvent(new Event("pagehide"));
         }
-        const saved = JSON.parse(sessionStorage.getItem(positionKey));
-        const savedSequence = saved?.sequence;
         render(null, tests);
         if (arrived) snapshot = state(160);
+        const { first, through } = snapshot.unread.reload;
+        const placed = () =>
+          first === null
+            ? row(through) && bottomGap() <= 1
+            : row(first)?.querySelector(".unread-divider") &&
+              offset(first) >= -2 &&
+              offset(first) <= 24;
+        loaded.length = 0;
         performance.getEntriesByType = (type) =>
           type === "navigation"
             ? [{ type: "reload" }]
             : entriesByType.call(performance, type);
         mount();
-        await until(
-          () =>
-            row(sequence) && Math.abs(offset(sequence) - previousOffset) < 2,
-          () =>
-            JSON.stringify({
-              sequence,
-              previousOffset,
-              actual: row(sequence) ? offset(sequence) : null,
-              top: viewport().scrollTop,
-              gap: bottomGap(),
-              first:
-                viewport().querySelector("[data-sequence]")?.dataset.sequence,
-              saved,
-              nearby: row(sequence + 1) ? offset(sequence + 1) : null,
-              loaded,
-            }),
+        await until(placed, () =>
+          JSON.stringify({
+            first,
+            through,
+            gap: bottomGap(),
+            loaded,
+            offset: first !== null && row(first) ? offset(first) : null,
+          }),
         );
-        if (arrived) {
-          check(
-            loaded.some(({ around }) => around === savedSequence),
-            "fetches the old reading position outside the latest history window",
-          );
-        }
         await sleep(150);
         check(
-          Math.abs(offset(sequence) - previousOffset) < 2,
-          "the restored position stays stable after layout",
+          placed(),
+          "the initial reading position stays stable after layout",
+        );
+        const around = loaded.flatMap(({ around }) =>
+          around === undefined ? [] : [around],
+        );
+        check(
+          first === null
+            ? around.length === 0
+            : around.includes(first) &&
+                around.every((value) => value === first),
+          `reload pages around the unread boundary only when needed: ${around}`,
         );
         if (!older && !arrived) {
           check(bottomGap() < 1, "an unchanged tail stays at the bottom");
@@ -906,6 +1091,215 @@ export async function timelineRegressions() {
       );
     });
   }
+
+  await test("sticker history scrolls smoothly and Jump to bottom reaches the tail", async () => {
+    const savedUrl = location.href;
+    const savedState = history.state;
+    const originalSocket = window.WebSocket;
+    const originalFetch = window.fetch;
+    const serviceWorker = Object.getOwnPropertyDescriptor(
+      navigator,
+      "serviceWorker",
+    );
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: undefined,
+    });
+    history.replaceState(null, "", "#room=stickers");
+    const stickerId = "bed9c141-5f2d-4978-b782-131c141d5938";
+    const stickerUrl = new URL(`api/media/${stickerId}/file`, serverBaseUrl());
+    const canvas = document.createElement("canvas");
+    canvas.width = 300;
+    canvas.height = 75;
+    const bytes = await new Promise((resolve) => canvas.toBlob(resolve));
+    let reads = 0;
+    let resolutions = 0;
+    window.fetch = async (input, options) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === stickerUrl.href) {
+        reads++;
+        return new Response(bytes, {
+          headers: {
+            "Content-Type": bytes.type,
+            "Content-Length": String(bytes.size),
+          },
+        });
+      }
+      if (url.endsWith("/api/media/resolve")) {
+        resolutions++;
+        return mediaResolution(input, options, {
+          library: true,
+          size: bytes.size,
+          filename: "sticker.png",
+        });
+      }
+      return originalFetch(input, options);
+    };
+    const all = Array.from({ length: 100 }, (_, index) => ({
+      ...message(index + 1),
+      markdown: true,
+      text: `![sticker](${stickerUrl.pathname})`,
+    }));
+    const state = {
+      ...empty,
+      rooms: [
+        {
+          id: "sticker-scroll-room",
+          name: "stickers",
+          owner: "alice",
+          members: ["alice"],
+          permissions: ["r:message.read", "w:message.create"],
+          commands: [],
+          messages: all.slice(-20),
+        },
+      ],
+      unread: {
+        stickers: {
+          revision: 1,
+          oldest: 1,
+          through: 100,
+          count: 0,
+          first: null,
+        },
+      },
+    };
+    window.WebSocket = class {
+      static OPEN = 1;
+      static CLOSED = 3;
+      readyState = 1;
+      constructor() {
+        queueMicrotask(() => this.onopen?.());
+      }
+      send() {}
+      close() {
+        this.readyState = 3;
+      }
+    };
+    api.me = async () => state;
+    api.read = async () => ({ ok: true });
+    api.botCommands = async (id) => ({ conversation_id: id, bots: [] });
+    api.mediaConfig = async () => ({ enabled: false, max_size: 0 });
+    api.history = async (view) => ({
+      view,
+      revision: 1,
+      messages: all,
+      has_before: false,
+      has_after: false,
+    });
+    const button = () =>
+      [...tests.querySelectorAll("button")].find(
+        (node) => node.textContent.trim() === "Jump to bottom ↓",
+      );
+    const sticker = (sequence) =>
+      tests.querySelector(`[data-sequence="${sequence}"] img.message-image`);
+    try {
+      render(
+        h(Chat, {
+          initial: state,
+          onLogout() {},
+          appearance: {
+            theme: "light",
+            seeds: defaultSeeds,
+            setTheme() {},
+            setSeeds() {},
+          },
+        }),
+        tests,
+      );
+      const viewport = tests.querySelector(".message-list");
+      const bottom = () => viewport.scrollHeight - viewport.clientHeight;
+      await until(
+        () => viewport.querySelector("img.message-image")?.naturalWidth,
+      );
+      viewport.scrollTop = bottom();
+      await until(() => sticker(100)?.naturalWidth);
+      await sleep(250);
+      const tailSticker = sticker(100);
+      viewport.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -100, bubbles: true }),
+      );
+      viewport.scrollTop = 0;
+      await until(
+        () => sticker(1)?.naturalWidth && !tailSticker.isConnected && button(),
+        () =>
+          JSON.stringify({
+            top: viewport.scrollTop,
+            bottom: bottom(),
+            tailMounted: tailSticker.isConnected,
+            rows: [...viewport.querySelectorAll("[data-sequence]")].map(
+              (row) => row.dataset.sequence,
+            ),
+            button: button()?.outerHTML,
+            reads,
+            resolutions,
+          }),
+      );
+      const before = { reads, resolutions };
+      const samples = async (start, duration = 550) => {
+        const tops = [viewport.scrollTop];
+        start();
+        const end = performance.now() + duration;
+        do {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          tops.push(viewport.scrollTop);
+        } while (performance.now() < end);
+        return tops;
+      };
+      function smooth(tops, direction, action) {
+        check(
+          new Set(tops).size >= 5,
+          `${action} moves across multiple frames: ${tops}`,
+        );
+        check(
+          tops.every(
+            (top, index) => !index || direction * (top - tops[index - 1]) >= -1,
+          ),
+          `${action} keeps moving in one direction: ${tops}`,
+        );
+      }
+      const jump = await samples(() => button().click());
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
+        smooth(jump, 1, "Jump to bottom");
+      check(
+        Math.abs(viewport.scrollTop - bottom()) <= 1 && !button(),
+        "jump reaches the true bottom and hides the control",
+      );
+      await until(() => sticker(100)?.naturalWidth);
+      check(
+        sticker(100) !== tailSticker &&
+          reads === before.reads &&
+          resolutions === before.resolutions,
+        `remount creates a new sticker element without another storage read or authorization request: ${JSON.stringify({ before, reads, resolutions })}`,
+      );
+      const away = bottom() - viewport.clientHeight * 2;
+      const up = await samples(
+        () => viewport.scrollTo({ top: away, behavior: "smooth" }),
+        800,
+      );
+      smooth(up, -1, "Scrolling up through stickers");
+      check(
+        Math.abs(viewport.scrollTop - away) <= 1,
+        `upward scroll reaches ${away}, got ${viewport.scrollTop}: ${up}`,
+      );
+      const down = await samples(
+        () => viewport.scrollTo({ top: bottom(), behavior: "smooth" }),
+        800,
+      );
+      smooth(down, 1, "Scrolling down through stickers");
+      check(
+        Math.abs(viewport.scrollTop - bottom()) <= 1,
+        "downward scroll reaches the true bottom",
+      );
+    } finally {
+      render(null, tests);
+      history.replaceState(savedState, "", savedUrl);
+      window.WebSocket = originalSocket;
+      window.fetch = originalFetch;
+      if (serviceWorker)
+        Object.defineProperty(navigator, "serviceWorker", serviceWorker);
+      else delete navigator.serviceWorker;
+    }
+  });
 
   for (const width of [1100, 360]) {
     await test(`history navigation starts unread, restores rooms and loads automatically at ${width}px`, async () => {

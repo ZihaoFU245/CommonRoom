@@ -5,7 +5,6 @@ import {
   setClientDisplayScope,
 } from "../api/clientMetrics.ts";
 import { readStorage, writeStorage } from "../api/browserStorage.ts";
-import { serverBaseUrl } from "../api/server.ts";
 import { useChatListPreferences } from "../hooks/useChatListPreferences.ts";
 import { UserCards } from "./UserCard.tsx";
 import { resolveDisplayNames } from "../features/preferences/displayNames.ts";
@@ -532,11 +531,6 @@ export function Chat({
   } = useReadTracking({
     selected,
     conversationId: room?.id ?? state.private_access[selected]?.id,
-    positionScope: JSON.stringify([
-      serverBaseUrl(),
-      state.account_access.id,
-      state.sync?.instance,
-    ]),
     unread,
     messages,
     historyReady,

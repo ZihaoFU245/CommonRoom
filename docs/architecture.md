@@ -222,8 +222,9 @@ One `Arc<RwLock<Engine>>` permits simultaneous engine readers and serializes sho
   A dedicated AutoAnimate container slides a stable notice node over the shared
   120 ms ease-out timing, without fading, scaling,
   animating its height or virtual rows, avoiding repeated viewport resizes during
-  scrolling. `features/conversation/timelineScrollMotion.ts` retargets 300 ms jumps as
-  rows are measured; user input cancels motion and reduced motion skips it.
+  scrolling. `features/conversation/timelineScrollMotion.ts` applies the remaining
+  easing to the distance from the current viewport as rows are measured. User
+  input cancels the 300 ms jump, and reduced motion skips the animation.
   Programmatic scrolling releases bottom following and does not trigger lookahead.
 - `hooks/useLocalConsole.ts` owns the tab-local command ledger and clearing. It never persists command output.
 - `hooks/useFonts.ts` and `useComposerResize.ts` own presentation preferences and input sizing.
@@ -326,13 +327,14 @@ of persistent chat and its unread/history synchronization.
 History selection reads its bounded cache synchronously, reconciles known tail/
 retention facts for display, and refreshes in the background. A complete snapshot
 tail is already a coherent history page. Read tracking keeps 32 stable-identity
-scroll anchors with pixel offsets; the virtual timeline exposes capture/restore
-operations. The active conversation's anchor is saved in tab storage under its
-server, account and conversation identity. A reload keeps an unchanged tail at
-the bottom or restores the previous reading point, requesting its history page
-if needed. `historyLookahead.ts` predicts a bounded paging margin from scrolling
-velocity and measured HTTP latency. Composer sizing shares one animation-frame
-measurement and reuses computed styles until layout/font changes.
+scroll anchors with pixel offsets in memory. The virtual timeline keeps a bounded
+cache of measured row heights across conversation switches so delayed previews
+retain the saved geometry. A browser reload opens at the first unread message,
+or the latest message when all messages are read. Switching back to a
+conversation restores its saved message and pixel offset, requesting
+its history page if needed. `historyLookahead.ts` predicts a bounded paging margin
+from scrolling velocity and measured HTTP latency. Composer sizing shares one
+animation-frame measurement and reuses computed styles until layout/font changes.
 
 ## Media uploads
 

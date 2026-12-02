@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { resolveObjectURL } from "node:buffer";
 import test from "node:test";
 import { createHookHarness, mockHooks, useHarness } from "./helpers/hooks.js";
 import { api } from "../src/api/client.ts";
@@ -475,15 +476,18 @@ test("verified attachments stay separate from text and release only on acknowled
   await hook.start(new File([new Uint8Array(5 * 1024 * 1024)], "large.png"));
   hook = render("server-d");
   assert.ok(hook.attachment);
+  const preview = hook.attachment.preview;
+  assert.match(preview, /^blob:/u);
   assert.equal(
-    hook.attachment.preview,
-    null,
-    "Large images do not allocate a decoded composer preview",
+    resolveObjectURL(preview)?.size,
+    5 * 1024 * 1024,
+    "Large images keep a local preview of the original file",
   );
   render(null);
   render("server-e");
   hook = render("server-e");
   assert.equal(hook.attachment, null);
+  assert.equal(resolveObjectURL(preview), undefined);
   assert.match(hook.error, /server restarted.*Attach the file again/);
   assert.equal(hook.busy, false);
   hook.cancel();

@@ -105,6 +105,12 @@ export function ExternalImage({
           src={file.url}
           width={size?.width}
           height={size?.height}
+          style={
+            size && {
+              // Keep a visible box for a partly scrolled-off lazy remount.
+              width: `min(${size.width}px, calc(var(--message-image-max-height, 500px) * ${size.width / size.height}))`,
+            }
+          }
           onLoad={({ currentTarget: image }) => {
             const { naturalWidth: width, naturalHeight: height } = image;
             if (!width || !height) return;

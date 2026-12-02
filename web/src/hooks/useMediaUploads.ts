@@ -170,8 +170,8 @@ export function useMediaUploads(
       recordClientDuration(metric.uploadVerify, stageStarted);
       const value = {
         media,
+        // The server only serves chat attachments after a message references them.
         preview:
-          prepared.size <= 4 * 1024 * 1024 &&
           media.content_type.startsWith("image/") &&
           media.content_type !== "image/svg+xml"
             ? URL.createObjectURL(prepared)

@@ -39,7 +39,11 @@ test("continuous snapshots retain one read timer and acknowledge the latest visi
     addEventListener() {},
     removeEventListener() {},
   };
-  globalThis.window = { addEventListener() {}, removeEventListener() {} };
+  globalThis.window = {
+    history: { scrollRestoration: "auto" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
   const reads = [];
   api.read = async (view, through) => {
     reads.push([view, through]);
@@ -93,7 +97,11 @@ test("conversation positions restore sequence and pixel offset by stable identit
     window: globalThis.window,
     document: globalThis.document,
   };
-  globalThis.window = { addEventListener() {}, removeEventListener() {} };
+  globalThis.window = {
+    history: { scrollRestoration: "auto" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
   globalThis.document = {
     hidden: false,
     hasFocus: () => false,
@@ -203,7 +211,11 @@ test("read requested while another view is in flight is eventually sent", async 
     return serial;
   };
   globalThis.clearTimeout = (id) => timers.delete(id);
-  globalThis.window = { addEventListener() {}, removeEventListener() {} };
+  globalThis.window = {
+    history: { scrollRestoration: "auto" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
   globalThis.document = {
     hidden: false,
     hasFocus: () => true,

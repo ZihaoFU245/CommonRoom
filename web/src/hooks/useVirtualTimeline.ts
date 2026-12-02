@@ -9,6 +9,9 @@ import {
   virtualWindow,
   anchoredScrollTop,
 } from "../features/conversation/virtualTimeline.ts";
+
+const measuredRowLimit = 5000;
+
 export interface VirtualTimelineHandle {
   anchor: () => number | undefined;
   position: () => { sequence: number; offset: number } | undefined;
@@ -58,6 +61,20 @@ export function useVirtualTimeline(
   // measurement until their loading placeholders resolve; scrolling/anchoring
   // stays owned here instead of each media component keeping its own cache.
   const restorationFrames = useRef(new Map<HTMLElement, number>());
+  function rememberHeight(key: string | undefined, height: number) {
+    if (!key || height <= 0) return false;
+    const previous = sizes.current.get(key);
+    const changed = Math.abs((previous ?? 100) - height) > 0.5;
+    // Row keys survive conversation switches. Keep their geometry available
+    // for the pending remount, within the shared history window's row budget.
+    sizes.current.delete(key);
+    sizes.current.set(key, changed ? height : (previous ?? height));
+    if (sizes.current.size > measuredRowLimit) {
+      const oldest = sizes.current.keys().next().value;
+      if (oldest !== undefined) sizes.current.delete(oldest);
+    }
+    return changed;
+  }
   function preservePendingHeight(element: HTMLElement) {
     const key = element.dataset.virtualKey;
     const height = key ? sizes.current.get(key) : undefined;
@@ -289,11 +306,6 @@ export function useVirtualTimeline(
     touchScrolling,
   ]);
   useLayoutEffect(() => {
-    const live = new Set(keys);
-    for (const key of sizes.current.keys())
-      if (!live.has(key)) sizes.current.delete(key);
-  }, [keys]);
-  useLayoutEffect(() => {
     const element = container.current;
     if (!element) return;
     const pendingRestorations = restorationFrames.current;
@@ -389,15 +401,8 @@ export function useVirtualTimeline(
           record.target instanceof HTMLElement
             ? record.target.dataset.virtualKey
             : undefined;
-        const height = observedBorderBox(record).height;
-        if (
-          key &&
-          height > 0 &&
-          Math.abs((sizes.current.get(key) ?? 100) - height) > 0.5
-        ) {
-          sizes.current.set(key, height);
+        if (rememberHeight(key, observedBorderBox(record).height))
           changed = true;
-        }
       }
       if (changed) setMeasurements((value) => value + 1);
     });
@@ -468,19 +473,11 @@ export function useVirtualTimeline(
     let changed = false;
     rowMeasurements.current.scrollTop = container.current?.scrollTop ?? 0;
     for (const element of liveElements) {
-      const key = element.dataset.virtualKey;
       preservePendingHeight(element);
       const rect = element.getBoundingClientRect();
       rowMeasurements.current.rects.set(element, rect);
-      const height = rect.height;
-      if (
-        key &&
-        height > 0 &&
-        Math.abs((sizes.current.get(key) ?? 100) - height) > 0.5
-      ) {
-        sizes.current.set(key, height);
+      if (rememberHeight(element.dataset.virtualKey, rect.height))
         changed = true;
-      }
       if (!observed.current.has(element))
         currentObserver.observe(element, { box: "border-box" });
     }

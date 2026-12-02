@@ -873,6 +873,43 @@ export async function runRemoteServer({ command, sessionId, fixture, events }) {
   );
 
   await wait('!!document.querySelector("input[type=file]")', "upload control");
+  const imageSize = await evaluate(`(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1400;
+    const context = canvas.getContext("2d", { alpha: false });
+    const pixels = context.createImageData(canvas.width, canvas.height);
+    for (let offset = 0; offset < pixels.data.length; offset += 65536) {
+      crypto.getRandomValues(pixels.data.subarray(offset, offset + 65536));
+    }
+    for (let alpha = 3; alpha < pixels.data.length; alpha += 4) {
+      pixels.data[alpha] = 255;
+    }
+    context.putImageData(pixels, 0, 0);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], "browser-upload.png", { type: blob.type }));
+    const picker = document.querySelector("input[type=file]");
+    picker.files = transfer.files;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    return blob.size;
+  })()`);
+  assert.ok(
+    imageSize > 4 * 1024 * 1024,
+    `expected a large image, got ${imageSize} bytes`,
+  );
+  await wait(
+    `(() => {
+      const preview = document.querySelector(".composer-attachment img");
+      return preview?.src.startsWith("blob:") && preview.naturalWidth === 1400;
+    })()`,
+    "large unsent image renders from the local file",
+  );
+  await pressEnter();
+  await wait(
+    '[...document.querySelectorAll(".message-markdown img")].some(img => img.alt === "browser-upload.png" && img.naturalWidth === 1400)',
+    "large image renders after sending",
+  );
+
   await evaluate(
     'const files=new DataTransfer(); files.items.add(new File(["Browser upload verified"],"browser-upload.txt",{type:"text/plain"})); const picker=document.querySelector("input[type=file]"); picker.focus(); picker.files=files.files; picker.dispatchEvent(new Event("change",{bubbles:true}));',
   );

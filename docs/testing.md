@@ -231,6 +231,13 @@ deleted/expired unread destinations both within loaded history and after paging.
 Browser regressions cover unread entry, restored positions between rooms,
 automatic paging without manual controls, live unread notices and jumps to unread
 or the latest messages in wide and compact layouts.
+Room switching preserves the exact pixel inside a sticker during and after a
+delayed remount. Reloads open at the first unread message or at the bottom when
+everything is read, including when an older client saved a reading position.
+The sticker history case samples smooth scrolling in both directions and checks
+that Jump to bottom reaches the measured tail. A warm sticker remount must reuse
+its cached bytes and authorization. The virtual timeline hook test forces a
+shrinking scroll range mid-jump and checks that the next frame still advances.
 Notice-motion regressions sample viewport height and scroll position each frame
 during entry and exit, including concurrent smooth scrolling, and verify that
 unread updates reuse the existing notice node.

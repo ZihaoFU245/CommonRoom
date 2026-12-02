@@ -10,14 +10,11 @@ import {
   bottomShortcut,
   UnreadJumpTargets,
   retainedJumpSequence,
-  readReadingPosition,
-  saveReadingPosition,
   type ReadingPosition,
 } from "../features/conversation/historyNavigation.ts";
 interface Context {
   selected: string;
   conversationId?: string | undefined;
-  positionScope?: string;
   unread: Unread | undefined;
   messages: Message[];
   historyReady: boolean;
@@ -36,7 +33,6 @@ interface Context {
 export function useReadTracking({
   selected,
   conversationId,
-  positionScope,
   unread,
   messages,
   historyReady,
@@ -55,13 +51,6 @@ export function useReadTracking({
   const [unreadBoundary, setUnreadBoundary] = useState<number | null>(null);
   const enteredView = useRef<string | null>(null);
   const positions = useRef(new Map<string, ReadingPosition>());
-  const reloading = useRef<boolean>();
-  if (reloading.current === undefined)
-    reloading.current =
-      !!positionScope &&
-      performance
-        .getEntriesByType("navigation")
-        .some((entry) => "type" in entry && entry.type === "reload");
   const identity = conversationId ?? selected;
   const pendingJump = useRef<{
     identity: string;
@@ -130,14 +119,6 @@ export function useReadTracking({
     sequence: number;
     previous: Message[];
   } | null>(null);
-  const saveTimer = useRef<ReturnType<typeof setTimeout>>();
-  const savePosition = useEvent(() => {
-    clearTimeout(saveTimer.current);
-    if (!positionScope || !conversationId || enteredView.current !== identity)
-      return;
-    const position = positions.current.get(identity);
-    if (position) saveReadingPosition(positionScope, identity, position);
-  });
   const rememberPosition = useEvent(() => {
     if (enteredView.current !== identity) return;
     const position = virtualTimeline.current?.position();
@@ -147,34 +128,20 @@ export function useReadTracking({
       bottom: atBottom.current === true && !hasAfter,
       ...(sequence === undefined ? {} : { sequence }),
       offset: position?.offset ?? 0,
-      through: messages.at(-1)?.sequence ?? 0,
     });
     if (positions.current.size > 32) {
       const oldest = positions.current.keys().next().value;
       if (oldest !== undefined) positions.current.delete(oldest);
     }
-    if (positionScope && conversationId) {
-      clearTimeout(saveTimer.current);
-      saveTimer.current = setTimeout(savePosition, 250);
-    }
-  });
-  const saveOnExit = useEvent(() => {
-    rememberPosition();
-    savePosition();
   });
   useLayoutEffect(() => {
-    if (!positionScope) return;
     const mode = window.history.scrollRestoration;
-    // The browser's previous raw pixel offset is unreliable in a newly
-    // measured virtual list. Restore the saved message and offset instead.
+    // The timeline chooses the initial reading position after measuring rows.
     window.history.scrollRestoration = "manual";
-    window.addEventListener("pagehide", saveOnExit);
     return () => {
-      clearTimeout(saveTimer.current);
-      window.removeEventListener("pagehide", saveOnExit);
       window.history.scrollRestoration = mode;
     };
-  }, [positionScope, saveOnExit]);
+  }, []);
   const readSent = useRef(new Map<string, number>());
   const readBusy = useRef(false);
   const readQueued = useRef(false);
@@ -216,25 +183,17 @@ export function useReadTracking({
       virtualTimeline.current?.scrollToBottom?.(true);
     }
     if (enteredView.current !== identity && (!unread || historyReady)) {
-      const saved = positions.current.get(identity);
-      const reloaded =
-        !saved && reloading.current && positionScope && conversationId
-          ? readReadingPosition(positionScope, identity)
-          : undefined;
-      const candidate = saved ?? reloaded;
-      let position = candidate;
+      let position = positions.current.get(identity);
       if (
-        candidate?.sequence !== undefined &&
+        position?.sequence !== undefined &&
         unread &&
-        (candidate.sequence < unread.oldest ||
-          candidate.sequence > unread.through)
+        (position.sequence < unread.oldest ||
+          position.sequence > unread.through)
       ) {
         positions.current.delete(identity);
         position = undefined;
       }
-      const followBottom =
-        position?.bottom === true &&
-        (!reloaded || !unread || unread.through <= reloaded.through);
+      const followBottom = position?.bottom === true;
       if (position && !followBottom && position.sequence !== undefined) {
         let sequence = position.sequence;
         if (!messages.some((message) => message.sequence === sequence)) {
@@ -269,7 +228,6 @@ export function useReadTracking({
         }
         if (messages.length) {
           restoreAttempt.current = null;
-          reloading.current = false;
           enteredView.current = identity;
           atBottom.current = false;
           virtualTimeline.current?.scrollToSequence(sequence, position.offset);
@@ -287,7 +245,6 @@ export function useReadTracking({
         return;
       }
       setUnreadBoundary(first || null);
-      if (conversationId && historyReady) reloading.current = false;
       if (first) {
         virtualTimeline.current?.scrollToSequence(first);
         atBottom.current = false;

@@ -380,6 +380,31 @@ test("jump to bottom reaches the end of a message taller than the viewport", (t)
   assert.equal(f.handle.current.isScrolling(), false);
 });
 
+test("jump to bottom keeps moving down when virtual measurements shrink the scroll range", (t) => {
+  const f = fixture(t);
+  f.resize("1", 1100);
+  f.scroll(1000);
+  const started = performance.now();
+  f.handle.current.scrollToBottom(true);
+  f.flush(started + 150);
+  const before = f.viewport.scrollTop;
+  f.resize("1", 100);
+  const target = f.viewport.scrollHeight - f.viewport.clientHeight;
+  assert.ok(before < target, "the viewport can still move down");
+  f.flush(started + 167);
+  assert.ok(
+    f.viewport.scrollTop > before,
+    "the next frame advances instead of reversing",
+  );
+  assert.ok(
+    f.viewport.scrollTop < target,
+    "the next frame does not snap to the bottom",
+  );
+  f.flush(started + 350);
+  assert.equal(f.viewport.scrollTop, target);
+  assert.equal(f.bottom.current, true);
+});
+
 test("reply navigation centers measured virtual rows and highlights only on arrival", (t) => {
   const f = fixture(t);
   f.scroll(4917);
