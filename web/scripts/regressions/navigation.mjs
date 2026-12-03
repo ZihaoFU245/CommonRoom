@@ -2492,7 +2492,9 @@ export async function conversationNavigationRegressions() {
         rooms: [{ ...state.rooms[0], name: renamed }],
       });
       await until(
-        () => pane()?.querySelector("h2")?.textContent === `#${renamed}`,
+        () =>
+          pane()?.querySelector(".conversation-room-title h2")?.textContent ===
+          `#${renamed}`,
       );
       pane().querySelector("header button").click();
       await until(() => !pane());

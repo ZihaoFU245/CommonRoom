@@ -1178,13 +1178,6 @@ export async function mediaRegressions() {
         h(RoomAvatar, { room: { ...room, permissions }, title: "#room" }),
         tests,
       );
-    renderRoom([]);
-    check(
-      !tests.querySelector(".room-avatar-trigger") &&
-        tests.querySelector(".room-avatar-permission code")?.textContent ===
-          "w:room.avatar",
-      "viewers without the grant see the permission requirement",
-    );
     const allocations = [];
     const requests = [];
     const avatar = "/api/avatars/d523cd43-d121-4f4b-8d85-a10673cc618f/file";
@@ -1193,7 +1186,7 @@ export async function mediaRegressions() {
       throw new ApiError(503, "Avatar storage unavailable.");
     };
     api.abandonMedia = async () => ({ ok: true });
-    renderRoom(["w:room.avatar"]);
+    renderRoom([]);
     const trigger = tests.querySelector(".room-avatar-trigger");
     trigger.focus();
     check(
@@ -1222,14 +1215,36 @@ export async function mediaRegressions() {
       [...actions().querySelectorAll("button")].find(
         (button) => button.textContent.trim() === label,
       );
+    const permissionPrompt = () =>
+      tests.querySelector("dialog[open] code")?.closest("dialog");
+    check(
+      !tests.innerText.includes("w:room.avatar"),
+      "the idle avatar shows no permission message",
+    );
     contextClick(trigger);
     await until(actions, () => "opening actions before an avatar exists");
     check(
       actions().querySelectorAll("button").length === 1,
       "an empty avatar offers only Upload",
     );
-    action("Upload").click();
     const dialog = () => tests.querySelector(".room-avatar-dialog[open]");
+    action("Upload").click();
+    await until(permissionPrompt);
+    check(
+      permissionPrompt().querySelector("code").textContent ===
+        "w:room.avatar" &&
+        !dialog() &&
+        !allocations.length,
+      "Upload prompts for permission without starting an upload",
+    );
+    permissionPrompt().querySelector("button").click();
+    await until(
+      () => !permissionPrompt() && document.activeElement === trigger,
+    );
+    renderRoom(["w:room.avatar"]);
+    contextClick(trigger);
+    await until(actions);
+    action("Upload").click();
     await until(dialog);
     check(
       dialog().textContent.includes("Choose image"),
@@ -1401,6 +1416,18 @@ export async function mediaRegressions() {
       api.updateRoom = async (...args) => {
         requests.push(args);
       };
+      renderRoom([]);
+      action("Remove").click();
+      await until(permissionPrompt);
+      check(
+        requests.length === 0 && activeAvatar() === image,
+        "Remove prompts for permission and preserves the room avatar",
+      );
+      permissionPrompt().querySelector("button").click();
+      await until(() => !permissionPrompt());
+      renderRoom(["w:room.avatar"]);
+      contextClick(image);
+      await until(actions);
       const removalConfirmation = () =>
         tests.querySelector("dialog.delete-confirmation[open]");
       action("Remove").click();

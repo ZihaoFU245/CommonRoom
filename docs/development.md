@@ -299,6 +299,8 @@ the room when permitted. Select a private peer’s photo to enlarge it. Medias s
 recent attachments. In Group Info, select the room avatar to enlarge it.
 Right-click, press and hold, or press Shift+F10 to open its actions.
 The room owner and users with `w:room.avatar` can upload or remove a photo.
+Other viewers can open the same menu and see the permission prompt if they
+choose Upload or Remove.
 Upload opens a square crop dialog that closes after saving. Removing a photo
 requires confirmation. The sidebar shows the photo and reveals `#` on hover.
 On mobile, the avatar preview and upload dialog have a close cross at the top.

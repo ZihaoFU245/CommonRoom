@@ -210,11 +210,6 @@
     color: #fff;
   }
 }
-.room-avatar-permission {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.85rem;
-}
 .room-avatar-dialog {
   max-block-size: calc(100dvh - 32px);
   text-align: start;

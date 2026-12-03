@@ -16,10 +16,7 @@ import { useChatRowMenu } from "../hooks/useChatRowMenu.ts";
 import { Avatar } from "./Avatar.tsx";
 import { AvatarSettings } from "./AvatarSettings.tsx";
 import { AvatarUploadDialog } from "./AvatarUploadDialog.tsx";
-import {
-  AvatarPhotoDialog,
-  ConversationAvatar,
-} from "./ConversationAvatar.tsx";
+import { AvatarPhotoDialog } from "./ConversationAvatar.tsx";
 import { MessageActionMenu } from "./MessageActionMenu.tsx";
 import { PickerIcon } from "./PickerIcon.tsx";
 
@@ -27,6 +24,7 @@ export function RoomAvatar({ room, title }: { room: Room; title: string }) {
   const canEdit = room.permissions.includes("w:room.avatar");
   const dialog = useRef<HTMLDialogElement>(null);
   const removeDialog = useRef<HTMLDialogElement>(null);
+  const permissionDialog = useRef<HTMLDialogElement>(null);
   const removalTarget = useRef<string>();
   const [uploadOpen, setUploadOpen] = useState(false);
   const [photo, setPhoto] = useState<string>();
@@ -37,12 +35,13 @@ export function RoomAvatar({ room, title }: { room: Room; title: string }) {
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState("");
   const removeHeading = useId();
+  const permissionHeading = useId();
+  const permissionDescription = useId();
   const menuId = useId();
-  const menu = useChatRowMenu<HTMLElement>(false, canEdit && !removing, {
+  const menu = useChatRowMenu<HTMLElement>(false, !removing, {
     touchHold: true,
   });
-  const activeMenu =
-    canEdit && menu.menu?.view === room.id ? menu.menu : undefined;
+  const activeMenu = menu.menu?.view === room.id ? menu.menu : undefined;
   const rowEvents = menu.rowEvents(room.id);
   const avatar =
     committed && room.avatar === committed.previous
@@ -63,8 +62,14 @@ export function RoomAvatar({ room, title }: { room: Room; title: string }) {
       style={{ maskImage: `url("${cameraAdd}")` }}
     />
   );
-  function openUpload(element: HTMLElement | null) {
+  function beginEdit(element: HTMLElement | null) {
     focusControl(element, { preventScroll: true });
+    if (canEdit) return true;
+    permissionDialog.current?.showModal();
+    return false;
+  }
+  function openUpload(element: HTMLElement | null) {
+    if (!beginEdit(element)) return;
     setError("");
     setUploadOpen(true);
   }
@@ -112,46 +117,30 @@ export function RoomAvatar({ room, title }: { room: Room; title: string }) {
 
   return (
     <>
-      {canEdit ? (
-        <div class="room-avatar-control">
-          <div class="room-avatar-image">
-            <Avatar
-              url={avatar}
-              name={room.name}
-              large
-              decorative={false}
-              imageInteraction={{
-                ...trigger,
-                "aria-label": "Enlarge room avatar",
-                draggable: false,
-              }}
-              fallbackContent={
-                <span
-                  {...trigger}
-                  aria-label="Upload room avatar"
-                  class="conversation-info-avatar room-avatar-trigger"
-                >
-                  {placeholder}
-                </span>
-              }
-            />
-          </div>
+      <div class="room-avatar-control">
+        <div class="room-avatar-image">
+          <Avatar
+            url={avatar}
+            name={room.name}
+            large
+            decorative={false}
+            imageInteraction={{
+              ...trigger,
+              "aria-label": "Enlarge room avatar",
+              draggable: false,
+            }}
+            fallbackContent={
+              <span
+                {...trigger}
+                aria-label="Upload room avatar"
+                class="conversation-info-avatar room-avatar-trigger"
+              >
+                {placeholder}
+              </span>
+            }
+          />
         </div>
-      ) : (
-        <>
-          <div class="room-avatar-control">
-            <ConversationAvatar
-              name={room.name}
-              label={title}
-              url={avatar}
-              placeholder={placeholder}
-            />
-          </div>
-          <p class="room-avatar-permission">
-            Changing the room avatar requires <code>w:room.avatar</code>.
-          </p>
-        </>
-      )}
+      </div>
       {error && (
         <p class="account-error" role="alert">
           {error}
@@ -182,9 +171,7 @@ export function RoomAvatar({ room, title }: { room: Room; title: string }) {
                     disabled: removing,
                     destructive: true,
                     run: () => {
-                      focusControl(menu.trigger.current, {
-                        preventScroll: true,
-                      });
+                      if (!beginEdit(menu.trigger.current)) return;
                       removalTarget.current = avatar;
                       removeDialog.current?.showModal();
                     },
@@ -199,6 +186,23 @@ export function RoomAvatar({ room, title }: { room: Room; title: string }) {
         label={title}
         onClose={() => setPhoto(undefined)}
       />
+      <dialog
+        ref={permissionDialog}
+        class="delete-confirmation conversation-management-dialog"
+        {...lightDismissDialog()}
+        aria-labelledby={permissionHeading}
+        aria-describedby={permissionDescription}
+      >
+        <h2 id={permissionHeading}>Permission required</h2>
+        <p id={permissionDescription}>
+          Changing the room avatar requires <code>w:room.avatar</code>.
+        </p>
+        <form method="dialog" class="delete-confirmation-actions">
+          <button type="submit" autoFocus>
+            OK
+          </button>
+        </form>
+      </dialog>
       {canEdit && (
         <dialog
           ref={removeDialog}
