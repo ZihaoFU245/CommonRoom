@@ -683,6 +683,8 @@ export async function mediaRegressions() {
         if (range) probedRange = range;
         return new Response(payload);
       }
+      if (!String(address).endsWith("/api/media/resolve"))
+        return fetch(address, options);
       return mediaResolution(address, options, {
         filename,
         content_type: contentType,
@@ -742,7 +744,10 @@ export async function mediaRegressions() {
       draw(raster, "image/png", "", true, markdown);
       const inline = () => tests.querySelector("img.message-image");
       await until(
-        () => inline()?.naturalWidth && inline().getAttribute("aria-haspopup"),
+        () =>
+          inline()?.naturalWidth === 300 &&
+          inline().getAttribute("aria-haspopup") &&
+          inline().getBoundingClientRect().width === 300,
       );
       const originalSize = inline().getBoundingClientRect();
       check(
