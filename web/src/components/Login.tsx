@@ -7,10 +7,15 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { focusControl } from "../features/preferences/inputFocus.ts";
 import type { Snapshot } from "../api/protocol.ts";
 import { errorMessage } from "../api/protocol.ts";
-import { api } from "../api/client.ts";
+import { ApiError, api } from "../api/client.ts";
 import { Brand } from "./Brand.tsx";
 import { Register } from "./Register.tsx";
 import { LoginServerSettings } from "./LoginServerSettings.tsx";
+import {
+  deviceSignInChoice,
+  rememberDeviceSignInChoice,
+  saveDeviceSignInChoice,
+} from "../features/preferences/deviceSignIn.ts";
 
 export function Login({
   onLogin,
@@ -26,10 +31,51 @@ export function Login({
   const [registering, setRegistering] = useState(false);
   const [registered, setRegistered] = useState(false);
   const [registrationKey, setRegistrationKey] = useState(0);
+  const [signedIn, setSignedIn] = useState<Snapshot>();
+  const [durationError, setDurationError] = useState("");
+  const [durationUnsupported, setDurationUnsupported] = useState(false);
   const usernameInput = useRef<HTMLInputElement>(null);
+  const keepDialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     if (!registering) focusControl(usernameInput.current);
   }, [registering]);
+  useLayoutEffect(() => {
+    if (signedIn && !keepDialog.current?.open) keepDialog.current?.showModal();
+  }, [signedIn]);
+
+  async function chooseDuration(keep: boolean) {
+    if (!signedIn || busy) return;
+    setBusy(true);
+    const account = signedIn.account_access.id;
+    try {
+      if (keep || (durationError && !durationUnsupported))
+        await saveDeviceSignInChoice(account, keep);
+      else rememberDeviceSignInChoice(account, false);
+      onLogin(signedIn);
+    } catch (cause) {
+      reportDurationError(cause);
+      if (!keepDialog.current?.open) keepDialog.current?.showModal();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function reportDurationError(cause: unknown) {
+    const unsupported = cause instanceof ApiError && cause.status === 405;
+    setDurationUnsupported(unsupported);
+    setDurationError(
+      unsupported
+        ? "This server does not support staying signed in. Choose No thanks to continue."
+        : errorMessage(cause),
+    );
+  }
+
+  function applyDuration(keep: boolean) {
+    chooseDuration(keep).catch((cause: unknown) =>
+      setDurationError(errorMessage(cause)),
+    );
+  }
+
   async function submit(event: JSX.TargetedSubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -39,12 +85,30 @@ export function Login({
     try {
       markClientSignIn(serverBaseUrl());
       await api.login(username, password);
+      setPassword("");
+      let snapshot;
       try {
-        onLogin(await loadInitialAccount());
+        snapshot = await loadInitialAccount();
       } catch (error) {
         recordClientMetric(metric.bootstrapError);
         throw error;
       }
+      const account = snapshot.account_access.id;
+      const choice = deviceSignInChoice(account);
+      if (choice === undefined) {
+        setSignedIn(snapshot);
+        return;
+      }
+      if (choice) {
+        try {
+          await saveDeviceSignInChoice(account, true);
+        } catch (cause) {
+          reportDurationError(cause);
+          setSignedIn(snapshot);
+          return;
+        }
+      }
+      onLogin(snapshot);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -129,7 +193,7 @@ export function Login({
         </section>
       )}
       <LoginServerSettings
-        disabled={busy}
+        disabled={busy || !!signedIn}
         onSave={() => {
           setPassword("");
           setError("");
@@ -137,6 +201,46 @@ export function Login({
           setRegistrationKey((key) => key + 1);
         }}
       />
+      {signedIn && (
+        <dialog
+          ref={keepDialog}
+          class="device-sign-in-dialog"
+          aria-labelledby="device-sign-in-title"
+          aria-describedby="device-sign-in-detail"
+          onCancel={(event) => {
+            if (busy) event.preventDefault();
+          }}
+          onClose={() => {
+            if (!busy) applyDuration(false);
+          }}
+        >
+          <h1 id="device-sign-in-title">Keep logged in on this device?</h1>
+          <p id="device-sign-in-detail">Stay signed in until you sign out.</p>
+          {durationError && (
+            <p class="form-error" role="alert">
+              {durationError}
+            </p>
+          )}
+          <div class="device-sign-in-actions">
+            <button
+              type="button"
+              disabled={busy}
+              autoFocus
+              onClick={() => applyDuration(false)}
+            >
+              No thanks
+            </button>
+            <button
+              type="button"
+              class="primary"
+              disabled={busy || durationUnsupported}
+              onClick={() => applyDuration(true)}
+            >
+              Keep logged in
+            </button>
+          </div>
+        </dialog>
+      )}
     </main>
   );
 }

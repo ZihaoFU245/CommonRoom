@@ -7,7 +7,10 @@ All paths are relative to the configured `base_url`. Nginx serves web assets and
 | `POST /api/register` | `{username,password,invite}` | 201 `{ok:true}` |
 | `POST /api/login` | `{username,password}` | `{ok:true}` and HttpOnly session cookie |
 | `POST /api/logout` | `{}` | `{ok:true}` and cleared cookie |
-| `GET /api/session` | Cookie credential | `{ok:true}` or 401; lightweight reconnect authentication |
+| `GET /api/session` | Cookie credential | `{ok:true,account_id,keep_logged_in}` or 401; lightweight reconnect authentication |
+| `POST /api/session` | `{account_id,keep_logged_in?:boolean}` | `{ok:true,expires,offline_expires,session_id}`. Records activity and renews a remembered session on normal use. Supplying the option enables renewal or caps the remaining lifetime at 12 hours. Expiries are Unix seconds. |
+| `GET /api/session/devices` | Cookie credential | `{account_id,devices:[{id,label,last_active_at,current}]}` lists the account's active browser sessions. Last activity is Unix seconds or null. |
+| `POST /api/session/devices` | `{account_id,device_id}` | `{ok:true}`; revoke another active session of the same account. A missing target is an idempotent success. The current session uses `POST /api/logout`. |
 | `GET /api/version` | Cookie credential | `{server_version,server_commit,ui_build}`; `ui_build` is null when the deployed UI fingerprint is unavailable |
 | `POST /api/account` | Cookie credential | Self-service username or password update |
 | `GET /api/me?room=...` | Session cookie, optional preferred room view and `colors=0|1` | Authorized `Snapshot` with the preferred visible tail prioritized |
@@ -16,7 +19,7 @@ All paths are relative to the configured `base_url`. Nginx serves web assets and
 | `POST /api/displayname` | `{value:string|null,room?:string|null}` | `{ok:true,sync}`; self only; omit room for global default; stable room ID requires own/any displayname permission |
 | `POST /api/preferences` | `{values:{key:string|null},initialize?:boolean,reset_notification_filters?:boolean,pin_contact?:string}` | `{values,sync}`; validated own-account settings; initialization fills only absent keys, normal updates patch/unset; reset requires empty values and clears account filter overrides and bot-filter preferences; private metadata notice after commit |
 | `GET /api/notifications/push` | — | `{public_key:string|null,installed:boolean,subscription_id:string|null}` for the current browser session |
-| `POST /api/notifications/push` | `{subscription:{endpoint,keys:{p256dh,auth},scope?}|null}` | `{ok:true}`; attach or remove the current browser session's Web Push subscription |
+| `POST /api/notifications/push` | `{subscription:{endpoint,keys:{p256dh,auth},scope?}|null,account_id?}` | `{ok:true}`; attach or remove the current browser session's Web Push subscription. When supplied, `account_id` must match the signed-in account. |
 | `POST /api/color` | `{color,room?}` (palette name or `null`; stable room ID or `null` for `@global`) | `{ok:true}`; own account only; root needs no color grant, room requires `w:account.color.own` or `w:account.color.any`; metadata notice on change |
 | `GET /api/bot-commands?after=...` | Session cookie | `{conversations,next}`; up to 32 entries, 512 KiB target; follow `next` with `after` |
 | `GET /api/bot-commands?conversation_id=...` | Session cookie; current read/send/member access | Cached `{conversation_id,bots:[{account_id,username,commands}]}` |
@@ -775,8 +778,10 @@ Conflict and general unavailable responses allow retry. Private object
 lookups conceal access failures as not found while preserving unavailable errors.
 Production deployments at `/` use `__Host-chat_session`; other deployments use
 `chat_session`. Requests with duplicate selected session cookies do not authenticate.
-Successful `GET /api/me` and its 304 revalidations advertise
-`X-Chat-Session-Expires` in Unix seconds for the browser's offline viewer.
+Successful `GET /api/me` and its 304 revalidations advertise the offline
+deadline as `X-Chat-Session-Expires` in Unix seconds and a public session
+identifier as `X-Chat-Session-Id`. Remembered sessions renew their online
+cookie. An offline cache lease lasts up to 12 hours after online authentication.
 
 Native v1 bot commands preserve domain failure classes: invalid arguments return
 400, denied authority returns 403, conflicting state returns 409, and persistence

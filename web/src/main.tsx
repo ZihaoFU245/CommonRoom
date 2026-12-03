@@ -12,9 +12,12 @@ import { lazy, Suspense } from "preact/compat";
 import { useEffect, useState } from "preact/hooks";
 import type { Snapshot } from "./api/protocol.ts";
 import { errorMessage } from "./api/protocol.ts";
-import { isUnauthorized } from "./api/client.ts";
+import { api, isUnauthorized } from "./api/client.ts";
 import { isNetworkFailure } from "./api/networkError.ts";
-import { readOfflineAccount } from "./api/offlineAccount.ts";
+import {
+  clearOfflineAccount,
+  readOfflineAccount,
+} from "./api/offlineAccount.ts";
 import { serverBaseUrl } from "./api/server.ts";
 import { Login } from "./components/Login.tsx";
 import { useTheme } from "./hooks/useTheme.ts";
@@ -72,6 +75,54 @@ function App() {
   const [bootstrapError, setBootstrapError] = useState("");
   const [cached, setCached] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const accountId = account?.account_access.id;
+  useEffect(() => {
+    if (!accountId) return;
+    const controller = new AbortController();
+    let pending = false;
+    const refresh = () => {
+      if (pending || document.hidden || !navigator.onLine) return;
+      pending = true;
+      api
+        .refreshSession(accountId, controller.signal)
+        .catch(() => {
+          // The connection's normal authentication path handles revoked sessions.
+        })
+        .finally(() => {
+          pending = false;
+        });
+    };
+    refresh();
+    const timer = setInterval(refresh, 60 * 60 * 1000);
+    window.addEventListener("online", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      window.removeEventListener("online", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [accountId]);
+  useEffect(() => {
+    if (!accountId) return;
+    const controller = new AbortController();
+    const reattach = () => {
+      if (!navigator.onLine) return;
+      import("./features/preferences/devicePush.ts")
+        .then(({ reattachDevicePush }) =>
+          reattachDevicePush(accountId, controller.signal),
+        )
+        .catch(() => {
+          // Settings can retry without interrupting sign-in.
+        });
+    };
+    reattach();
+    window.addEventListener("online", reattach);
+    return () => {
+      controller.abort();
+      window.removeEventListener("online", reattach);
+    };
+  }, [accountId]);
   useEffect(() => {
     let active = true;
     loadInitialAccount()
@@ -91,8 +142,10 @@ function App() {
           }
         }
         if (!active) return;
-        if (isUnauthorized(error)) setAccount(null);
-        else {
+        if (isUnauthorized(error)) {
+          await clearOfflineAccount(serverBaseUrl());
+          if (active) setAccount(null);
+        } else {
           recordClientMetric(metric.bootstrapError);
           setBootstrapError(errorMessage(error));
         }

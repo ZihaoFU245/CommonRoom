@@ -29,6 +29,7 @@ fn unauthorized() -> ApiError {
 #[serde(deny_unknown_fields)]
 pub(super) struct Update {
     subscription: Option<Subscription>,
+    account_id: Option<String>,
 }
 
 pub(super) async fn update(
@@ -38,6 +39,16 @@ pub(super) async fn update(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     security::check_origin(&app, &headers)?;
     let identity = auth::authenticated_identity(&app, &headers).await?;
+    if input
+        .account_id
+        .as_ref()
+        .is_some_and(|account| *account != identity.account)
+    {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "The signed-in account changed.",
+        ));
+    }
     let digest = session_digest(auth::token(&app.config, &headers).ok_or_else(unauthorized)?);
     if input.subscription.as_ref().is_some_and(|subscription| {
         !subscription.valid()
@@ -138,6 +149,12 @@ mod tests {
         let (runtime, _) = crate::push::Runtime::new(Some("test-key".into()));
         app.engine().unwrap().push = Some(runtime);
         let valid = subscription("https://fcm.googleapis.com/fcm/send/test");
+        let bob = app
+            .engine_read()
+            .unwrap()
+            .active_account_id("bob")
+            .unwrap()
+            .to_owned();
         for endpoint in [
             "http://fcm.googleapis.com/token",
             "https://fcm.googleapis.com.example.com/token",
@@ -169,6 +186,18 @@ mod tests {
         assert_eq!(
             request(
                 &app,
+                "alice",
+                "POST",
+                PATH,
+                json!({"subscription":valid,"account_id":bob})
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(
+                &app,
                 "bob",
                 "POST",
                 PATH,
@@ -179,9 +208,27 @@ mod tests {
             StatusCode::OK
         );
         assert_eq!(
-            request(&app, "bob", "POST", PATH, json!({"subscription":valid}))
-                .await
-                .0,
+            request(
+                &app,
+                "bob",
+                "POST",
+                PATH,
+                json!({"subscription":valid,"account_id":bob})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            request(
+                &app,
+                "bob",
+                "POST",
+                "/api/session",
+                json!({"account_id":bob,"keep_logged_in":true})
+            )
+            .await
+            .0,
             StatusCode::OK
         );
         assert_eq!(

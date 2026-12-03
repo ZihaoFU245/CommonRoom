@@ -2,10 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { RefObject } from "preact";
 import { useSyncExternalStore } from "preact/compat";
 import { api } from "../../api/client.ts";
-import { errorMessage } from "../../api/protocol.ts";
-import { promiseWithResolvers } from "../../api/promiseWithResolvers.ts";
-import { requestAbort } from "../../api/requestAbort.ts";
-import { registerMediaWorker } from "../../features/conversation/mediaController.ts";
+import { errorMessage, type Snapshot } from "../../api/protocol.ts";
 import {
   queueAccountPreferenceSave,
   optimisticPreferences,
@@ -21,137 +18,22 @@ import { NotificationRules } from "./NotificationRules.tsx";
 import { ScopePicker } from "./ScopePicker.tsx";
 import { ResetDefaultsDialog } from "../ResetDefaultsDialog.tsx";
 
+import {
+  decodePushKey,
+  installDevicePush,
+  matchesKey,
+  readDeviceSubscription,
+  reattachDevicePush,
+  subscriptionMatches,
+  uninstallDevicePush,
+} from "../../features/preferences/devicePush.ts";
+
 interface PushState {
   key: Uint8Array<ArrayBuffer> | null;
   manager: PushManager | null;
   installed: boolean;
   matches: boolean;
   subscription: PushSubscription | null;
-}
-
-async function readDeviceSubscription(signal: AbortSignal) {
-  if (!window.isSecureContext) return { manager: null, subscription: null };
-
-  // Push uses the active registration. Media requests also need a controller handshake.
-  const deadline = requestAbort(15000, signal);
-  const { promise: cancelled, reject } = promiseWithResolvers<never>();
-  const abort = () => reject(deadline.signal.reason);
-  deadline.signal.addEventListener("abort", abort, { once: true });
-  try {
-    deadline.signal.throwIfAborted();
-    return await Promise.race([
-      cancelled,
-      (async () => {
-        const service = navigator.serviceWorker;
-        const declared = (window as Window & { pushManager?: PushManager })
-          .pushManager;
-        if (declared) {
-          // Prefer an existing worker subscription, including on subpath installs.
-          const current = await service
-            ?.getRegistration()
-            .catch(() => undefined);
-          const manager = current?.active && current.pushManager;
-          const subscription = await manager?.getSubscription();
-          return subscription && manager
-            ? { manager, subscription }
-            : {
-                manager: declared,
-                subscription: await declared.getSubscription(),
-              };
-        }
-        if (!service) return { manager: null, subscription: null };
-        const registration = await Promise.resolve()
-          .then(registerMediaWorker)
-          .catch((cause: unknown) => {
-            throw new Error(
-              `The notification worker could not register. ${errorMessage(cause)}`,
-              { cause },
-            );
-          });
-        deadline.signal.throwIfAborted();
-        await waitForActivation(registration, deadline.signal);
-        deadline.signal.throwIfAborted();
-        const manager = registration.pushManager ?? null;
-        return {
-          manager,
-          subscription: (await manager?.getSubscription()) ?? null,
-        };
-      })(),
-    ]);
-  } catch (error) {
-    if (deadline.signal.aborted && !signal.aborted)
-      throw new Error(
-        "The notification worker did not become ready. Reload or retry.",
-        { cause: error },
-      );
-    throw error;
-  } finally {
-    deadline.signal.removeEventListener("abort", abort);
-    deadline.dispose();
-  }
-}
-
-function waitForActivation(
-  registration: ServiceWorkerRegistration,
-  signal: AbortSignal,
-) {
-  const worker =
-    registration.active ?? registration.waiting ?? registration.installing;
-  if (!worker) throw new Error("The notification worker could not start.");
-  if (worker.state === "activated") return Promise.resolve();
-  return new Promise<void>((resolve, reject) => {
-    function finish(error?: Error) {
-      worker?.removeEventListener("statechange", change);
-      signal.removeEventListener("abort", abort);
-      if (error) reject(error);
-      else resolve();
-    }
-    function change() {
-      if (worker?.state === "activated") finish();
-      else if (worker?.state === "redundant")
-        finish(
-          new Error(
-            "The notification worker failed to activate. Reload or retry.",
-          ),
-        );
-    }
-    function abort() {
-      finish(new Error("The notification worker did not become ready."));
-    }
-    worker.addEventListener("statechange", change);
-    signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) abort();
-    else change();
-  });
-}
-
-async function subscriptionMatches(
-  subscription: PushSubscription | null,
-  fingerprint: string | null | undefined,
-) {
-  if (!subscription || fingerprint === null) return false;
-  if (fingerprint === undefined) return true;
-  const { endpoint, keys } = subscription.toJSON();
-  if (!endpoint || !keys?.p256dh || !keys.auth) return false;
-  const bytes = new TextEncoder().encode(
-    [endpoint, keys.p256dh, keys.auth].join("\0"),
-  );
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return (
-    btoa(String.fromCharCode(...digest))
-      .replace(/\+/gu, "-")
-      .replace(/\//gu, "_")
-      .replace(/=+$/u, "") === fingerprint
-  );
-}
-
-function matchesKey(
-  subscription: PushSubscription,
-  key: Uint8Array<ArrayBuffer> | null,
-) {
-  const previous = subscription.options.applicationServerKey;
-  if (!previous || !key || previous.byteLength !== key.byteLength) return false;
-  return new Uint8Array(previous).every((value, index) => value === key[index]);
 }
 
 const emptyPreferences = {};
@@ -310,8 +192,9 @@ export function NotificationDefaults({
 export function NotificationSettings({
   context,
 }: {
-  context: NotificationScopes;
+  context: NotificationScopes & Pick<Snapshot, "account_access">;
 }) {
+  const account = context.account_access.id;
   const [state, setState] = useState<PushState>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"install" | "uninstall">();
@@ -319,6 +202,9 @@ export function NotificationSettings({
   useEffect(() => {
     const controller = new AbortController();
     async function load() {
+      await reattachDevicePush(account, controller.signal).catch(
+        () => undefined,
+      );
       const config = await api.pushSettings(controller.signal);
       const device =
         config.public_key || config.installed
@@ -330,12 +216,7 @@ export function NotificationSettings({
       );
       if (!controller.signal.aborted)
         setState({
-          key: config.public_key
-            ? Uint8Array.from(
-                atob(config.public_key.replace(/-/gu, "+").replace(/_/gu, "/")),
-                (byte) => byte.charCodeAt(0),
-              )
-            : null,
+          key: config.public_key ? decodePushKey(config.public_key) : null,
           ...device,
           installed: config.installed,
           matches,
@@ -345,7 +226,7 @@ export function NotificationSettings({
       if (!controller.signal.aborted) setError(errorMessage(cause));
     });
     return () => controller.abort();
-  }, [retry]);
+  }, [account, retry]);
 
   async function install() {
     if (!state?.manager || !state.key || incompatible || busy) return;
@@ -360,7 +241,7 @@ export function NotificationSettings({
           applicationServerKey: state.key,
         }));
       setState({ ...state, subscription });
-      await api.installPush(subscription.toJSON());
+      await installDevicePush(account, subscription);
       setState({ ...state, installed: true, matches: true, subscription });
     } finally {
       setBusy(undefined);
@@ -372,16 +253,7 @@ export function NotificationSettings({
     setBusy("uninstall");
     setError("");
     try {
-      if (state.installed) await api.uninstallPush();
-      setState({ ...state, installed: false });
-      const subscription = await state.manager?.getSubscription();
-      if (subscription && !(await subscription.unsubscribe())) {
-        const remaining = await state.manager?.getSubscription();
-        if (remaining)
-          throw new Error(
-            "Could not remove the browser subscription. Try again.",
-          );
-      }
+      await uninstallDevicePush(account, state.manager, state.installed);
       setState({
         ...state,
         installed: false,
@@ -396,11 +268,6 @@ export function NotificationSettings({
   const incompatible = state?.subscription
     ? !!state.key && !matchesKey(state.subscription, state.key)
     : false;
-  const reattach =
-    state?.subscription &&
-    state.key &&
-    !incompatible &&
-    (!state.installed || !state.matches);
   const remove =
     busy === "uninstall" ||
     incompatible ||
@@ -413,17 +280,29 @@ export function NotificationSettings({
     error ||
     (incompatible
       ? "Uninstall the previous subscription, then install again."
-      : reattach
-        ? "Enable your existing browser subscription for this session."
-        : state && !state.key
-          ? "Background notifications are disabled on this server."
-          : state && !state.manager
-            ? "On iPhone or iPad, use Safari’s Share menu to add CommonRoom to the Home Screen as a web app. Open it from the Home Screen, then return here to enable notifications."
-            : "");
+      : state && !state.key
+        ? "Background notifications are disabled on this server."
+        : state && !state.manager
+          ? "On iPhone or iPad, use Safari’s Share menu to add CommonRoom to the Home Screen as a web app. Open it from the Home Screen, then return here to enable notifications."
+          : "");
+  const issueIsError = !!error || incompatible;
   return (
     <>
       <div class="notification-device">
-        <strong>Background notifications</strong>
+        <div>
+          <strong>Background notifications</strong>
+          {issue && (
+            <p
+              class="notification-device-feedback"
+              role={issueIsError ? "alert" : "status"}
+            >
+              {issue}
+            </p>
+          )}
+          <p class="account-summary">
+            Receive notifications while CommonRoom is in the background.
+          </p>
+        </div>
         <button
           type="button"
           class={`notification-device-action ${remove ? "account-setting-action" : "primary"}`}
@@ -443,24 +322,9 @@ export function NotificationSettings({
             );
           }}
         >
-          {remove
-            ? "Uninstall"
-            : loadFailed
-              ? "Retry"
-              : reattach
-                ? "Enable"
-                : "Install"}
+          {remove ? "Uninstall" : loadFailed ? "Retry" : "Install"}
         </button>
-        <p class="account-summary">
-          Receive notifications while CommonRoom is in the background. Re-enable
-          them after your session expires.
-        </p>
       </div>
-      {issue && (
-        <p role="status" class="account-summary">
-          {issue}
-        </p>
-      )}
       <NotificationDefaults context={context} />
     </>
   );

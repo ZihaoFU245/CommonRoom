@@ -117,8 +117,18 @@ async fn live_socket_recovers_a_failed_read_without_another_broadcast_and_closes
     })
     .await
     .unwrap();
-    app.engine().unwrap().logout("alice").unwrap();
-    app.changes.send(Change::Account("alice".into())).unwrap();
+    let account = {
+        let mut engine = app.engine().unwrap();
+        engine
+            .login("alice-revoker".into(), "alice", "hash", None)
+            .unwrap();
+        engine.active_account_id("alice").unwrap().to_owned()
+    };
+    let (status, _) = crate::web::media::tests::request(
+        &app, "alice-revoker", "POST", "/api/session/devices",
+        serde_json::json!({"account_id":account,"device_id":crate::engine::browser_session_id("alice")}),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             if matches!(

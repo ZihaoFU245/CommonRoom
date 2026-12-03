@@ -1,6 +1,7 @@
 import { h, render } from "preact";
 import { api } from "../../src/api/client.ts";
 import { NotificationSettings } from "../../src/components/settings/NotificationSettings.tsx";
+import { reattachDevicePush } from "../../src/features/preferences/devicePush.ts";
 import { startMediaCache } from "../../src/features/conversation/mediaController.ts";
 import "../../src/style.css";
 
@@ -14,6 +15,7 @@ const requests = [];
 let subscriptionCount = 0;
 let settingsLoads = 0;
 let failSave = true;
+const account = "alice-id";
 
 api.pushSettings = async () => {
   settingsLoads += 1;
@@ -28,7 +30,7 @@ PushManager.prototype.subscribe = async (options) => {
   const address = endpoint + ++subscriptionCount;
   subscription = {
     options: { applicationServerKey: value.buffer },
-    toJSON: () => ({ endpoint: address }),
+    toJSON: () => ({ endpoint: address, keys: { p256dh: key, auth: "auth" } }),
     async unsubscribe() {
       subscription = null;
       return true;
@@ -40,8 +42,11 @@ const declarativeManager = {
   getSubscription: PushManager.prototype.getSubscription,
   subscribe: PushManager.prototype.subscribe,
 };
-api.installPush = async (value) => {
-  if (value.endpoint !== endpoint + subscriptionCount)
+api.installPush = async (expectedAccount, value) => {
+  if (
+    expectedAccount !== account ||
+    value.endpoint !== endpoint + subscriptionCount
+  )
     throw new Error("Unexpected subscription");
   requests.push(`install-${subscriptionCount}`);
   if (failSave) {
@@ -71,14 +76,34 @@ const mount = (key) =>
   render(
     h(NotificationSettings, {
       key,
-      context: { rooms: [], private_access: {} },
+      context: {
+        rooms: [],
+        private_access: {},
+        account_access: { id: account },
+      },
     }),
     document.querySelector("#controls"),
   );
 mount("initial");
-window.expirePushSettings = () => {
+window.expirePushSettings = async () => {
   installed = false;
-  mount("expired");
+  await reattachDevicePush(account, new AbortController().signal);
+  mount(`expired-${requests.length}`);
+};
+window.tryUnrelatedPush = async () => {
+  installed = false;
+  const saved = subscription;
+  const signal = new AbortController().signal;
+  try {
+    await reattachDevicePush("bob-id", signal);
+    subscription = {
+      ...saved,
+      toJSON: () => ({ ...saved.toJSON(), endpoint: endpoint + "other" }),
+    };
+    await reattachDevicePush(account, signal);
+  } finally {
+    subscription = saved;
+  }
 };
 window.useDeclarativeManager = () => {
   Object.defineProperty(window, "pushManager", { value: declarativeManager });

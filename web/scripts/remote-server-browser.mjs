@@ -495,6 +495,18 @@ export async function startRemoteServer(
       setOnline(value) {
         online = value;
       },
+      async revokeBrowserSession() {
+        const { account_id, devices } = await (
+          await api("session/devices")
+        ).json();
+        const browser = devices.filter((device) => !device.current);
+        assert.equal(
+          browser.length,
+          1,
+          "the fixture has one browser session to revoke",
+        );
+        await api("session/devices", { account_id, device_id: browser[0].id });
+      },
       sameOrigin,
       plainHttp,
       certificateSpki: createHash("sha256")
@@ -585,6 +597,13 @@ export async function runRemoteServer({
   );
   await pause(30);
   await evaluate('document.querySelector(".login-card form").requestSubmit()');
+  await wait(
+    '!!document.querySelector(".device-sign-in-dialog[open]")',
+    "keep signed in prompt",
+  );
+  await evaluate(
+    'document.querySelector(".device-sign-in-dialog .primary").click()',
+  );
   await wait('!!document.querySelector(".chat-shell")', "cross-site login");
   await wait(
     'document.querySelector(".connection")?.textContent.includes("Connected") || document.querySelector(".connection")?.classList.contains("online")',
@@ -707,18 +726,18 @@ export async function runRemoteServer({
     fixture.setOnline(true);
     await network(false);
     await wait('!!document.querySelector(".connection.online")', "reconnect");
-    await evaluate('document.querySelector(".signout").click()');
-    await wait('!!document.querySelector(".login-card")', "online sign out");
+    await fixture.revokeBrowserSession();
+    await wait('!!document.querySelector(".login-card")', "remote sign-out");
     fixture.setOnline(false);
     await network(true);
     await command("Page.navigate", { url: "about:blank" }, sessionId);
     await command("Page.navigate", { url: cold.href }, sessionId);
     await wait(
       '!!document.querySelector(".loading [role=alert]") && !document.querySelector(".chat-shell")',
-      "signed-out launch cannot restore private data",
+      "revoked browser cannot restore private data",
     );
     console.log(
-      "PASS production PWA opens cached chats and media offline, preserves drafts, reconnects and clears offline access on sign out",
+      "PASS production PWA opens cached chats and media offline, preserves drafts, reconnects and clears offline access after remote sign-out",
     );
     return;
   }

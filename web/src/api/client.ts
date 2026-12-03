@@ -17,9 +17,11 @@ import { isNetworkFailure, NetworkError } from "./networkError.ts";
 import {
   beginOfflineAccount,
   clearOfflineAccount,
+  offlineAccountRevision,
   offlineWriteSession,
   readOfflineMediaList,
   saveOfflineMediaList,
+  updateOfflineAccountExpiry,
 } from "./offlineAccount.ts";
 import { boundSnapshot } from "../features/conversation/historyCache.ts";
 import { resolveMediaRead } from "../features/conversation/mediaController.ts";
@@ -206,6 +208,58 @@ interface PushSettings {
   subscription_id?: string | null;
 }
 
+export interface SignedInDevice {
+  id: string;
+  label: string;
+  last_active_at: number | null;
+  current: boolean;
+}
+
+function isSignedInDevice(value: unknown): value is SignedInDevice {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "id" in value &&
+    typeof value.id === "string" &&
+    "label" in value &&
+    typeof value.label === "string" &&
+    "last_active_at" in value &&
+    (value.last_active_at === null ||
+      (typeof value.last_active_at === "number" &&
+        Number.isSafeInteger(value.last_active_at))) &&
+    "current" in value &&
+    typeof value.current === "boolean"
+  );
+}
+
+async function updateSession(
+  account: string,
+  keep?: boolean,
+  signal?: AbortSignal,
+) {
+  const server = serverBaseUrl();
+  const session = await request(
+    "session",
+    (
+      value,
+    ): value is { ok: true; offline_expires: number; session_id: string } =>
+      isOk(value) &&
+      "offline_expires" in value &&
+      typeof value.offline_expires === "number" &&
+      Number.isSafeInteger(value.offline_expires) &&
+      "session_id" in value &&
+      typeof value.session_id === "string",
+    { account_id: account, keep_logged_in: keep },
+    signal,
+  );
+  await updateOfflineAccountExpiry(
+    server,
+    account,
+    session.session_id,
+    session.offline_expires * 1000,
+  );
+}
+
 function isPushSettings(value: unknown): value is PushSettings {
   return (
     typeof value === "object" &&
@@ -247,15 +301,28 @@ async function mediaList<T>(
 export const api = {
   pushSettings: (signal: AbortSignal) =>
     request("notifications/push", isPushSettings, undefined, signal),
-  installPush: (subscription: PushSubscriptionJSON) =>
-    request("notifications/push", isOk, {
-      subscription: {
-        ...subscription,
-        scope: new URL(".", document.baseURI).href,
+  installPush: (
+    account: string,
+    subscription: PushSubscriptionJSON,
+    signal?: AbortSignal,
+  ) =>
+    request(
+      "notifications/push",
+      isOk,
+      {
+        account_id: account,
+        subscription: {
+          ...subscription,
+          scope: new URL(".", document.baseURI).href,
+        },
       },
+      signal,
+    ),
+  uninstallPush: (account: string) =>
+    request("notifications/push", isOk, {
+      account_id: account,
+      subscription: null,
     }),
-  uninstallPush: () =>
-    request("notifications/push", isOk, { subscription: null }),
   fileLink: async (href: string, signal: AbortSignal, download = false) => {
     const base = serverBaseUrl();
     const file = mediaFileUrl(href, base);
@@ -463,12 +530,14 @@ export const api = {
   },
   me: async (nameColors = false, startup?: { room?: string | undefined }) => {
     const base = serverBaseUrl();
+    const cacheRevision = offlineAccountRevision();
     const query = new URLSearchParams();
     if (startup) {
       query.set("colors", nameColors ? "1" : "0");
       if (startup.room) query.set("room", startup.room);
     }
     let expires = 0;
+    let sessionId: string | undefined;
     const result = await request(
       startup ? `me?${query}` : "me",
       isSnapshot,
@@ -478,16 +547,60 @@ export const api = {
       !startup && nameColors,
       (response) => {
         expires = Number(response.headers.get("x-chat-session-expires")) * 1000;
+        sessionId = response.headers.get("x-chat-session-id") ?? undefined;
       },
     );
     if (serverBaseUrl() === base) {
       mediaConfigCache.observeInstance(base, result.sync?.instance);
       if (expires)
-        await beginOfflineAccount(base, boundSnapshot(result), expires);
+        await beginOfflineAccount(
+          base,
+          boundSnapshot(result),
+          expires,
+          sessionId,
+          cacheRevision,
+        );
     }
     return result;
   },
   session: () => request("session", isOk),
+  sessionDuration: (signal: AbortSignal) =>
+    request(
+      "session",
+      (
+        value,
+      ): value is { ok: true; account_id: string; keep_logged_in: boolean } =>
+        isOk(value) &&
+        "account_id" in value &&
+        typeof value.account_id === "string" &&
+        "keep_logged_in" in value &&
+        typeof value.keep_logged_in === "boolean",
+      undefined,
+      signal,
+    ),
+  setSessionDuration: (account: string, keep: boolean) =>
+    updateSession(account, keep),
+  refreshSession: (account: string, signal: AbortSignal) =>
+    updateSession(account, undefined, signal),
+  signedInDevices: (signal: AbortSignal) =>
+    request(
+      "session/devices",
+      (value): value is { account_id: string; devices: SignedInDevice[] } =>
+        typeof value === "object" &&
+        value !== null &&
+        "account_id" in value &&
+        typeof value.account_id === "string" &&
+        "devices" in value &&
+        Array.isArray(value.devices) &&
+        value.devices.every(isSignedInDevice),
+      undefined,
+      signal,
+    ),
+  revokeDevice: (account: string, device: string) =>
+    request("session/devices", isOk, {
+      account_id: account,
+      device_id: device,
+    }),
   version: (signal: AbortSignal) =>
     request(
       "version",

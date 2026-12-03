@@ -1,6 +1,34 @@
 //! Native session changes and bounded authentication events.
 use super::*;
 
+const REMEMBERED_SESSION_SECONDS: u32 = 400 * 24 * 60 * 60;
+const COOKIE_RENEW_INTERVAL: u64 = 24 * 60 * 60;
+const SESSION_ACTIVITY_INTERVAL: u64 = 60 * 60;
+
+fn device_id(digest: &str) -> String {
+    session_digest(&format!("browser-device:{digest}"))
+}
+
+pub(crate) fn browser_session_id(token: &str) -> String {
+    device_id(&session_digest(token))
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct SignedInDevice {
+    id: String,
+    label: String,
+    last_active_at: Option<u64>,
+    current: bool,
+}
+
+pub(crate) struct SessionRefresh {
+    pub(crate) expires: u64,
+    pub(crate) offline_expires: u64,
+    pub(crate) cookie_age: u32,
+    pub(crate) keep_logged_in: bool,
+    pub(crate) write: Option<SessionWrite>,
+}
+
 #[derive(Clone)]
 pub(crate) struct AuthStore {
     database: database::Handle,
@@ -36,6 +64,99 @@ impl SessionWrite {
     }
 }
 impl Engine {
+    pub(crate) fn prepare_session_refresh(
+        &self,
+        token: &str,
+        choice: Option<bool>,
+        device: Option<String>,
+    ) -> Option<SessionRefresh> {
+        let at = now();
+        let current = self.browser_session(token)?;
+        let keep_logged_in = choice.unwrap_or(current.keep_logged_in);
+        let mut session = current.clone();
+        session.keep_logged_in = keep_logged_in;
+        let renewed_expiry = at + u64::from(REMEMBERED_SESSION_SECONDS);
+        if keep_logged_in && current.expires <= renewed_expiry - COOKIE_RENEW_INTERVAL {
+            session.expires = renewed_expiry;
+        } else if current.keep_logged_in && !keep_logged_in {
+            session.expires = current.expires.min(at + u64::from(BROWSER_SESSION_SECONDS));
+        }
+        if current
+            .last_active_at
+            .is_none_or(|last| at.saturating_sub(last) >= SESSION_ACTIVITY_INTERVAL)
+        {
+            session.last_active_at = Some(at);
+        }
+        if session.device.is_none() {
+            session.device = device;
+        }
+        let expires = session.expires;
+        let offline_expires = session.offline_expires();
+        let cookie_age = u32::try_from(expires.checked_sub(at)?).ok()?;
+        let write = if &session == current {
+            None
+        } else {
+            let mut after = self.data.sessions.clone();
+            after.insert(session_digest(token), session);
+            Some(SessionWrite {
+                store: self.auth_store(),
+                before: self.data.sessions.clone(),
+                after,
+                event: None,
+                at,
+            })
+        };
+        Some(SessionRefresh {
+            expires,
+            offline_expires,
+            cookie_age,
+            keep_logged_in,
+            write,
+        })
+    }
+
+    pub(crate) fn signed_in_devices(&self, user: &str, token: &str) -> Vec<SignedInDevice> {
+        let current = session_digest(token);
+        let at = now();
+        let mut devices: Vec<_> = self
+            .data
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.username == user && session.expires > at)
+            .map(|(digest, session)| SignedInDevice {
+                id: device_id(digest),
+                label: session.device.clone().unwrap_or_else(|| "Browser".into()),
+                last_active_at: session.last_active_at,
+                current: *digest == current,
+            })
+            .collect();
+        devices.sort_by_key(|device| std::cmp::Reverse((device.current, device.last_active_at)));
+        devices
+    }
+
+    pub(crate) fn prepare_device_logout(
+        &self,
+        user: &str,
+        current_token: &str,
+        id: &str,
+        event: AuthEvent,
+    ) -> Result<Option<SessionWrite>, EngineError> {
+        let Some((digest, _)) = self
+            .data
+            .sessions
+            .iter()
+            .find(|(digest, session)| session.username == user && device_id(digest) == id)
+        else {
+            return Ok(None);
+        };
+        if *digest == session_digest(current_token) {
+            return Err(EngineError::Conflict(
+                "Use Sign out for this device.".into(),
+            ));
+        }
+        Ok(self.prepare_logout_digest(digest, event).1)
+    }
+
     pub(crate) fn prepare_push_subscription(
         &self,
         digest: &str,
@@ -86,11 +207,17 @@ impl Engine {
         expected: &str,
         old: Option<&str>,
         event: AuthEvent,
+        device: Option<String>,
     ) -> Result<SessionWrite, EngineError> {
+        let digest = session_digest(&token);
+        let mut after = self.login_sessions(token, user, expected, old)?;
+        let session = after.get_mut(&digest).ok_or("New session unavailable.")?;
+        session.device = device;
+        session.last_active_at = Some(event.at);
         Ok(SessionWrite {
             store: self.auth_store(),
             before: self.data.sessions.clone(),
-            after: self.login_sessions(token, user, expected, old)?,
+            after,
             at: now(),
             event: Some(event),
         })
@@ -98,25 +225,28 @@ impl Engine {
     pub(crate) fn prepare_logout(
         &self,
         token: &str,
-        mut event: AuthEvent,
+        event: AuthEvent,
     ) -> (Option<String>, Option<SessionWrite>) {
         let key = session_digest(token);
-        if !self.data.sessions.contains_key(&key) {
-            return (None, None);
-        }
+        self.prepare_logout_digest(&key, event)
+    }
+    fn prepare_logout_digest(
+        &self,
+        key: &str,
+        mut event: AuthEvent,
+    ) -> (Option<String>, Option<SessionWrite>) {
         // An expired but recognized cookie still identifies the session being
         // deleted; do not silently omit its logout from the audit trail.
-        let user = self
-            .data
-            .sessions
-            .get(&key)
-            .map(|session| session.username.clone());
-        event.username = user.clone();
+        let Some(session) = self.data.sessions.get(key) else {
+            return (None, None);
+        };
+        let user = session.username.clone();
+        event.username = Some(user.clone());
         let mut after = self.data.sessions.clone();
-        after.remove(&key);
+        after.remove(key);
         let event = Some(event);
         (
-            user,
+            Some(user),
             Some(SessionWrite {
                 store: self.auth_store(),
                 before: self.data.sessions.clone(),

@@ -378,7 +378,7 @@ try {
     await waitFor(() => evaluate(`${button("Retry")}?.disabled === false`));
     assert.equal(
       await evaluate(
-        'document.querySelector("#controls [role=status]").textContent',
+        'document.querySelector("#controls .notification-device [role=alert]").textContent',
       ),
       "The notification worker could not register. Cannot register the worker.",
     );
@@ -391,7 +391,7 @@ try {
     );
     assert.equal(
       await evaluate(
-        'Boolean(document.querySelector("#controls [role=status]"))',
+        'Boolean(document.querySelector("#controls .notification-device-feedback"))',
       ),
       false,
     );
@@ -408,14 +408,34 @@ try {
         );
     }
     await click("Install");
-    await waitFor(() => evaluate(`${button("Enable")}?.disabled === false`));
+    await waitFor(() =>
+      evaluate(
+        `${button("Install")}?.disabled === false && !!document.querySelector("#controls .notification-device [role=alert]")`,
+      ),
+    );
     assert.equal(
       await evaluate(
-        'document.querySelector("#controls [role=status]").textContent',
+        'document.querySelector("#controls .notification-device [role=alert]").textContent',
       ),
       "Could not save subscription.",
     );
-    await click("Enable");
+    assert.equal(
+      await evaluate(`(() => {
+      const error = document.querySelector("#controls .notification-device [role=alert]");
+      const description = error.nextElementSibling;
+      return description.matches(".account-summary") &&
+        parseFloat(getComputedStyle(error).fontSize) < parseFloat(getComputedStyle(description).fontSize) &&
+        getComputedStyle(error).color !== getComputedStyle(description).color;
+    })()`),
+      true,
+      "the install error is compact and sits above the section description",
+    );
+    await evaluate("window.expirePushSettings()");
+    await waitFor(() => evaluate(`${button("Install")}?.disabled === false`));
+    assert.deepEqual((await evaluate("window.pushSettingsResult()")).requests, [
+      "install-1",
+    ]);
+    await click("Install");
     await waitFor(() => evaluate(`${button("Uninstall")}?.disabled === false`));
     assert.equal(await evaluate(`Boolean(${button("Install")})`), false);
     assert.equal(
@@ -424,13 +444,16 @@ try {
     );
     assert.equal(
       await evaluate(
-        'Boolean(document.querySelector("#controls [role=status]"))',
+        'Boolean(document.querySelector("#controls .notification-device-feedback"))',
       ),
       false,
     );
+    await evaluate("window.tryUnrelatedPush()");
+    assert.deepEqual((await evaluate("window.pushSettingsResult()")).requests, [
+      "install-1",
+      "install-1",
+    ]);
     await evaluate("window.expirePushSettings()");
-    await waitFor(() => evaluate(`${button("Enable")}?.disabled === false`));
-    await click("Enable");
     await waitFor(() => evaluate(`${button("Uninstall")}?.disabled === false`));
     await click("Uninstall");
     await waitFor(() => evaluate(`${button("Install")}?.disabled === false`));
@@ -442,7 +465,7 @@ try {
       worker: true,
     });
     console.log(
-      "PASS push enrollment retries and reattaches without replacing the browser subscription",
+      "PASS push reattaches only after successful Install for the same account and subscription",
     );
     await evaluate("window.useDeclarativeManager()");
     await waitFor(() => evaluate(`${button("Install")}?.disabled === false`));

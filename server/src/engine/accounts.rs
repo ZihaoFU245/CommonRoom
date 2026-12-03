@@ -1,5 +1,7 @@
 use super::*;
 
+pub(crate) const BROWSER_SESSION_SECONDS: u32 = 12 * 60 * 60;
+
 struct AccountDeletion {
     before: MetadataChange,
     deleted_id: String,
@@ -382,18 +384,18 @@ impl Engine {
         self.data.users.get(name).is_some_and(|u| !u.disabled)
     }
     pub fn session(&self, token: &str) -> Option<String> {
+        self.browser_session(token)
+            .map(|session| session.username.clone())
+    }
+
+    pub(crate) fn browser_session(&self, token: &str) -> Option<&Session> {
         self.data
             .sessions
             .get(&session_digest(token))
-            .filter(|s| s.expires > now() && self.active(&s.username))
-            .map(|s| s.username.clone())
+            .filter(|session| session.expires > now() && self.active(&session.username))
     }
     pub(crate) fn session_expires(&self, token: &str) -> Option<u64> {
-        self.data
-            .sessions
-            .get(&session_digest(token))
-            .filter(|s| s.expires > now() && self.active(&s.username))
-            .map(|session| session.expires)
+        self.browser_session(token).map(|session| session.expires)
     }
     #[cfg(test)]
     pub fn login(
@@ -444,13 +446,13 @@ impl Engine {
         if let Some(old) = old {
             sessions.remove(&session_digest(old));
         }
-        // One account cannot reserve the instance's login capacity. Expiry
-        // orders sessions without changing the persisted session format.
+        // One account cannot reserve the instance's login capacity. Evict
+        // the least recently active session within each limit.
         while sessions.values().filter(|s| s.username == username).count() >= 8 {
             let oldest = sessions
                 .iter()
                 .filter(|(_, s)| s.username == username)
-                .min_by_key(|(_, s)| s.expires)
+                .min_by_key(|(_, s)| (s.last_active_at, s.expires))
                 .map(|(token, _)| token.clone());
             if let Some(oldest) = oldest {
                 sessions.remove(&oldest);
@@ -459,7 +461,7 @@ impl Engine {
         while sessions.len() >= self.max_users.saturating_mul(8) {
             let oldest = sessions
                 .iter()
-                .min_by_key(|(_, s)| s.expires)
+                .min_by_key(|(_, s)| (s.last_active_at, s.expires))
                 .map(|(token, _)| token.clone());
             if let Some(oldest) = oldest {
                 sessions.remove(&oldest);
@@ -469,7 +471,10 @@ impl Engine {
             session_digest(&token),
             Session {
                 username: username.into(),
-                expires: now() + 43200,
+                expires: now() + u64::from(BROWSER_SESSION_SECONDS),
+                keep_logged_in: false,
+                device: None,
+                last_active_at: None,
                 push: None,
             },
         );

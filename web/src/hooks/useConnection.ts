@@ -69,6 +69,7 @@ export function useConnection(
     const startup = clientMetricClock();
     let disconnectedAt: number | undefined;
     let stopped = false;
+    let disposed = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let resumeTimer: ReturnType<typeof setTimeout> | undefined;
     let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -84,12 +85,17 @@ export function useConnection(
       console.error("Snapshot application failed", error);
     };
     const handleSyncError = (error: unknown) => {
-      if (isUnauthorized(error)) {
+      if (!stopped && isUnauthorized(error)) {
         stopped = true;
         clearTimeout(retry);
         clearTimeout(resumeTimer);
+        clearTimeout(saveTimer);
         socket.current?.close();
-        callbacks.current.onLogout();
+        clearOfflineAccount(base, currentState.current.account_access.id)
+          .then(() => {
+            if (!disposed) callbacks.current.onLogout();
+          })
+          .catch(reportApplicationError);
       }
       // Transient refresh failures retry on reconnect/focus; socket updates remain authoritative.
     };
@@ -395,6 +401,7 @@ export function useConnection(
     }
     connect();
     return () => {
+      disposed = true;
       stopped = true;
       sync.stop();
       document.removeEventListener("visibilitychange", resume);

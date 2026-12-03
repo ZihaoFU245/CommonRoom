@@ -3,7 +3,8 @@ import { savedServerUrl, saveServerUrl } from "../../src/api/server.ts";
 import { h, render } from "preact";
 import { prefersManualTextInput } from "../../src/features/preferences/inputFocus.ts";
 import { Login } from "../../src/components/Login.tsx";
-import { api } from "../../src/api/client.ts";
+import { SecuritySettings } from "../../src/components/settings/SecuritySettings.tsx";
+import { ApiError, api } from "../../src/api/client.ts";
 import { tests, sleep, check, until, test, empty } from "./harness.mjs";
 
 export async function loginRegressions() {
@@ -351,7 +352,11 @@ export async function loginRegressions() {
       api.login = async () => ({ ok: true });
       api.me = async (enabled) => {
         requests.push(enabled);
-        return { ...empty, colors: { alice: "violet" } };
+        return {
+          ...empty,
+          account_access: { ...empty.account_access, id: crypto.randomUUID() },
+          colors: { alice: "violet" },
+        };
       };
       let received;
       render(
@@ -368,6 +373,8 @@ export async function loginRegressions() {
         .dispatchEvent(
           new Event("submit", { bubbles: true, cancelable: true }),
         );
+      await until(() => tests.querySelector(".device-sign-in-dialog[open]"));
+      tests.querySelector(".device-sign-in-dialog button").click();
       await until(() => received);
       check(
         requests.length === 1 &&
@@ -381,5 +388,181 @@ export async function loginRegressions() {
       if (saved === null) localStorage.removeItem(key);
       else localStorage.setItem(key, saved);
     }
+  });
+
+  await test("sign-in choice is remembered per account and updated in Security", async () => {
+    let account = crypto.randomUUID();
+    let current = false;
+    let received;
+    const updates = [];
+    const snapshot = () => ({
+      ...empty,
+      account_access: { ...empty.account_access, id: account },
+    });
+    api.login = async () => {
+      current = false;
+      return { ok: true };
+    };
+    api.me = async () => snapshot();
+    api.sessionDuration = async () => ({
+      ok: true,
+      account_id: account,
+      keep_logged_in: current,
+    });
+    api.setSessionDuration = async (id, value) => {
+      updates.push([id, value]);
+      current = value;
+    };
+    const signIn = () => {
+      received = undefined;
+      render(null, tests);
+      render(
+        h(Login, {
+          initialError: "",
+          onLogin: (value) => {
+            received = value;
+          },
+        }),
+        tests,
+      );
+      tests
+        .querySelector(".login-card form")
+        .dispatchEvent(
+          new Event("submit", { bubbles: true, cancelable: true }),
+        );
+    };
+    const modal = () => tests.querySelector(".device-sign-in-dialog[open]");
+    signIn();
+    await until(modal);
+    check(modal().matches(":modal"), "the first sign-in uses a native modal");
+    modal().querySelector(".primary").click();
+    await until(() => received);
+    check(
+      current && updates[0][0] === account,
+      "acceptance extends the right session",
+    );
+    signIn();
+    await until(() => received);
+    check(
+      !modal() && current && updates.length === 2,
+      "repeat login reapplies the saved choice",
+    );
+
+    render(
+      h(SecuritySettings, {
+        state: snapshot(),
+        allowHtml: false,
+        onAllowHtmlChange() {},
+      }),
+      tests,
+    );
+    const toggle = () => tests.querySelector("#device-sign-in");
+    await until(() => toggle()?.checked && !toggle().disabled);
+    toggle().click();
+    await until(() => !toggle().checked && !toggle().disabled);
+    check(
+      updates.length === 3 && !current,
+      "Security turns off the extended session",
+    );
+    signIn();
+    await until(() => received);
+    check(
+      !modal() && !current && updates.length === 3,
+      "turning off persists across sign-in",
+    );
+
+    account = crypto.randomUUID();
+    signIn();
+    await until(modal);
+    modal().querySelector("button").click();
+    await until(() => received);
+    signIn();
+    await until(() => received);
+    check(
+      !modal() && !current && updates.length === 3,
+      "a different account chooses once and can decline",
+    );
+    account = crypto.randomUUID();
+    api.setSessionDuration = async () => {
+      throw new ApiError(405, "Method Not Allowed");
+    };
+    signIn();
+    await until(modal);
+    modal().querySelector(".primary").click();
+    await until(() => modal()?.querySelector(".primary")?.disabled);
+    modal().querySelector("button").click();
+    await until(() => received);
+  });
+
+  await test("signed-in devices confirms remote sign-out and keeps the current device", async () => {
+    const account = empty.account_access.id;
+    const current = {
+      id: "local",
+      label: "Chrome on macOS",
+      current: true,
+      last_active_at: null,
+    };
+    const other = {
+      id: "remote",
+      label: "Safari on iPhone",
+      current: false,
+      last_active_at: 1700000000,
+    };
+    let remote = true;
+    const calls = [];
+    api.sessionDuration = async () => ({
+      ok: true,
+      account_id: account,
+      keep_logged_in: true,
+    });
+    api.signedInDevices = async () => ({
+      account_id: account,
+      devices: remote ? [current, other] : [current],
+    });
+    api.revokeDevice = async (...args) => {
+      calls.push(args);
+      if (calls.length === 1) throw new Error("Try again.");
+      remote = false;
+      return { ok: true };
+    };
+    render(
+      h(SecuritySettings, {
+        state: empty,
+        allowHtml: false,
+        onAllowHtmlChange() {},
+      }),
+      tests,
+    );
+    const row = () =>
+      tests.querySelector('button[aria-label="Sign out Safari on iPhone"]');
+    const dialog = () => tests.querySelector(".device-revoke-dialog[open]");
+    await until(row);
+    check(
+      tests
+        .querySelector(".signed-in-device-list li")
+        .textContent.includes("This device"),
+      "current device is marked",
+    );
+    check(
+      !tests.querySelector(".signed-in-device-list li").querySelector("button"),
+      "current device has no remote action",
+    );
+    row().click();
+    await until(dialog);
+    dialog().querySelector("button").click();
+    await until(() => !tests.querySelector(".device-revoke-dialog"));
+    check(calls.length === 0, "Cancel leaves the session active");
+    row().click();
+    await until(dialog);
+    dialog().querySelector(".confirm-delete").click();
+    await until(() => dialog()?.querySelector("[role=alert]"));
+    check(!!row(), "failure leaves the session listed");
+    dialog().querySelector(".confirm-delete").click();
+    await until(() => !row() && !dialog());
+    check(
+      calls.length === 2 &&
+        calls.every(([id, device]) => id === account && device === "remote"),
+      "only the selected device is revoked",
+    );
   });
 }

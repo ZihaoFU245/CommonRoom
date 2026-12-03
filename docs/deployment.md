@@ -814,16 +814,23 @@ deployment. A configured key with an invalid or missing subject prevents startup
 Opt in under Settings → Notifications on each device. In Safari on macOS and
 Chrome on Android, open CommonRoom over HTTPS and choose Install. On iOS and
 iPadOS 16.4 or later, add CommonRoom to the Home Screen, then open it from its
-icon and choose Install. The Install button requests browser permission.
-If the browser already has a subscription for this key, choose Enable to attach
-it to the current session. A failed save can be retried without a new permission
-request. Replacing the VAPID key still requires removing the old subscription
-before installing again. Safari can use Declarative Web Push when its window
+icon and choose Install. Install can request browser permission or reuse a
+subscription for the current key. Replacing the VAPID key requires removing the
+old subscription before installing again. Safari can use Declarative Web Push when its window
 PushManager is available. Chrome uses the service-worker subscription.
 
-Subscriptions follow the browser session and stop delivering on logout, expiry,
-or revocation. Browser sessions expire after 12 hours. Sign in and enable again
-to resume delivery after expiry.
+Delivery stops on logout, session expiry, or revocation. The next sign-in
+automatically reattaches a matching browser subscription after a successful
+Install for the same account and browser profile. Uninstall clears this
+opt-in. A subscription without a saved opt-in needs one Install.
+
+Browser sessions expire after 12 hours by default. The sign-in prompt and
+Settings → Security let the user opt into staying signed in. CommonRoom renews
+remembered sessions during normal use with a rolling 400-day cookie. Clearing
+browser data or leaving a browser unused beyond its cookie lifetime can require
+sign-in again. The browser remembers the choice for that account and deployment.
+Settings → Security → Signed-in devices lists the account's active sessions.
+Signing out another device ends its server session and its background delivery.
 The server routes new messages to Web Push when the subscribed session has no
 connected chat tab. Delivery is best effort with a two-minute lifetime and an
 in-memory queue. For each delivery the server checks that the message still

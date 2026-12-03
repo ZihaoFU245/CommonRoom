@@ -367,6 +367,256 @@ async fn routed_login(app: &App, password: &str, forwarded: &str) -> axum::respo
 }
 
 #[tokio::test]
+async fn remembered_sign_in_changes_only_the_current_session_and_cookie() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.sqlite");
+    let app = super::auth_test_app(Engine::open(&path).unwrap());
+    let account = {
+        let mut engine = app.engine().unwrap();
+        let hash = engine.password_hash("alice").unwrap().to_owned();
+        engine
+            .login("other-device".into(), "alice", &hash, None)
+            .unwrap();
+        engine.active_account_id("alice").unwrap().to_owned()
+    };
+    let login = routed_login(&app, "correct-password", "198.51.100.1").await;
+    let initial_cookie = login.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(initial_cookie.contains("Max-Age=43200"));
+    let (credentials, _) = initial_cookie.split_once(';').unwrap();
+    let (_, token) = credentials.split_once('=').unwrap();
+    let update = |id: &str, keep: Option<bool>| {
+        let request = Request::post("/api/session")
+            .header(header::ORIGIN, "http://localhost:5173")
+            .header(header::COOKIE, credentials)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"account_id":id,"keep_logged_in":keep}).to_string(),
+            ))
+            .unwrap();
+        router(app.clone()).oneshot(request)
+    };
+    assert_eq!(
+        update("another-account", Some(true))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let extended = update(&account, Some(true)).await.unwrap();
+    assert_eq!(extended.status(), StatusCode::OK);
+    let cookie = extended.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(
+        cookie.starts_with(credentials)
+            && cookie.contains("HttpOnly")
+            && cookie.contains("Max-Age=34560000")
+    );
+    let parse =
+        |bytes: &axum::body::Bytes| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
+    let extended = parse(&to_bytes(extended.into_body(), 1024).await.unwrap());
+    let repeated = update(&account, None).await.unwrap();
+    let repeated = parse(&to_bytes(repeated.into_body(), 1024).await.unwrap());
+    assert_eq!(extended["expires"], repeated["expires"]);
+    assert_eq!(extended["session_id"], repeated["session_id"]);
+    assert!(extended["offline_expires"].as_u64().unwrap() < extended["expires"].as_u64().unwrap());
+    {
+        let mut engine = app.engine().unwrap();
+        let session = engine
+            .data
+            .sessions
+            .get_mut(&crate::engine::session_digest(token))
+            .unwrap();
+        session.expires = crate::engine::media::timestamp() + 14 * 24 * 60 * 60;
+    }
+    let renewed = update(&account, None).await.unwrap();
+    assert_eq!(renewed.status(), StatusCode::OK);
+    assert!(
+        renewed.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=34560000")
+    );
+    let renewed = parse(&to_bytes(renewed.into_body(), 1024).await.unwrap());
+    assert_eq!(renewed["session_id"], extended["session_id"]);
+    assert!(
+        renewed["offline_expires"].as_u64().unwrap()
+            <= crate::engine::media::timestamp() + 12 * 60 * 60
+    );
+
+    let (status, current) =
+        crate::web::media::tests::request(&app, token, "GET", "/api/session", json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        current,
+        json!({"ok":true,"account_id":account,"keep_logged_in":true})
+    );
+    {
+        let engine = app.engine_read().unwrap();
+        assert!(
+            engine.session_expires("other-device").unwrap() < extended["expires"].as_u64().unwrap()
+        );
+        assert!(
+            !engine
+                .browser_session("other-device")
+                .unwrap()
+                .keep_logged_in
+        );
+    }
+
+    let shortened = update(&account, Some(false)).await.unwrap();
+    assert_eq!(shortened.status(), StatusCode::OK);
+    assert!(
+        shortened.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=43200")
+    );
+    let shortened = parse(&to_bytes(shortened.into_body(), 1024).await.unwrap());
+    assert!(shortened["expires"].as_u64().unwrap() < extended["expires"].as_u64().unwrap());
+    let ordinary_refresh = update(&account, None).await.unwrap();
+    assert!(ordinary_refresh.headers().get(header::SET_COOKIE).is_none());
+    assert_eq!(
+        shortened,
+        parse(&to_bytes(ordinary_refresh.into_body(), 1024).await.unwrap())
+    );
+    assert_eq!(
+        update(&account, Some(true)).await.unwrap().status(),
+        StatusCode::OK
+    );
+    drop(app);
+    let engine = Engine::open(&path).unwrap();
+    assert!(engine.browser_session(token).unwrap().keep_logged_in);
+    assert!(
+        !engine
+            .browser_session("other-device")
+            .unwrap()
+            .keep_logged_in
+    );
+}
+
+#[tokio::test]
+async fn signed_in_device_revocation_is_private_durable_and_stops_push() {
+    use crate::engine::browser_session_id;
+    use crate::web::media::tests::{app, request};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.sqlite");
+    let app = app(Engine::open(&path).unwrap());
+    let (alice, bob) = {
+        let mut engine = app.engine().unwrap();
+        engine
+            .login("alice-other-device".into(), "alice", "hash", None)
+            .unwrap();
+        engine.push = Some(crate::push::Runtime::new(Some("test-key".into())).0);
+        (
+            engine.active_account_id("alice").unwrap().to_owned(),
+            engine.active_account_id("bob").unwrap().to_owned(),
+        )
+    };
+    let target_token = "alice-other-device";
+    let target = browser_session_id(target_token);
+    assert_eq!(request(&app, target_token, "POST", "/api/notifications/push", json!({
+        "account_id":alice,
+        "subscription": {
+            "endpoint":"https://fcm.googleapis.com/fcm/send/test",
+            "keys":{
+                "p256dh":"BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY",
+                "auth":"_ordMnz7uTCmrpBTeUV4Bw"
+            }
+        }
+    })).await.0, StatusCode::OK);
+    let path_api = "/api/session/devices";
+    let (status, list) = request(&app, "alice", "GET", path_api, json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["devices"].as_array().unwrap().len(), 2);
+    assert_eq!(list["devices"][0]["id"], browser_session_id("alice"));
+    assert_eq!(list["devices"][0]["current"], true);
+    assert_eq!(list["devices"][1]["id"], target);
+    assert_eq!(list["devices"][1]["current"], false);
+    assert_eq!(
+        request(&app, "bob", "GET", path_api, json!(null)).await.1["devices"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        request(
+            &app,
+            "bob",
+            "POST",
+            path_api,
+            json!({"account_id":bob,"device_id":target})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert!(
+        app.engine_read()
+            .unwrap()
+            .browser_session(target_token)
+            .is_some()
+    );
+    assert_eq!(
+        request(
+            &app,
+            "alice",
+            "POST",
+            path_api,
+            json!({"account_id":alice,"device_id":browser_session_id("alice")})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let mut changes = app.changes.subscribe();
+    for _ in 0..2 {
+        assert_eq!(
+            request(
+                &app,
+                "alice",
+                "POST",
+                path_api,
+                json!({"account_id":alice,"device_id":target})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+    }
+    assert!(matches!(changes.try_recv(), Ok(Change::Account(name)) if name == "alice"));
+    assert!(changes.try_recv().is_err());
+    assert!(
+        app.engine_read()
+            .unwrap()
+            .push_subscription(&crate::engine::session_digest(target_token))
+            .is_none()
+    );
+    assert_eq!(
+        request(
+            &app,
+            target_token,
+            "POST",
+            "/api/session",
+            json!({"account_id":alice})
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    drop(app);
+    let reopened = Engine::open(&path).unwrap();
+    assert!(reopened.browser_session(target_token).is_none());
+    assert!(reopened.browser_session("alice").is_some());
+    assert!(reopened.browser_session("bob").is_some());
+}
+
+#[tokio::test]
 async fn repeated_successful_logins_do_not_spend_failure_allowance_or_need_general_workers() {
     let app = login_test_app();
     let _general = app.io_jobs.clone().acquire_many_owned(64).await.unwrap();

@@ -297,7 +297,14 @@ pub fn router(app: App) -> Router {
         .route(path("/api/account"), post(account_updates::update))
         .route(path("/api/rooms/{id}"), post(rooms::update))
         .route(path("/api/rooms/{id}/cleanup"), post(room_cleanup::update))
-        .route(path("/api/session"), get(auth::session_status))
+        .route(
+            path("/api/session"),
+            get(auth::session_status).post(auth::update_session),
+        )
+        .route(
+            path("/api/session/devices"),
+            get(auth::signed_in_devices).post(auth::revoke_device),
+        )
         .route(path("/api/version"), get(build_info::version))
         .route(path("/api/history"), get(history::history))
         .route(path("/api/read"), post(history::read))

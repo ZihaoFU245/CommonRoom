@@ -1,6 +1,8 @@
 use super::security::{check_origin, check_read_origin, client_ip};
 use super::*;
-use crate::engine::{EngineError, valid_name, verify_password};
+use crate::engine::{
+    BROWSER_SESSION_SECONDS, EngineError, browser_session_id, valid_name, verify_password,
+};
 use axum::{
     extract::{ConnectInfo, Query, State},
     http::{HeaderMap, HeaderValue, header},
@@ -301,6 +303,7 @@ async fn login_inner(
             let value = value.clone();
             let user = input.username.clone();
             let old = token(&app.config, headers).map(str::to_owned);
+            let device = device_label(headers);
             move |engine| -> Result<_, ApiError> {
                 engine
                     .prepare_login(
@@ -315,6 +318,7 @@ async fn login_inner(
                             Some(client),
                             crate::engine::AuthOutcome::Success,
                         ),
+                        device,
                     )
                     .map_err(ApiError::from)
             }
@@ -326,10 +330,26 @@ async fn login_inner(
     })
     .await?;
     tracing::info!(user = %input.username, "Login succeeded");
-    let mut response = Json(json!({ "ok": true })).into_response();
+    session_response(
+        app,
+        headers,
+        &value,
+        BROWSER_SESSION_SECONDS,
+        json!({"ok":true}),
+    )
+}
+
+fn session_response(
+    app: &App,
+    headers: &HeaderMap,
+    value: &str,
+    age: u32,
+    body: serde_json::Value,
+) -> Result<Response, ApiError> {
+    let mut response = Json(body).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
-        HeaderValue::from_str(&request_cookie(app, &value, 43200, headers)).map_err(|_| {
+        HeaderValue::from_str(&request_cookie(app, value, age, headers)).map_err(|_| {
             error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Invalid session cookie configuration.",
@@ -457,13 +477,11 @@ pub(crate) async fn me(
             cause => ApiError::from(cause),
         })?;
         let session_headers = request_headers.clone();
-        let expires = app
+        let (expires, session_id) = app
             .inspect_engine(move |engine, config| {
-                token(config, &session_headers)
-                    .and_then(|token| engine.session_expires(token))
-                    .ok_or_else(|| {
-                        error(StatusCode::UNAUTHORIZED, "Invalid or expired credential.")
-                    })
+                let token = token(config, &session_headers).ok_or_else(expired_session)?;
+                let session = engine.browser_session(token).ok_or_else(expired_session)?;
+                Ok::<_, ApiError>((session.offline_expires(), browser_session_id(token)))
             })
             .await?;
         let mut response = revalidation::response(
@@ -475,6 +493,15 @@ pub(crate) async fn me(
         response
             .headers_mut()
             .insert("x-chat-session-expires", HeaderValue::from(expires));
+        response.headers_mut().insert(
+            "x-chat-session-id",
+            HeaderValue::try_from(session_id).map_err(|_| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Invalid session identifier.",
+                )
+            })?,
+        );
         Ok(response)
     })
     .await?
@@ -487,7 +514,196 @@ pub(crate) async fn session_status(
     check_read_origin(&app, &headers)?;
     let permit = app.io_permit()?;
     super::admission::spawn_io(permit, async move {
-        let _identity = authenticated_identity(&app, &headers).await?;
+        let identity = authenticated_identity(&app, &headers).await?;
+        app.inspect_engine(move |engine, config| {
+            let session = token(config, &headers)
+                .and_then(|token| engine.browser_session(token))
+                .filter(|session| {
+                    engine.active_account_id(&session.username) == Some(&identity.account)
+                })
+                .ok_or_else(expired_session)?;
+            Ok(Json(json!({
+                "ok": true,
+                "account_id": identity.account,
+                "keep_logged_in": session.keep_logged_in,
+            })))
+        })
+        .await
+    })
+    .await?
+}
+
+fn expired_session() -> ApiError {
+    error(StatusCode::UNAUTHORIZED, "Invalid or expired credential.")
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SessionDuration {
+    account_id: String,
+    keep_logged_in: Option<bool>,
+}
+
+pub(crate) async fn update_session(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(input): Json<SessionDuration>,
+) -> Result<Response, ApiError> {
+    check_origin(&app, &headers)?;
+    let permit = app.io_permit()?;
+    super::admission::spawn_io(permit, async move {
+        let identity = authenticated_identity(&app, &headers).await?;
+        if identity.account != input.account_id {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "The signed-in account changed.",
+            ));
+        }
+        let value = token(&app.config, &headers).ok_or_else(expired_session)?;
+        let choice = input.keep_logged_in;
+        let ordering = app.mutations.metadata().await?;
+        let refresh = app
+            .with_metadata(&ordering, {
+                let value = value.to_owned();
+                let device = device_label(&headers);
+                move |engine| -> Result<_, ApiError> {
+                    identity.verify(engine).map_err(|_| expired_session())?;
+                    engine
+                        .prepare_session_refresh(&value, choice, device)
+                        .ok_or_else(expired_session)
+                }
+            })
+            .await?;
+        let body = json!({
+            "ok": true,
+            "expires": refresh.expires,
+            "offline_expires": refresh.offline_expires,
+            "session_id": browser_session_id(value),
+        });
+        let response = if refresh.keep_logged_in || choice.is_some() {
+            session_response(&app, &headers, value, refresh.cookie_age, body)?
+        } else {
+            Json(body).into_response()
+        };
+        if let Some(pending) = refresh.write {
+            let pending = pending.save().await?;
+            app.with_metadata(&ordering, move |engine| engine.publish_sessions(pending))
+                .await?;
+        }
+        Ok(response)
+    })
+    .await?
+}
+
+fn device_label(headers: &HeaderMap) -> Option<String> {
+    let agent = headers.get(header::USER_AGENT)?.to_str().ok()?;
+    let browser = [
+        ("Edg", "Edge"),
+        ("OPR/", "Opera"),
+        ("SamsungBrowser/", "Samsung Internet"),
+        ("Firefox/", "Firefox"),
+        ("FxiOS/", "Firefox"),
+        ("Chrome/", "Chrome"),
+        ("CriOS/", "Chrome"),
+        ("Chromium/", "Chromium"),
+        ("Safari/", "Safari"),
+    ]
+    .into_iter()
+    .find_map(|(marker, name)| agent.contains(marker).then_some(name))
+    .unwrap_or("Browser");
+    let platform = [
+        ("Android", "Android"),
+        ("iPhone", "iPhone"),
+        ("iPad", "iPad"),
+        ("Windows", "Windows"),
+        ("Macintosh", "macOS"),
+        ("CrOS", "ChromeOS"),
+        ("Linux", "Linux"),
+    ]
+    .into_iter()
+    .find_map(|(marker, name)| agent.contains(marker).then_some(name));
+    Some(platform.map_or_else(
+        || browser.to_owned(),
+        |platform| format!("{browser} on {platform}"),
+    ))
+}
+
+pub(crate) async fn signed_in_devices(
+    State(app): State<App>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    check_read_origin(&app, &headers)?;
+    let permit = app.io_permit()?;
+    super::admission::spawn_io(permit, async move {
+        let identity = authenticated_identity(&app, &headers).await?;
+        app.inspect_engine(move |engine, config| {
+            identity.verify(engine).map_err(|_| expired_session())?;
+            let token = token(config, &headers).ok_or_else(expired_session)?;
+            Ok(Json(json!({
+                "account_id": identity.account,
+                "devices": engine.signed_in_devices(&identity.user, token),
+            })))
+        })
+        .await
+    })
+    .await?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RevokeDevice {
+    account_id: String,
+    device_id: String,
+}
+
+pub(crate) async fn revoke_device(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(input): Json<RevokeDevice>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    check_origin(&app, &headers)?;
+    let permit = app.io_permit()?;
+    super::admission::spawn_io(permit, async move {
+        let identity = authenticated_identity(&app, &headers).await?;
+        if identity.account != input.account_id {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "The signed-in account changed.",
+            ));
+        }
+        let token = token(&app.config, &headers)
+            .ok_or_else(expired_session)?
+            .to_owned();
+        let user = identity.user.clone();
+        let ordering = app.mutations.metadata().await?;
+        let pending = app
+            .with_metadata(&ordering, move |engine| -> Result<_, ApiError> {
+                identity.verify(engine).map_err(|_| expired_session())?;
+                let event = crate::engine::AuthEvent::new(
+                    Some(&identity.user),
+                    None,
+                    crate::engine::AuthOutcome::Logout,
+                );
+                Ok(
+                    engine.prepare_device_logout(
+                        &identity.user,
+                        &token,
+                        &input.device_id,
+                        event,
+                    )?,
+                )
+            })
+            .await?;
+        if let Some(pending) = pending {
+            let pending = pending.save().await?;
+            let changes = app.changes.clone();
+            app.with_metadata(&ordering, move |engine| -> Result<_, EngineError> {
+                engine.publish_sessions(pending)?;
+                let _ = changes.send(Change::Account(user));
+                Ok(())
+            })
+            .await?;
+        }
         Ok(Json(json!({"ok":true})))
     })
     .await?

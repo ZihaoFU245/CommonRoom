@@ -2056,6 +2056,9 @@ fn session_only_rollback_preserves_expired_and_replaced_sessions_on_failure() {
         Session {
             username: "alice".into(),
             expires: 0,
+            keep_logged_in: false,
+            device: None,
+            last_active_at: None,
             push: None,
         },
     );

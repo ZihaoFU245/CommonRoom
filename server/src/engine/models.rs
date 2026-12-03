@@ -78,8 +78,20 @@ pub struct Data {
 pub struct Session {
     pub username: String,
     pub expires: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) keep_logged_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_active_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) push: Option<crate::push::Subscription>,
+}
+impl Session {
+    pub(crate) fn offline_expires(&self) -> u64 {
+        self.expires
+            .min(super::now() + u64::from(super::BROWSER_SESSION_SECONDS))
+    }
 }
 #[derive(Clone, Serialize)]
 pub struct RoomView {

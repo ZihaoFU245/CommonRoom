@@ -78,7 +78,7 @@ service/
 SQLite may also have `chat.sqlite-wal` and `chat.sqlite-shm`; copy the whole
 folder, never just the database while it is running. The stored format uses
 portable SQLite and JSON, with no machine-specific paths or secrets outside
-the data folder. Only one process can use a folder at once. This binary opens the v21 schema shipped in `release-0.2.1`. Browser login sessions keep their original 12-hour expiry across
+the data folder. Only one process can use a folder at once. This binary opens the v21 schema shipped in `release-0.2.1`. Browser login sessions keep their stored expiry across
 restart and moving the folder. Accounts, roles, memberships, message timestamps and
 IDs remain the same. Proxy certificates, DNS, and OS-specific binaries are
 deployment infrastructure and must be supplied on the destination.

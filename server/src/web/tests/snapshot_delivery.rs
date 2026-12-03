@@ -271,7 +271,7 @@ async fn browser_json_revalidates_only_after_current_access_checks() {
             assert_eq!(initial.headers()["x-chat-client-metrics"], "25, 2");
             assert_eq!(
                 initial.headers()[header::ACCESS_CONTROL_EXPOSE_HEADERS],
-                "X-Chat-Client-Metrics, X-Chat-Session-Expires"
+                "X-Chat-Client-Metrics, X-Chat-Session-Expires, X-Chat-Session-Id"
             );
             assert!(
                 initial.headers()["x-chat-session-expires"]

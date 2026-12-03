@@ -1,4 +1,5 @@
 mod accounts;
+pub(crate) use accounts::BROWSER_SESSION_SECONDS;
 mod auth_events;
 pub(crate) mod invites;
 pub(crate) use auth_events::{AuthEvent, AuthOutcome};
@@ -28,6 +29,7 @@ mod read_position;
 mod session_write;
 pub(crate) use read_position::CursorWrite;
 pub(crate) use session_write::AuthStore;
+pub(crate) use session_write::browser_session_id;
 mod history;
 mod history_write;
 pub(crate) mod media;

@@ -224,6 +224,65 @@
   color: var(--accent-label);
 }
 
+.security-settings {
+  display: grid;
+  gap: 20px;
+}
+.security-settings-heading {
+  margin: 0 0 6px;
+  padding-inline: 12px;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.security-settings-rows {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+.signed-in-device-list {
+  list-style: none;
+}
+.signed-in-device-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-block-size: 52px;
+  padding: 6px 12px;
+  border-block-end: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.signed-in-device-row .account-setting-action {
+  min-block-size: 44px;
+}
+.signed-in-device-row .signed-in-device-sign-out {
+  position: relative;
+  min-block-size: 32px;
+  padding: 4px 8px;
+  font-size: 0.875rem;
+}
+@media (any-pointer: coarse) {
+  .signed-in-device-sign-out::after {
+    position: absolute;
+    inset: -6px 0;
+    content: "";
+  }
+}
+.security-settings-feedback {
+  margin: 8px 12px 0;
+  font-size: 0.875rem;
+}
+.device-revoke-dialog:modal {
+  overscroll-behavior: contain;
+}
+.device-revoke-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 .send-button {
   border-radius: 50%;
 }
@@ -261,12 +320,20 @@
   font-size: 0.875rem;
 }
 .notification-device .notification-device-action {
-  grid-area: 1 / 2 / span 2;
   align-self: center;
   margin: 0;
   min-block-size: 28px;
   padding: 3px 9px;
   border-radius: 6px;
+}
+.notification-device-feedback {
+  margin: 3px 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.notification-device-feedback[role="alert"] {
+  color: var(--danger);
 }
 .notification-restore {
   align-self: flex-start;
@@ -455,6 +522,17 @@
   padding: 8px 12px;
   border-block-end: 1px solid var(--line);
   border-radius: 0;
+}
+.security-settings-rows > :last-child {
+  border-block-end: 0;
+}
+.security-settings-rows > .profile-toggle-row:first-child {
+  border-start-start-radius: 9px;
+  border-start-end-radius: 9px;
+}
+.security-settings-rows > .profile-toggle-row:last-child {
+  border-end-start-radius: 9px;
+  border-end-end-radius: 9px;
 }
 .profile-toggle-copy {
   display: grid;

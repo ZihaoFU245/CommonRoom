@@ -7,6 +7,7 @@ interface OfflineAccount {
   account: string;
   expires: number;
   generation: string;
+  sessionId?: string | undefined;
   policy: number;
   instance?: string | undefined;
   revision: number;
@@ -14,9 +15,16 @@ interface OfflineAccount {
 
 let opening: Promise<IDBDatabase> | undefined;
 let current:
-  | Pick<OfflineAccount, "server" | "account" | "expires" | "generation">
+  | Pick<
+      OfflineAccount,
+      "server" | "account" | "expires" | "generation" | "sessionId"
+    >
   | undefined;
 let revision = 0;
+
+export function offlineAccountRevision() {
+  return revision;
+}
 
 function database() {
   opening ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -107,7 +115,7 @@ function putSnapshot(
   store: IDBObjectStore,
   session: Pick<
     OfflineAccount,
-    "server" | "account" | "expires" | "generation"
+    "server" | "account" | "expires" | "generation" | "sessionId"
   >,
   snapshot: Snapshot,
 ) {
@@ -128,25 +136,35 @@ export async function beginOfflineAccount(
   server: string,
   snapshot: Snapshot,
   expires: number,
+  sessionId?: string,
+  attempt = revision,
 ) {
-  if (!Number.isSafeInteger(expires) || expires <= Date.now()) return;
-  const attempt = revision;
+  if (
+    attempt !== revision ||
+    !Number.isSafeInteger(expires) ||
+    expires <= Date.now()
+  )
+    return;
   const account = snapshot.account_access.id;
   const session = await access("readwrite", (previous, store) => {
     if (attempt !== revision) return;
     const same =
       previous?.server === server &&
       previous.account === account &&
-      previous.expires === expires;
+      (sessionId
+        ? previous.sessionId === sessionId
+        : previous.expires === expires);
     const generation = same ? previous.generation : crypto.randomUUID();
     if (!same) clearResources(store, scope());
-    const next = { server, account, expires, generation };
+    const next = { server, account, expires, generation, sessionId };
     if (
       !same ||
       previous.instance !== snapshot.sync?.instance ||
       previous.revision <= (snapshot.sync?.revision ?? 0)
     )
       putSnapshot(store, next, snapshot);
+    else if (previous.expires !== expires)
+      store.put({ ...previous, expires }, scope());
     return next;
   });
   if (attempt === revision) current = session;
@@ -169,6 +187,35 @@ export async function offlineAccountDeadline(server: string) {
   );
 }
 
+export async function updateOfflineAccountExpiry(
+  server: string,
+  account: string,
+  sessionId: string,
+  expires: number,
+) {
+  const attempt = revision;
+  const updated = await access("readwrite", (saved, store) => {
+    if (
+      attempt !== revision ||
+      saved?.sessionId !== sessionId ||
+      saved.server !== server ||
+      saved.account !== account
+    )
+      return;
+    if (saved.expires !== expires) store.put({ ...saved, expires }, scope());
+    if (current?.generation === saved.generation && current.expires === expires)
+      return;
+    return {
+      server,
+      account,
+      sessionId,
+      expires,
+      generation: saved.generation,
+    };
+  });
+  if (updated && attempt === revision) current = updated;
+}
+
 export async function saveOfflineSnapshot(server: string, snapshot: Snapshot) {
   const session = current;
   if (
@@ -187,11 +234,19 @@ export async function saveOfflineSnapshot(server: string, snapshot: Snapshot) {
   });
 }
 
-export async function clearOfflineAccount(server: string) {
+export async function clearOfflineAccount(server: string, account?: string) {
+  const matches = (entry: typeof current) =>
+    entry?.server === server &&
+    (account === undefined || entry.account === account);
+  const generation =
+    account !== undefined && matches(current) ? current?.generation : undefined;
   revision++;
-  if (current?.server === server) current = undefined;
+  if (matches(current)) current = undefined;
   await access("readwrite", (previous, store) => {
-    if (previous?.server === server) {
+    if (
+      matches(previous) &&
+      (generation === undefined || previous?.generation === generation)
+    ) {
       store.delete(scope());
       clearResources(store, scope());
     }

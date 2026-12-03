@@ -211,7 +211,7 @@ substring to isolate a cold-browser scenario, for example
 disables the network and HTTP cache, cold-launches the production service worker's
 cached app, and verifies older loaded messages, a cached image and recent
 media list, an unsent draft, reconnection, and no private offline view after
-sign-out.
+the browser observes remote sign-out.
 `rtk pnpm --dir web test:browser --remote-server http --built` builds the debug
 bundle and runs a real non-loopback HTTP UI/API/storage fixture with
 `production=false`. Chrome must expose neither service workers nor `randomUUID`.
