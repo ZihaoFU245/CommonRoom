@@ -207,6 +207,11 @@ installed Chrome/Chromium are required. All processes and temporary files are
 cleaned up on completion. Pass a test-name
 substring to isolate a cold-browser scenario, for example
 `rtk pnpm --dir web test:browser 'history navigation starts unread'`.
+`rtk pnpm --dir web test:browser --remote-server same-origin --built --offline-pwa`
+disables the network and HTTP cache, cold-launches the production service worker's
+cached app, and verifies older loaded messages, a cached image and recent
+media list, an unsent draft, reconnection, and no private offline view after
+sign-out.
 `rtk pnpm --dir web test:browser --remote-server http --built` builds the debug
 bundle and runs a real non-loopback HTTP UI/API/storage fixture with
 `production=false`. Chrome must expose neither service workers nor `randomUUID`.

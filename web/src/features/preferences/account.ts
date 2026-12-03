@@ -261,6 +261,7 @@ export async function connectPreferences(
   initial?: PreferenceState,
   background = false,
   imported: Record<string, string> = {},
+  seedMissing = true,
 ): Promise<PreferenceState> {
   disconnectPreferences();
   const attempt = generation;
@@ -289,7 +290,8 @@ export async function connectPreferences(
   };
   const needsSeed =
     !initial ||
-    Object.keys(local).some((key) => !Object.hasOwn(initial.values, key));
+    (seedMissing &&
+      Object.keys(local).some((key) => !Object.hasOwn(initial.values, key)));
   const seedInBackground = background && initial !== undefined && needsSeed;
   const state =
     initial && (!needsSeed || seedInBackground) ? initial : await seed();

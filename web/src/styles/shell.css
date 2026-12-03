@@ -717,6 +717,20 @@
 .profile .signout {
   color: var(--muted);
 }
+.settings-toggle {
+  position: relative;
+}
+.settings-toggle[data-update-unread]::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--accent-indicator, var(--accent));
+  box-shadow: 0 0 0 2px var(--paper);
+}
 .signout {
   flex-shrink: 0;
   width: 36px;
@@ -784,18 +798,17 @@
 }
 
 .connection {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 0.71429rem;
-  color: var(--muted);
-  white-space: nowrap;
 }
 .connection i {
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: var(--offline);
+  background: var(--connection-offline);
+}
+.connection:is(.connecting, .reconnecting) i {
+  background: var(--connection-pending);
 }
 .connection.online i {
   background: var(--online);
@@ -1010,10 +1023,6 @@
 
   .header-actions {
     gap: 10px;
-  }
-  .connection {
-    font-size: 0;
-    gap: 0;
   }
   .connection i {
     width: 7px;

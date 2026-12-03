@@ -8,14 +8,15 @@ All paths are relative to the configured `base_url`. Nginx serves web assets and
 | `POST /api/login` | `{username,password}` | `{ok:true}` and HttpOnly session cookie |
 | `POST /api/logout` | `{}` | `{ok:true}` and cleared cookie |
 | `GET /api/session` | Cookie credential | `{ok:true}` or 401; lightweight reconnect authentication |
+| `GET /api/version` | Cookie credential | `{server_version,server_commit,ui_build}`; `ui_build` is null when the deployed UI fingerprint is unavailable |
 | `POST /api/account` | Cookie credential | Self-service username or password update |
 | `GET /api/me?room=...` | Session cookie, optional preferred room view and `colors=0|1` | Authorized `Snapshot` with the preferred visible tail prioritized |
 | `GET /api/history?view=...` | View + sequence cursors/range + limit | `{view,messages,revision,has_before,has_after,name_colors}` |
 | `POST /api/read` | `{view,through}` | `{ok:true}`; targeted read update if cursor advanced |
 | `POST /api/displayname` | `{value:string|null,room?:string|null}` | `{ok:true,sync}`; self only; omit room for global default; stable room ID requires own/any displayname permission |
 | `POST /api/preferences` | `{values:{key:string|null},initialize?:boolean,reset_notification_filters?:boolean,pin_contact?:string}` | `{values,sync}`; validated own-account settings; initialization fills only absent keys, normal updates patch/unset; reset requires empty values and clears account filter overrides and bot-filter preferences; private metadata notice after commit |
-| `GET /api/notifications/push` | — | `{public_key:string|null,installed:boolean}` for the current browser session |
-| `POST /api/notifications/push` | `{subscription:{endpoint,keys:{p256dh,auth}}|null}` | `{ok:true}`; attach or remove the current browser session's Web Push subscription |
+| `GET /api/notifications/push` | — | `{public_key:string|null,installed:boolean,subscription_id:string|null}` for the current browser session |
+| `POST /api/notifications/push` | `{subscription:{endpoint,keys:{p256dh,auth},scope?}|null}` | `{ok:true}`; attach or remove the current browser session's Web Push subscription |
 | `POST /api/color` | `{color,room?}` (palette name or `null`; stable room ID or `null` for `@global`) | `{ok:true}`; own account only; root needs no color grant, room requires `w:account.color.own` or `w:account.color.any`; metadata notice on change |
 | `GET /api/bot-commands?after=...` | Session cookie | `{conversations,next}`; up to 32 entries, 512 KiB target; follow `next` with `after` |
 | `GET /api/bot-commands?conversation_id=...` | Session cookie; current read/send/member access | Cached `{conversation_id,bots:[{account_id,username,commands}]}` |
@@ -185,9 +186,8 @@ of the form `#message-<id>:<sequence>[:<offset>]`. The optional UTF-16 text offs
 distinguishes repeated excerpts in the rendered source. The browser resolves
 the links in the current conversation and highlights the matching excerpt.
 The excerpts are plain text snapshots of selected rendered text. The browser
-labels these excerpts as sender-supplied and renders their claimed author as
-plain text. The server populates the top-level `reply` field for whole-message
-replies.
+renders the author from the Markdown link as plain text in the reply header.
+The server populates the top-level `reply` field for whole-message replies.
 The optional `mention_all` boolean marks an authorized room-wide mention.
 Individual targets stay in `mentions`.
 Optional `from_bot` and `mentions_bot` booleans record registered bot
@@ -769,10 +769,14 @@ and room read access. Clients evict the previous image when the reference change
 Browser engine failures include `error`, `code` and `retryable` fields. Typed domain, snapshot, media,
 avatar, session and history operations distinguish `invalid_request` (400),
 `not_found` (404), `forbidden` (403), `conflict` (409), `unavailable` (503) and
-`internal` (500). Conflict and unavailable responses allow retry. Private object
+`internal` (500). `overloaded` and `ordering_busy` return retryable 503.
+`restart_required` and `push_disabled` return 503 with `retryable:false`.
+Conflict and general unavailable responses allow retry. Private object
 lookups conceal access failures as not found while preserving unavailable errors.
 Production deployments at `/` use `__Host-chat_session`; other deployments use
 `chat_session`. Requests with duplicate selected session cookies do not authenticate.
+Successful `GET /api/me` and its 304 revalidations advertise
+`X-Chat-Session-Expires` in Unix seconds for the browser's offline viewer.
 
 Native v1 bot commands preserve domain failure classes: invalid arguments return
 400, denied authority returns 403, conflicting state returns 409, and persistence

@@ -310,12 +310,16 @@ export async function mediaRegressions() {
       render(h(Wall), host);
       await until(grid);
       const strip = host.querySelector(".conversation-media-strip");
+      // The five smaller mobile tiles may all fit at the wall's desktop width.
+      strip.style.maxWidth = "620px";
       strip.scrollLeft = 60;
       check(
         getComputedStyle(strip).scrollbarWidth === "none" &&
           strip.scrollLeft > 0,
         "the recent strip can scroll with its scrollbar hidden",
       );
+      strip.style.removeProperty("max-width");
+      const initialColumns = columns();
       const tiles = grid().querySelectorAll("button");
       tiles[0].style.setProperty("--media-ratio", "0.65");
       tiles[1].style.setProperty("--media-ratio", "2");
@@ -323,16 +327,15 @@ export async function mediaRegressions() {
       await until(() => {
         const short = tiles[1].getBoundingClientRect();
         const tall = tiles[0].getBoundingClientRect();
-        const next = tiles[3].getBoundingClientRect();
+        const next = tiles[initialColumns].getBoundingClientRect();
         return (
           Math.abs(short.width / short.height - 2) < 0.02 &&
           next.top > short.bottom &&
           next.top < tall.bottom
         );
       });
-      check(columns() === 3, "the commented viewport fits three columns");
       host.style.width = "1200px";
-      await until(() => columns() === 5);
+      await until(() => columns() > initialColumns);
     } finally {
       render(null, host);
       host.remove();

@@ -271,7 +271,14 @@ async fn browser_json_revalidates_only_after_current_access_checks() {
             assert_eq!(initial.headers()["x-chat-client-metrics"], "25, 2");
             assert_eq!(
                 initial.headers()[header::ACCESS_CONTROL_EXPOSE_HEADERS],
-                "X-Chat-Client-Metrics"
+                "X-Chat-Client-Metrics, X-Chat-Session-Expires"
+            );
+            assert!(
+                initial.headers()["x-chat-session-expires"]
+                    .to_str()
+                    .unwrap()
+                    .parse::<u64>()
+                    .is_ok_and(|seconds| seconds > 0)
             );
         } else {
             assert!(!initial.headers().contains_key("x-chat-client-metrics"));
@@ -283,6 +290,10 @@ async fn browser_json_revalidates_only_after_current_access_checks() {
         assert_eq!(validated.status(), StatusCode::NOT_MODIFIED, "{path}");
         if path == "/api/me" {
             assert_eq!(validated.headers()["x-chat-client-metrics"], "25, 2");
+            assert_eq!(
+                validated.headers()["x-chat-session-expires"],
+                initial.headers()["x-chat-session-expires"]
+            );
         }
         for name in [
             header::ETAG,

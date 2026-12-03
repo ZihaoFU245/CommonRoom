@@ -8,6 +8,8 @@ import {
 import { MediaCache } from "./features/conversation/mediaCache.ts";
 import { mediaFileUrl, mediaRequestUrl } from "./api/mediaFile.ts";
 import { inlinePdf } from "./api/pdfPreview.ts";
+import { offlineShell } from "./offlineShell.ts";
+import { forgetOfflineMedia } from "./api/offlineAccount.ts";
 import {
   isPushPayload,
   notificationTagPrefix,
@@ -113,7 +115,7 @@ self.addEventListener("notificationclick", (event) => {
   );
 });
 
-const media = new MediaCache(caches);
+const media = new MediaCache(caches, undefined, self.registration.scope);
 const metricClients = new Map<
   string,
   {
@@ -217,8 +219,15 @@ self.addEventListener("message", (event) => {
           ? data.ids
           : undefined;
       media.invalidate(ids);
-      event.ports[0]?.postMessage({ ok: true });
-      event.ports[0]?.close();
+      const port = event.ports[0];
+      const cleared = ids
+        ? forgetOfflineMedia(self.registration.scope, ids)
+        : Promise.resolve();
+      event.waitUntil(
+        cleared
+          .then(() => port?.postMessage({ ok: true }))
+          .finally(() => port?.close()),
+      );
       return;
     }
     if (
@@ -259,6 +268,7 @@ self.addEventListener("message", (event) => {
     }
   }
   if (data !== "commonroom-media:claim") return;
+  event.waitUntil(shell.install().catch(() => {}));
   event.waitUntil(
     (async () => {
       await self.clients.claim();
@@ -267,11 +277,22 @@ self.addEventListener("message", (event) => {
     })(),
   );
 });
+const shell = offlineShell(self.registration.scope, caches);
 self.addEventListener("install", (event) =>
-  event.waitUntil(self.skipWaiting()),
+  event.waitUntil(
+    shell
+      .install()
+      .catch(() => {})
+      .then(() => self.skipWaiting()),
+  ),
 );
 self.addEventListener("activate", (event) =>
-  event.waitUntil(self.clients.claim()),
+  event.waitUntil(
+    shell
+      .activate()
+      .catch(() => {})
+      .then(() => self.clients.claim()),
+  ),
 );
 self.addEventListener("fetch", (event) => {
   const url = mediaRequestUrl(event.request, self.registration.scope);
@@ -289,5 +310,10 @@ self.addEventListener("fetch", (event) => {
         : undefined,
     );
     event.respondWith(pdf ? response.then(inlinePdf) : response);
+  } else {
+    const response = shell.respond(event.request, (work) =>
+      event.waitUntil(work),
+    );
+    if (response) event.respondWith(response);
   }
 });

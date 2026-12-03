@@ -7,6 +7,7 @@ import {
 } from "../../api/mediaFile.ts";
 import { requestAbort } from "../../api/requestAbort.ts";
 import { promiseWithResolvers } from "../../api/promiseWithResolvers.ts";
+import { NetworkError } from "../../api/networkError.ts";
 
 export interface FileInfo {
   media_id: string;
@@ -251,7 +252,14 @@ export class MediaAccess {
               })),
             }),
           },
-        );
+        ).catch((error: unknown) => {
+          if (
+            error instanceof TypeError ||
+            (error instanceof DOMException && error.name === "TimeoutError")
+          )
+            throw new NetworkError(error);
+          throw error;
+        });
         if (response.status === 409 && attempt === 0) {
           await response.body?.cancel();
           cancellation.signal.throwIfAborted();

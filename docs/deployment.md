@@ -70,6 +70,13 @@ The binary and UI can ship independently when their protocol versions match; a r
 build pairs them. Static files come from Nginx, so the server does not need Node or
 pnpm installed.
 
+The authenticated `GET /api/version` endpoint reads the UI build fingerprint
+from `dist/index.html` under the server's working directory. When Nginx serves
+the UI from a different directory, set `CHAT_UI_INDEX` to the absolute path of
+the same deployed index and give the server read access. Deploy the build
+assets before publishing its index. The UI checks for updates when it uses its
+own deployment URL as the API base.
+
 ## Install and first start
 
 Create the install directory and extract the UI archive there:
@@ -801,22 +808,44 @@ Chromium builds that use the legacy staging push service also need outbound
 HTTPS to `jmt17.google.com`.
 Serve the UI and its worker over HTTPS. The existing API proxy also serves the
 notification subscription route, and the static UI includes the web app manifest.
+Validate the VAPID private key and subject in staging before restarting a
+deployment. A configured key with an invalid or missing subject prevents startup.
 
 Opt in under Settings → Notifications on each device. In Safari on macOS and
 Chrome on Android, open CommonRoom over HTTPS and choose Install. On iOS and
 iPadOS 16.4 or later, add CommonRoom to the Home Screen, then open it from its
 icon and choose Install. The Install button requests browser permission.
-If the browser and server disagree about the subscription, choose Uninstall to
-clear it, then choose Install to create a fresh subscription.
+If the browser already has a subscription for this key, choose Enable to attach
+it to the current session. A failed save can be retried without a new permission
+request. Replacing the VAPID key still requires removing the old subscription
+before installing again. Safari can use Declarative Web Push when its window
+PushManager is available. Chrome uses the service-worker subscription.
 
 Subscriptions follow the browser session and stop delivering on logout, expiry,
-or revocation. Browser sessions expire after 12 hours. Sign in and install again
+or revocation. Browser sessions expire after 12 hours. Sign in and enable again
 to resume delivery after expiry.
 The server routes new messages to Web Push when the subscribed session has no
 connected chat tab. Delivery is best effort with a two-minute lifetime and an
 in-memory queue. For each delivery the server checks that the message still
 exists before sending its preview. Graceful and abrupt restarts can discard
 queued alerts.
+
+## Offline web app
+
+After an online visit, the service worker stores the versioned production
+app under its install scope. Recent messages and previously loaded history
+windows are saved separately for the current browser session and server. Media
+is readable offline once the app has cached its complete bytes and authorized
+metadata. Unopened or evicted items may need a connection. An expired file or
+session cannot be reopened from the offline cache.
+
+The connection dot is red while offline, amber while connecting or reconnecting,
+and green after chat sync is ready. The reader can stay open, and attempts to send
+or change server data surface a connection error. An offline send keeps its
+draft. The app reconnects when the network returns. Signing out clears access to
+the saved session and its history.
+Avoid using a shared browser profile for accounts that should have separate
+local copies.
 
 ## External agent workers
 
@@ -846,8 +875,11 @@ The offline transfer always maps HEAD SQLite to current PostgreSQL and leaves
 the SQLite source unchanged. Back up the
 database and object store consistently before replacing a deployment ([Data](data.md)).
 
-Stop the old process before starting the new one; only one process may use a data
-folder. Replace the binary and UI assets, then start the new version and run the
+For 0.3.2 to 0.4, stop the old process before starting the new one. Only one
+process may use a data folder. Deploy the new binary and UI together and retain
+the previous content-hashed assets through the rollout so already-open tabs can
+still load their old chunks. Revalidate HTML and the stable worker URL. Keep the
+pre-upgrade backup as the rollback baseline, then start the new version and run the
 [post-deploy checks](#post-deploy-checks).
 
 Hard ceilings remain 256 users, 1,024 rooms, and 1,000,000 retained messages; plan

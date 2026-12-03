@@ -2,14 +2,18 @@
 use crate::{engine::EngineError, web::App};
 use axum::http::{Request, Uri, header};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use futures_util::{StreamExt, stream};
+use futures_util::{
+    StreamExt,
+    stream::{self, FuturesUnordered},
+};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use web_push_native::{
     Auth, WebPushBuilder,
     jwt_simple::algorithms::{ECDSAP256PublicKeyLike, ES256KeyPair},
@@ -25,6 +29,8 @@ const VAPID_REFRESH: Duration = Duration::from_secs(11 * 60 * 60);
 pub(crate) struct Subscription {
     pub(crate) endpoint: String,
     keys: Keys,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scope: Option<url::Url>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +42,31 @@ struct Keys {
 impl Subscription {
     pub(crate) fn valid(&self) -> bool {
         self.builder().is_some()
+    }
+
+    pub(crate) fn fingerprint(&self) -> String {
+        let mut digest = Sha256::new();
+        digest.update(self.endpoint.as_bytes());
+        digest.update([0]);
+        digest.update(self.keys.p256dh.as_bytes());
+        digest.update([0]);
+        digest.update(self.keys.auth.as_bytes());
+        URL_SAFE_NO_PAD.encode(digest.finalize())
+    }
+
+    pub(crate) fn valid_scope(&self, origin: Option<&str>) -> bool {
+        self.scope.as_ref().is_none_or(|scope| {
+            scope.as_str().len() <= 1024
+                && (scope.scheme() == "https"
+                    || (scope.scheme() == "http"
+                        && matches!(scope.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
+                && scope.username().is_empty()
+                && scope.password().is_none()
+                && scope.path().ends_with('/')
+                && scope.query().is_none()
+                && scope.fragment().is_none()
+                && origin.is_some_and(|origin| scope.origin().ascii_serialization() == origin)
+        })
     }
 
     fn builder(&self) -> Option<WebPushBuilder> {
@@ -252,6 +283,7 @@ impl Sender {
         builder: WebPushBuilder,
         event: &Event,
         view: String,
+        scope: Option<&url::Url>,
     ) -> Option<Request<Vec<u8>>> {
         let remaining = TTL.saturating_sub(event.queued.elapsed());
         if remaining.as_secs() == 0 {
@@ -262,14 +294,31 @@ impl Sender {
         } else {
             format!("{} · #{view}", event.author_name)
         };
-        let payload = serde_json::json!({
+        let body = event.preview();
+        let mut payload = serde_json::json!({
             "id": event.id,
             "view": view,
             "title": title,
-            "body": event.preview(),
-        })
-        .to_string();
-        let mut request = builder.with_valid_duration(remaining).build(payload).ok()?;
+            "body": body,
+        });
+        if let Some(scope) = scope {
+            let mut navigate = scope.clone();
+            let hash = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("room", &view)
+                .finish();
+            navigate.set_fragment(Some(&hash));
+            payload["web_push"] = 8030.into();
+            payload["notification"] = serde_json::json!({
+                "title": title,
+                "body": if body.is_empty() { "New message" } else { &body },
+                "navigate": navigate.as_str(),
+                "tag": format!("commonroom-push:{}", event.id),
+            });
+        }
+        let mut request = builder
+            .with_valid_duration(remaining)
+            .build(payload.to_string())
+            .ok()?;
         let authorization = self.authorization(request.uri())?;
         request
             .headers_mut()
@@ -281,7 +330,7 @@ impl Sender {
         let Some(builder) = subscription.builder() else {
             return true;
         };
-        let Some(request) = self.request(builder, event, view) else {
+        let Some(request) = self.request(builder, event, view, subscription.scope.as_ref()) else {
             tracing::warn!("Could not prepare a Web Push notification");
             return false;
         };
@@ -312,6 +361,8 @@ impl Sender {
 
 pub(crate) fn start(app: App, sender: Sender, mut events: mpsc::Receiver<Arc<Event>>) {
     tokio::spawn(async move {
+        let permits = Semaphore::new(8);
+        let mut active = FuturesUnordered::new();
         loop {
             let notified = app.shutdown.notified();
             tokio::pin!(notified);
@@ -319,27 +370,79 @@ pub(crate) fn start(app: App, sender: Sender, mut events: mpsc::Receiver<Arc<Eve
             if app.stopping.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
             }
-            let event = tokio::select! {
-                _ = &mut notified => break,
-                event = events.recv() => event,
-            };
-            let Some(event) = event else { break };
-            if event.expired() {
-                continue;
-            }
-            let Ok(sessions) = app
-                .inspect_engine(|engine, _| Ok::<_, EngineError>(engine.push_sessions()))
-                .await
-            else {
-                continue;
-            };
             tokio::select! {
                 _ = &mut notified => break,
-                _ = stream::iter(sessions)
-                    .for_each_concurrent(8, |digest| deliver(&app, &sender, event.clone(), digest)) => {}
+                Some(()) = active.next(), if !active.is_empty() => {},
+                event = events.recv(), if active.len() < 4 => {
+                    let Some(event) = event else { break };
+                    if !event.expired() {
+                        active.push(dispatch_event(&app, &sender, &permits, event));
+                    }
+                }
             }
         }
     });
+}
+
+async fn dispatch_event(app: &App, sender: &Sender, permits: &Semaphore, event: Arc<Event>) {
+    let candidate = event.clone();
+    let Ok((sessions, history)) = app
+        .inspect_engine(move |engine, _| {
+            Ok::<_, EngineError>((
+                engine.push_sessions(&candidate),
+                engine.history_store().clone(),
+            ))
+        })
+        .await
+    else {
+        return;
+    };
+    let existence = tokio::sync::Mutex::new(None);
+    stream::iter(sessions)
+        .for_each_concurrent(4, |digest| {
+            let event = &event;
+            let history = &history;
+            let existence = &existence;
+            async move {
+                let Ok(_permit) = permits.acquire().await else {
+                    return;
+                };
+                if event.expired() || !message_exists(history, event, existence).await {
+                    return;
+                }
+                let Some((subscription, view)) = delivery_target(app, event, &digest).await else {
+                    return;
+                };
+                if sender.send(&subscription, event, view).await
+                    && let Err(error) =
+                        crate::web::notifications::clear_gone(app, digest, subscription).await
+                {
+                    tracing::warn!(%error, "Could not remove an expired Web Push subscription");
+                }
+            }
+        })
+        .await;
+}
+
+async fn message_exists(
+    history: &crate::engine::HistoryStore,
+    event: &Event,
+    existence: &tokio::sync::Mutex<Option<(Instant, bool)>>,
+) -> bool {
+    let mut checked = existence.lock().await;
+    if let Some((at, exists)) = *checked
+        && at.elapsed() < Duration::from_millis(250)
+    {
+        return exists;
+    }
+    // Concurrent recipients share the lookup. Later waves recheck after delays.
+    let at = Instant::now();
+    let exists = history
+        .contains_sequence_async(&event.conversation, event.sequence)
+        .await
+        .unwrap_or(false);
+    *checked = Some((at, exists));
+    exists
 }
 
 async fn delivery_target(
@@ -347,38 +450,11 @@ async fn delivery_target(
     event: &Arc<Event>,
     digest: &str,
 ) -> Option<(Subscription, String)> {
-    let (delivery, history) = app
-        .inspect_engine({
-            let event = event.clone();
-            let digest = digest.to_owned();
-            move |engine, _| {
-                Ok::<_, EngineError>(
-                    engine
-                        .push_delivery(&digest, &event)
-                        .map(|delivery| (delivery, engine.history_store().clone())),
-                )
-            }
-        })
-        .await
-        .ok()??;
-    // History can change while the event waits for the sender. Check the
-    // indexed message sequence in storage before handing content to a provider.
-    history
-        .contains_sequence_async(&event.conversation, event.sequence)
+    let event = event.clone();
+    let digest = digest.to_owned();
+    app.inspect_engine(move |engine, _| Ok::<_, EngineError>(engine.push_delivery(&digest, &event)))
         .await
         .ok()?
-        .then_some(delivery)
-}
-
-async fn deliver(app: &App, sender: &Sender, event: Arc<Event>, digest: String) {
-    let Some((subscription, view)) = delivery_target(app, &event, &digest).await else {
-        return;
-    };
-    if sender.send(&subscription, &event, view).await
-        && let Err(error) = crate::web::notifications::clear_gone(app, digest, subscription).await
-    {
-        tracing::warn!(%error, "Could not remove an expired Web Push subscription");
-    }
 }
 
 #[cfg(test)]
@@ -407,6 +483,7 @@ mod tests {
         }
         let subscription = Subscription {
             endpoint: "https://web.push.apple.com/test".into(),
+            scope: None,
             keys: Keys {
                 p256dh: String::new(),
                 auth: String::new(),
@@ -435,7 +512,8 @@ mod tests {
                 &format!("/retract {}", event.id),
             )
             .unwrap();
-        assert!(delivery_target(&app, &event, &digest).await.is_none());
+        let history = app.engine_read().unwrap().history_store().clone();
+        assert!(!message_exists(&history, &event, &tokio::sync::Mutex::new(None)).await);
     }
 
     #[test]
@@ -450,6 +528,7 @@ mod tests {
         let ua_auth = [3; 16];
         let mut subscription = Subscription {
             endpoint: "https://web.push.apple.com/test".into(),
+            scope: None,
             keys: Keys {
                 p256dh: URL_SAFE_NO_PAD.encode(private.public_key().to_encoded_point(false)),
                 auth: URL_SAFE_NO_PAD.encode(ua_auth),
@@ -472,7 +551,12 @@ mod tests {
             queued: Instant::now(),
         };
         let first = sender
-            .request(subscription.builder().unwrap(), &event, "lobby".into())
+            .request(
+                subscription.builder().unwrap(),
+                &event,
+                "lobby".into(),
+                None,
+            )
             .unwrap();
         let auth = first.headers()[header::AUTHORIZATION].clone();
         assert!(
@@ -496,13 +580,36 @@ mod tests {
         );
 
         subscription.endpoint = "https://web.push.apple.com/another-endpoint".into();
+        subscription.scope = Some("https://chat.example/commonroom/".parse().unwrap());
+        assert!(subscription.valid_scope(Some("https://chat.example")));
+        assert!(!subscription.valid_scope(Some("https://other.example")));
         let same = sender
-            .request(subscription.builder().unwrap(), &event, "other".into())
+            .request(
+                subscription.builder().unwrap(),
+                &event,
+                "@direct:bob".into(),
+                subscription.scope.as_ref(),
+            )
             .unwrap();
         assert_eq!(same.headers()[header::AUTHORIZATION], auth);
+        let payload: serde_json::Value = serde_json::from_slice(
+            &web_push_native::decrypt(same.into_body(), &private, &Auth::from(ua_auth)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload["web_push"], 8030);
+        assert_eq!(payload["view"], "@direct:bob");
+        assert_eq!(
+            payload["notification"]["navigate"],
+            "https://chat.example/commonroom/#room=%40direct%3Abob"
+        );
         subscription.endpoint = "https://fcm.googleapis.com/test".into();
         let other = sender
-            .request(subscription.builder().unwrap(), &event, "lobby".into())
+            .request(
+                subscription.builder().unwrap(),
+                &event,
+                "lobby".into(),
+                None,
+            )
             .unwrap();
         assert_ne!(other.headers()[header::AUTHORIZATION], auth);
     }

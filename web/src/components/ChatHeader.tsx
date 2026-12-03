@@ -2,6 +2,7 @@ import { DisplayName } from "./DisplayName.tsx";
 import { OnlineUsers } from "./OnlineUsers.tsx";
 import { Avatar } from "./Avatar.tsx";
 import type { RefObject } from "preact";
+import type { ConnectionStatus } from "../hooks/useConnection.ts";
 export function ChatHeader({
   heading,
   infoButton,
@@ -25,7 +26,7 @@ export function ChatHeader({
   selected: string;
   online: string[];
   username: string;
-  status: string;
+  status: ConnectionStatus;
 }) {
   return (
     <header class="chat-header">
@@ -85,25 +86,24 @@ export function ChatHeader({
           username={username}
           connected={status === "online"}
         />
-        <span
-          class={`connection ${status}`}
-          role="status"
-          aria-label={
-            status === "online"
-              ? "Connected"
-              : status === "connecting"
-                ? "Connecting"
-                : "Reconnecting"
-          }
-        >
-          <i />
-          {status === "online"
-            ? "Connected"
-            : status === "connecting"
-              ? "Connecting"
-              : "Reconnecting"}
-        </span>
+        <ConnectionIndicator status={status} />
       </div>
     </header>
+  );
+}
+
+const connectionLabel: Record<ConnectionStatus, string> = {
+  online: "Connected",
+  connecting: "Connecting",
+  reconnecting: "Reconnecting",
+  offline: "Offline",
+};
+
+export function ConnectionIndicator({ status }: { status: ConnectionStatus }) {
+  return (
+    <span class={`connection ${status}`} role="status">
+      <i aria-hidden="true" />
+      <span class="visually-hidden">{connectionLabel[status]}</span>
+    </span>
   );
 }

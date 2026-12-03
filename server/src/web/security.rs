@@ -153,7 +153,7 @@ pub(crate) async fn security(State(app): State<App>, request: Request, next: Nex
             if advertise_metrics {
                 headers.insert(
                     header::ACCESS_CONTROL_EXPOSE_HEADERS,
-                    HeaderValue::from_static("X-Chat-Client-Metrics"),
+                    HeaderValue::from_static("X-Chat-Client-Metrics, X-Chat-Session-Expires"),
                 );
             }
             if preflight && response.status() == StatusCode::NO_CONTENT {

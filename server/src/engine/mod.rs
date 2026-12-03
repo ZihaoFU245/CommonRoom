@@ -177,7 +177,7 @@ impl Engine {
     }
     pub(crate) fn ensure_memory(&self) -> Result<(), EngineError> {
         if self.recovery_failed {
-            return Err(EngineError::Unavailable(
+            return Err(EngineError::RestartRequired(
                 "Server state recovery failed; restart the service.".into(),
             ));
         }

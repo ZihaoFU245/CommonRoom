@@ -8,6 +8,12 @@ import { sameMediaAuthority } from "../features/conversation/mediaAuthority.ts";
 import { mediaConfigCache } from "../api/mediaConfigCache.ts";
 import { invalidateMedia } from "../features/conversation/mediaInvalidation.ts";
 import { serverBaseUrl } from "../api/server.ts";
+import {
+  clearOfflineAccount,
+  offlineAccountDeadline,
+  offlineWriteSession,
+  saveOfflineSnapshot,
+} from "../api/offlineAccount.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type {
   Snapshot,
@@ -24,6 +30,10 @@ import {
 } from "../features/conversation/historyCache.ts";
 import { SocketTails } from "../features/conversation/socketTails.ts";
 import { snapshotSync, olderSnapshot } from "./sync.ts";
+
+export type ConnectionStatus =
+  "connecting" | "online" | "offline" | "reconnecting";
+
 interface Callbacks {
   onNotification?: (notification: ChatNotification) => void;
   onSnapshot: (previous: Snapshot, data: Snapshot, baseline: boolean) => void;
@@ -36,6 +46,7 @@ export function useConnection(
   initial: Snapshot,
   handlers: Callbacks,
   nameColors = false,
+  cached = false,
 ) {
   const [state, setState] = useState(initial);
   const [botCommandVersions, setBotCommandVersions] = useState(
@@ -43,14 +54,16 @@ export function useConnection(
   );
   const [botActivities, setBotActivities] = useState<BotActivity[]>([]);
   const currentState = useRef(initial);
-  const [status, setStatus] = useState<"connecting" | "online" | "offline">(
-    "connecting",
+  const [status, setStatus] = useState<ConnectionStatus>(
+    cached || navigator.onLine === false ? "offline" : "connecting",
   );
+  const disconnected = status === "offline" || status === "reconnecting";
   const socket = useRef<WebSocket | null>(null);
   const readySocket = useRef<WebSocket | null>(null);
   const callbacks = useRef(handlers);
   callbacks.current = handlers;
   const projection = useRef(nameColors);
+  const cachedStartup = useRef(cached);
   const changeProjection = useRef<(enabled: boolean) => void>(() => {});
   useEffect(() => {
     const startup = clientMetricClock();
@@ -58,9 +71,12 @@ export function useConnection(
     let stopped = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+    let saveTimer: ReturnType<typeof setTimeout> | undefined;
     let awaitingBaseline = true;
     let attempts = 0;
     let everReady = false;
+    let checkCachedSession = cachedStartup.current;
+    const base = serverBaseUrl();
     let checkpoint = currentState.current.resume
       ? currentState.current
       : undefined;
@@ -105,6 +121,21 @@ export function useConnection(
           const previous = currentState.current;
           currentState.current = data;
           setState(data);
+          if (
+            saveTimer === undefined &&
+            offlineWriteSession(base) &&
+            (data.rooms !== previous.rooms ||
+              data.direct !== previous.direct ||
+              data.unread !== previous.unread ||
+              data.preferences !== previous.preferences ||
+              data.policy_revision !== previous.policy_revision)
+          )
+            saveTimer = setTimeout(() => {
+              saveTimer = undefined;
+              saveOfflineSnapshot(base, currentState.current).catch(
+                reportApplicationError,
+              );
+            }, 500);
           callbacks.current.onSnapshot(previous, data, baseline);
         },
         handleSyncError,
@@ -128,7 +159,7 @@ export function useConnection(
       if (document.hidden) disconnectedAt = undefined;
       clearTimeout(resumeTimer);
       if (stopped || document.hidden) return;
-      if (socket.current?.readyState === WebSocket.CLOSED) {
+      if (!socket.current || socket.current.readyState === WebSocket.CLOSED) {
         clearTimeout(retry);
         connect();
       } else if (
@@ -152,13 +183,27 @@ export function useConnection(
     window.addEventListener("focus", resume);
     window.addEventListener("pageshow", resume);
     window.addEventListener("online", resume);
+    const offline = () => {
+      clearTimeout(retry);
+      clearTimeout(resumeTimer);
+      readySocket.current = null;
+      setStatus("offline");
+      socket.current?.close();
+    };
+    window.addEventListener("offline", offline);
     function connect() {
       if (stopped) return;
+      if (navigator.onLine === false) {
+        setStatus("offline");
+        return;
+      }
       clearTimeout(resumeTimer);
       sync.stop();
       sync = createSync();
       awaitingBaseline = true;
-      setStatus("connecting");
+      setStatus((previous) =>
+        previous === "connecting" ? previous : "reconnecting",
+      );
       const url = new URL("ws", serverBaseUrl());
       if (projection.current) url.searchParams.set("colors", "1");
       const offered = checkpoint?.resume;
@@ -182,6 +227,10 @@ export function useConnection(
         else if (!document.hidden)
           recordClientDuration(metric.chatReconnect, disconnectedAt);
         disconnectedAt = undefined;
+        if (checkCachedSession) {
+          checkCachedSession = false;
+          sync.refresh().catch(reportApplicationError);
+        }
       };
       socket.current = ws;
       const reconnecting = everReady;
@@ -335,10 +384,12 @@ export function useConnection(
         if (stopped || socket.current !== ws) return;
         // Authentication and the backoff run together; a slow health check must
         // not add another network round trip before the socket can reconnect.
-        retry = setTimeout(connect, Math.min(1000 * 2 ** attempts++, 15000));
-        api.session().catch((error: unknown) => {
-          if (!stopped && socket.current === ws) handleSyncError(error);
-        });
+        if (navigator.onLine !== false) {
+          retry = setTimeout(connect, Math.min(1000 * 2 ** attempts++, 15000));
+          api.session().catch((error: unknown) => {
+            if (!stopped && socket.current === ws) handleSyncError(error);
+          });
+        }
       };
       ws.onerror = () => ws.close();
     }
@@ -350,12 +401,36 @@ export function useConnection(
       window.removeEventListener("focus", resume);
       window.removeEventListener("pageshow", resume);
       window.removeEventListener("online", resume);
+      window.removeEventListener("offline", offline);
       clearTimeout(retry);
       clearTimeout(resumeTimer);
+      clearTimeout(saveTimer);
       readySocket.current = null;
       socket.current?.close();
     };
   }, []);
+  useEffect(() => {
+    if (!disconnected) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const server = serverBaseUrl();
+    offlineAccountDeadline(server)
+      .then((expires) => {
+        if (!active || expires === undefined) return;
+        timer = setTimeout(
+          () => {
+            clearOfflineAccount(server).catch(console.error);
+            callbacks.current.onLogout();
+          },
+          Math.min(2_147_483_647, Math.max(0, expires - Date.now())),
+        );
+      })
+      .catch(console.error);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [disconnected]);
   useEffect(() => {
     if (projection.current === nameColors) return;
     const change = () => changeProjection.current(nameColors);

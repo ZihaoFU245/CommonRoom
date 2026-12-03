@@ -25,12 +25,12 @@ interface PushState {
   key: Uint8Array<ArrayBuffer> | null;
   manager: PushManager | null;
   installed: boolean;
+  matches: boolean;
   subscription: PushSubscription | null;
 }
 
 async function readDeviceSubscription(signal: AbortSignal) {
-  if (!window.isSecureContext || !navigator.serviceWorker)
-    return { manager: null, subscription: null };
+  if (!window.isSecureContext) return { manager: null, subscription: null };
 
   // Push uses the active registration. Media requests also need a controller handshake.
   const deadline = requestAbort(15000, signal);
@@ -41,23 +41,108 @@ async function readDeviceSubscription(signal: AbortSignal) {
     deadline.signal.throwIfAborted();
     return await Promise.race([
       cancelled,
-      registerMediaWorker().then(async (registration) => {
+      (async () => {
+        const service = navigator.serviceWorker;
+        const declared = (window as Window & { pushManager?: PushManager })
+          .pushManager;
+        if (declared) {
+          // Prefer an existing worker subscription, including on subpath installs.
+          const current = await service
+            ?.getRegistration()
+            .catch(() => undefined);
+          const manager = current?.active && current.pushManager;
+          const subscription = await manager?.getSubscription();
+          return subscription && manager
+            ? { manager, subscription }
+            : {
+                manager: declared,
+                subscription: await declared.getSubscription(),
+              };
+        }
+        if (!service) return { manager: null, subscription: null };
+        const registration = await Promise.resolve()
+          .then(registerMediaWorker)
+          .catch((cause: unknown) => {
+            throw new Error(
+              `The notification worker could not register. ${errorMessage(cause)}`,
+              { cause },
+            );
+          });
         deadline.signal.throwIfAborted();
-        const active = registration.active
-          ? registration
-          : await navigator.serviceWorker.ready;
+        await waitForActivation(registration, deadline.signal);
         deadline.signal.throwIfAborted();
-        const manager = active.pushManager ?? null;
+        const manager = registration.pushManager ?? null;
         return {
           manager,
           subscription: (await manager?.getSubscription()) ?? null,
         };
-      }),
+      })(),
     ]);
+  } catch (error) {
+    if (deadline.signal.aborted && !signal.aborted)
+      throw new Error(
+        "The notification worker did not become ready. Reload or retry.",
+        { cause: error },
+      );
+    throw error;
   } finally {
     deadline.signal.removeEventListener("abort", abort);
     deadline.dispose();
   }
+}
+
+function waitForActivation(
+  registration: ServiceWorkerRegistration,
+  signal: AbortSignal,
+) {
+  const worker =
+    registration.active ?? registration.waiting ?? registration.installing;
+  if (!worker) throw new Error("The notification worker could not start.");
+  if (worker.state === "activated") return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    function finish(error?: Error) {
+      worker?.removeEventListener("statechange", change);
+      signal.removeEventListener("abort", abort);
+      if (error) reject(error);
+      else resolve();
+    }
+    function change() {
+      if (worker?.state === "activated") finish();
+      else if (worker?.state === "redundant")
+        finish(
+          new Error(
+            "The notification worker failed to activate. Reload or retry.",
+          ),
+        );
+    }
+    function abort() {
+      finish(new Error("The notification worker did not become ready."));
+    }
+    worker.addEventListener("statechange", change);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+    else change();
+  });
+}
+
+async function subscriptionMatches(
+  subscription: PushSubscription | null,
+  fingerprint: string | null | undefined,
+) {
+  if (!subscription || fingerprint === null) return false;
+  if (fingerprint === undefined) return true;
+  const { endpoint, keys } = subscription.toJSON();
+  if (!endpoint || !keys?.p256dh || !keys.auth) return false;
+  const bytes = new TextEncoder().encode(
+    [endpoint, keys.p256dh, keys.auth].join("\0"),
+  );
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return (
+    btoa(String.fromCharCode(...digest))
+      .replace(/\+/gu, "-")
+      .replace(/\//gu, "_")
+      .replace(/=+$/u, "") === fingerprint
+  );
 }
 
 function matchesKey(
@@ -239,6 +324,10 @@ export function NotificationSettings({
         config.public_key || config.installed
           ? await readDeviceSubscription(controller.signal)
           : { manager: null, subscription: null };
+      const matches = await subscriptionMatches(
+        device.subscription,
+        config.subscription_id,
+      );
       if (!controller.signal.aborted)
         setState({
           key: config.public_key
@@ -249,6 +338,7 @@ export function NotificationSettings({
             : null,
           ...device,
           installed: config.installed,
+          matches,
         });
     }
     load().catch((cause: unknown) => {
@@ -258,18 +348,20 @@ export function NotificationSettings({
   }, [retry]);
 
   async function install() {
-    if (!state?.manager || !state.key || state.subscription || busy) return;
+    if (!state?.manager || !state.key || incompatible || busy) return;
     setBusy("install");
     setError("");
     try {
       // Safari requires subscribe() to run directly from the Install click.
-      const subscription = await state.manager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: state.key,
-      });
+      const subscription =
+        state.subscription ??
+        (await state.manager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: state.key,
+        }));
       setState({ ...state, subscription });
       await api.installPush(subscription.toJSON());
-      setState({ ...state, installed: true, subscription });
+      setState({ ...state, installed: true, matches: true, subscription });
     } finally {
       setBusy(undefined);
     }
@@ -290,7 +382,12 @@ export function NotificationSettings({
             "Could not remove the browser subscription. Try again.",
           );
       }
-      setState({ ...state, installed: false, subscription: null });
+      setState({
+        ...state,
+        installed: false,
+        matches: false,
+        subscription: null,
+      });
     } finally {
       setBusy(undefined);
     }
@@ -299,20 +396,30 @@ export function NotificationSettings({
   const incompatible = state?.subscription
     ? !!state.key && !matchesKey(state.subscription, state.key)
     : false;
-  const repair =
-    incompatible || (state && state.installed !== !!state.subscription);
+  const reattach =
+    state?.subscription &&
+    state.key &&
+    !incompatible &&
+    (!state.installed || !state.matches);
   const remove =
-    busy === "uninstall" || state?.installed || !!state?.subscription;
+    busy === "uninstall" ||
+    incompatible ||
+    (state?.installed && state.matches) ||
+    (!!state &&
+      (!state.key || !state.manager) &&
+      (state.installed || !!state.subscription));
   const loadFailed = !state && !!error;
   const issue =
     error ||
-    (repair
+    (incompatible
       ? "Uninstall the previous subscription, then install again."
-      : state && !state.key
-        ? "Background notifications are disabled on this server."
-        : state && !state.manager
-          ? "On iPhone or iPad, use Safari’s Share menu to add CommonRoom to the Home Screen as a web app. Open it from the Home Screen, then return here to enable notifications."
-          : "");
+      : reattach
+        ? "Enable your existing browser subscription for this session."
+        : state && !state.key
+          ? "Background notifications are disabled on this server."
+          : state && !state.manager
+            ? "On iPhone or iPad, use Safari’s Share menu to add CommonRoom to the Home Screen as a web app. Open it from the Home Screen, then return here to enable notifications."
+            : "");
   return (
     <>
       <div class="notification-device">
@@ -336,10 +443,17 @@ export function NotificationSettings({
             );
           }}
         >
-          {remove ? "Uninstall" : loadFailed ? "Retry" : "Install"}
+          {remove
+            ? "Uninstall"
+            : loadFailed
+              ? "Retry"
+              : reattach
+                ? "Enable"
+                : "Install"}
         </button>
         <p class="account-summary">
-          Receive notifications while CommonRoom is in the background.
+          Receive notifications while CommonRoom is in the background. Re-enable
+          them after your session expires.
         </p>
       </div>
       {issue && (

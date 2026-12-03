@@ -5,6 +5,13 @@ import { requestAbort } from "../../api/requestAbort.ts";
 import { promiseWithResolvers } from "../../api/promiseWithResolvers.ts";
 import { MediaAccess, MediaAccessError } from "./mediaAccess.ts";
 import type { Resolution } from "./mediaAccess.ts";
+import { mediaFileUrl } from "../../api/mediaFile.ts";
+import { NetworkError } from "../../api/networkError.ts";
+import {
+  offlineMediaAccount,
+  readOfflineMedia,
+  saveOfflineMedia,
+} from "../../api/offlineAccount.ts";
 const cacheName = "commonroom-media";
 const recencyCacheName = "commonroom-media-recency";
 const byteLimit = 256 * 1024 * 1024;
@@ -185,13 +192,16 @@ export class MediaCache {
   private readonly storage: MediaCacheStorage;
   private readonly network: typeof fetch;
   private readonly access: MediaAccess;
+  private readonly offlineScope: string | undefined;
   constructor(
     storage: MediaCacheStorage,
     network: typeof fetch = (...args) => fetch(...args),
+    offlineScope?: string,
   ) {
     this.storage = storage;
     this.network = network;
     this.access = new MediaAccess(network);
+    this.offlineScope = offlineScope;
   }
   private reserve(key: string, size: number): Fill | undefined {
     if (
@@ -409,7 +419,65 @@ export class MediaCache {
     download = false,
     forceLink = false,
   ): Promise<Resolution> {
-    return this.access.load(href, forceLink, refresh, download);
+    return this.authorize(href, forceLink, refresh, download);
+  }
+  private async authorize(
+    href: string,
+    forceLink: boolean,
+    refresh: boolean,
+    download: boolean,
+    observe?: (metric: MediaMetric, started?: number) => void,
+  ): Promise<Resolution & { offline?: true }> {
+    const scope = this.offlineScope;
+    const file = scope && mediaFileUrl(href);
+    if (!scope || !file)
+      return this.access.load(href, forceLink, refresh, download, observe);
+    const key = new URL(file.url.pathname, file.url).href;
+    const grant = await offlineMediaAccount(scope, file.base);
+    try {
+      if (navigator.onLine === false) throw new NetworkError();
+      const result = await this.access.load(
+        href,
+        forceLink,
+        refresh,
+        download,
+        observe,
+      );
+      if (grant)
+        await saveOfflineMedia(
+          scope,
+          file.base,
+          key,
+          grant,
+          result.info.expired || result.info.unavailable
+            ? undefined
+            : result.info,
+        );
+      return result;
+    } catch (error) {
+      if (
+        grant &&
+        error instanceof MediaAccessError &&
+        [401, 403, 404, 410].includes(error.status)
+      )
+        await saveOfflineMedia(scope, file.base, key, grant, undefined);
+      if (!(error instanceof NetworkError)) throw error;
+      const info =
+        !forceLink && (await readOfflineMedia(scope, file.base, key));
+      if (!info)
+        throw new MediaAccessError(
+          503,
+          "This file is unavailable offline. Reconnect and try again.",
+        );
+      const refreshAt = Date.now() + 30_000;
+      return {
+        info,
+        expiresAt: refreshAt,
+        renewAt: refreshAt,
+        linkExpiresAt: 0,
+        offline: true,
+      };
+    }
   }
   private async download(
     url: URL,
@@ -436,6 +504,32 @@ export class MediaCache {
       signal,
     });
   }
+  private async repair(
+    cache: MediaCacheStore,
+    key: string,
+    token: string,
+    signal: AbortSignal,
+  ) {
+    let repair = this.retries.get(key);
+    if (repair?.token !== token) {
+      await waitForFill(this.fills.get(key)?.done ?? Promise.resolve(), signal);
+      const done = this.writes.then(() =>
+        maintain(async () => {
+          await cache.delete(key);
+          this.forget(key);
+        }),
+      );
+      this.writes = done.catch(() => {});
+      repair = { token, done };
+      this.retries.delete(key);
+      this.retries.set(key, repair);
+      if (this.retries.size > entryLimit) {
+        const oldest = this.retries.keys().next().value;
+        if (oldest !== undefined) this.retries.delete(oldest);
+      }
+    }
+    await repair.done;
+  }
   async respond(
     request: Request,
     url: URL,
@@ -449,43 +543,17 @@ export class MediaCache {
     let cached: Response | undefined;
     try {
       cache = await this.storage.open(cacheName);
-      // An explicit retry must replace potentially corrupt immutable bytes.
-      const token = url.searchParams.get("retry");
-      if (token !== null) {
-        let repair = this.retries.get(key.href);
-        if (repair?.token !== token) {
-          const target = cache;
-          await waitForFill(
-            this.fills.get(key.href)?.done ?? Promise.resolve(),
-            request.signal,
-          );
-          const done = this.writes.then(async () => {
-            await maintain(async () => {
-              await target.delete(key.href);
-              this.forget(key.href);
-            });
-          });
-          this.writes = done.catch(() => {});
-          repair = { token, done };
-          this.retries.delete(key.href);
-          this.retries.set(key.href, repair);
-          if (this.retries.size > entryLimit) {
-            const oldest = this.retries.keys().next().value;
-            if (oldest !== undefined) this.retries.delete(oldest);
-          }
-        }
-        await repair.done;
-      }
       cached = await cache.match(key.href);
     } catch {
       cache = undefined;
       cached = undefined;
       this.index = null;
     }
-    let resolution: Resolution;
+    const token = url.searchParams.get("retry");
+    let resolution: Resolution & { offline?: true };
     try {
       resolution = await waitForFill(
-        this.access.load(
+        this.authorize(
           url.href,
           !cached || cachedFile(cached) === undefined,
           false,
@@ -506,6 +574,19 @@ export class MediaCache {
       if (error instanceof MediaAccessError)
         return new Response(null, { status: error.status });
       throw error;
+    }
+    // A retry can repair persisted bytes after successful online authorization.
+    // Keep the only complete copy when the request is using an offline grant.
+    if (cache && token !== null && !resolution.offline) {
+      cached?.body?.cancel().catch(() => {});
+      cached = undefined;
+      try {
+        await this.repair(cache, key.href, token, request.signal);
+        cached = await cache.match(key.href);
+      } catch {
+        cache = undefined;
+        this.index = null;
+      }
     }
     const info = resolution.info;
     if (info.expired || info.unavailable) {
@@ -550,6 +631,7 @@ export class MediaCache {
     }
     try {
       request.signal.throwIfAborted();
+      if (resolution.offline) return new Response(null, { status: 503 });
       // Once admitted, a bounded whole-object fill survives a virtual row's
       // cancellation. Remounts wait for its persistent bytes instead of restarting.
       if (reservation) cancellation = fillCancellation(request.signal);

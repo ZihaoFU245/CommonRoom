@@ -456,12 +456,26 @@ pub(crate) async fn me(
             }
             cause => ApiError::from(cause),
         })?;
-        Ok(revalidation::response(
+        let session_headers = request_headers.clone();
+        let expires = app
+            .inspect_engine(move |engine, config| {
+                token(config, &session_headers)
+                    .and_then(|token| engine.session_expires(token))
+                    .ok_or_else(|| {
+                        error(StatusCode::UNAUTHORIZED, "Invalid or expired credential.")
+                    })
+            })
+            .await?;
+        let mut response = revalidation::response(
             &request_headers,
             Bytes::from(baseline.frame),
             baseline.etag,
             true,
-        ))
+        );
+        response
+            .headers_mut()
+            .insert("x-chat-session-expires", HeaderValue::from(expires));
+        Ok(response)
     })
     .await?
 }

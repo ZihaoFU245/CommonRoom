@@ -58,6 +58,7 @@ export async function startRemoteServer(
   wildcard = false,
   sameOrigin = false,
   plainHttp = false,
+  offlinePwa = false,
 ) {
   const work = await mkdtemp(join(tmpdir(), "commonroom-remote-browser-"));
   const servers = [];
@@ -81,6 +82,7 @@ export async function startRemoteServer(
   }
   let apiPort;
   let pauseSockets = false;
+  let online = true;
   function track(...listeners) {
     for (const server of listeners) {
       servers.push(server);
@@ -134,7 +136,12 @@ export async function startRemoteServer(
     const publicServer = (handler) =>
       plainHttp ? httpServer(handler) : httpsServer(tls, handler);
     const scheme = plainHttp ? "http" : "https";
+    const uiPath = offlinePwa ? "/commonroom/" : "/";
     const ui = publicServer((req, res) => {
+      if (!online) {
+        req.socket.destroy();
+        return;
+      }
       // Never send this isolated browser's default bootstrap to an existing dev backend.
       if (sameOrigin && req.url.startsWith("/server/")) {
         recordApi(req, res);
@@ -142,10 +149,14 @@ export async function startRemoteServer(
         if (plainHttp && !req.headers.origin && !req.headers["sec-fetch-site"])
           req.headers.origin = uiOrigin;
         proxy(apiPort, !plainHttp)(req, res);
-      } else if (req.url.startsWith("/api/")) {
+      } else if (req.url.startsWith(`${uiPath}api/`)) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "Please log in." }));
-      } else proxy(vitePort)(req, res);
+      } else {
+        if (offlinePwa && req.url.startsWith(uiPath))
+          req.url = req.url.slice(uiPath.length - 1);
+        proxy(vitePort)(req, res);
+      }
     });
     track(ui);
     const uiOrigin = `${scheme}://ui.test:${await listen(ui)}`;
@@ -414,20 +425,44 @@ export async function startRemoteServer(
     wave.writeUInt32LE(4000, 40);
     const audio = await upload(wave, "remote.wav");
     const avatar = await upload(png, "avatar.png", true);
-    socket = new WebSocket(`${direct.replace("http:", "ws:")}ws`, {
-      headers: {
-        Origin: uiOrigin,
-        Cookie: cookie,
-        "X-Forwarded-Proto": "https",
-      },
-    });
-    await once(socket, "open");
     const frames = [];
-    socket.on("message", (raw) => frames.push(JSON.parse(String(raw))));
-    await until(
-      () => frames.some((frame) => frame.kind === "snapshot"),
-      "seed snapshot",
-    );
+    async function openSeedSocket() {
+      socket?.close();
+      const start = frames.length;
+      socket = new WebSocket(`${direct.replace("http:", "ws:")}ws`, {
+        headers: {
+          Origin: uiOrigin,
+          Cookie: cookie,
+          "X-Forwarded-Proto": "https",
+        },
+      });
+      socket.on("message", (raw) => frames.push(JSON.parse(String(raw))));
+      await once(socket, "open");
+      await until(
+        () => frames.slice(start).some((frame) => frame.kind === "snapshot"),
+        "seed snapshot",
+      );
+    }
+    await openSeedSocket();
+    if (offlinePwa) {
+      for (let index = 0; index < 55; index++) {
+        if (index === 28) await openSeedSocket();
+        const id = 100 + index;
+        socket.send(
+          JSON.stringify({
+            id,
+            room: "files",
+            text: index === 0 ? "Older saved message" : `History row ${index}`,
+          }),
+        );
+        await until(
+          () => frames.some((frame) => frame.id === id),
+          "seed history",
+        );
+        const result = frames.find((frame) => frame.id === id);
+        assert.notEqual(result.kind, "error", JSON.stringify(result));
+      }
+    }
     socket.send(
       JSON.stringify({
         id: 1,
@@ -446,7 +481,7 @@ export async function startRemoteServer(
       JSON.stringify(frames),
     );
     return {
-      url: uiOrigin,
+      url: offlinePwa ? `${uiOrigin}${uiPath}` : uiOrigin,
       base,
       work,
       storageOrigin,
@@ -456,6 +491,9 @@ export async function startRemoteServer(
       apiRequests,
       pauseSockets(value) {
         pauseSockets = value;
+      },
+      setOnline(value) {
+        online = value;
       },
       sameOrigin,
       plainHttp,
@@ -484,7 +522,13 @@ export async function startRemoteServer(
   }
 }
 
-export async function runRemoteServer({ command, sessionId, fixture, events }) {
+export async function runRemoteServer({
+  command,
+  sessionId,
+  fixture,
+  events,
+  offlinePwa,
+}) {
   async function evaluate(expression) {
     const result = await command(
       "Runtime.evaluate",
@@ -546,6 +590,138 @@ export async function runRemoteServer({ command, sessionId, fixture, events }) {
     'document.querySelector(".connection")?.textContent.includes("Connected") || document.querySelector(".connection")?.classList.contains("online")',
     "cross-site WSS",
   );
+  if (offlinePwa) {
+    assert.ok(
+      await evaluate(`(() => {
+        const indicator = document.querySelector(".connection.online");
+        const dot = indicator.querySelector("i");
+        const label = indicator.querySelector(".visually-hidden");
+        return indicator.getBoundingClientRect().width === dot.getBoundingClientRect().width &&
+          getComputedStyle(label).position === "absolute";
+      })()`),
+      "the connection indicator visibly occupies only the dot",
+    );
+    const image = new URL(fixture.mediaPaths[0], fixture.base).href;
+    await wait(
+      "!!navigator.serviceWorker.controller",
+      "production worker controls the app",
+    );
+    assert.deepEqual(
+      (await command("Page.getInstallabilityErrors", {}, sessionId))
+        .installabilityErrors,
+      [],
+    );
+    const showOlder = `(() => {
+      const list = document.querySelector(".message-list");
+      list.scrollTop = 0;
+      list.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+      return list.textContent.includes("Older saved message");
+    })()`;
+    await wait(
+      `document.querySelector('.message-list img[alt="Remote image"]')?.naturalWidth === 1`,
+      "online attachment appears",
+    );
+    await wait(
+      `caches.open("commonroom-media").then(cache => cache.match(${JSON.stringify(image)})).then(Boolean)`,
+      "complete image stored",
+    );
+    await until(
+      () =>
+        fixture.apiRequests.some(
+          ({ path, status }) =>
+            path.startsWith("/server/api/history?") && status === 200,
+        ),
+      "a rendered history window was loaded beyond the startup tail",
+    );
+    await wait(showOlder, "older messages are actually loaded while online");
+    const showMedia = () =>
+      evaluate('document.querySelector(".conversation-info-trigger").click()');
+    const closeMedia = () =>
+      evaluate(
+        "document.querySelector('[aria-label=\"Close Group Info\"]').click()",
+      );
+    const recentMedia =
+      '!!document.querySelector(".conversation-media-strip li")';
+    await showMedia();
+    await wait(recentMedia, "recent media list is loaded while online");
+    await closeMedia();
+    await wait(
+      '!document.querySelector(".conversation-media-strip")',
+      "conversation info closed",
+    );
+    const network = (offline) =>
+      command(
+        "Network.emulateNetworkConditions",
+        {
+          offline,
+          latency: 0,
+          downloadThroughput: offline ? 0 : -1,
+          uploadThroughput: offline ? 0 : -1,
+        },
+        sessionId,
+      );
+    await command(
+      "Network.setCacheDisabled",
+      { cacheDisabled: true },
+      sessionId,
+    );
+    fixture.setOnline(false);
+    await network(true);
+    const cold = new URL(fixture.url);
+    cold.searchParams.set("offline-probe", "1");
+    cold.hash = "room=files";
+    await command("Page.navigate", { url: "about:blank" }, sessionId);
+    await command("Page.navigate", { url: cold.href }, sessionId);
+    await wait(
+      'document.querySelector(".connection.offline")?.textContent.includes("Offline") && document.querySelector(".message-list")?.textContent.includes("remote-note.txt")',
+      "cold offline app displays the saved conversation",
+    );
+    await wait(
+      `document.querySelector('.message-list img[alt="Remote image"]')?.naturalWidth === 1`,
+      "saved image displays when re-opening offline",
+    );
+    await wait(
+      showOlder,
+      "previously loaded history beyond the startup tail renders offline",
+    );
+    await evaluate(
+      'document.querySelector(".message-list").scrollTop = document.querySelector(".message-list").scrollHeight',
+    );
+    await evaluate(`(() => {
+      const input = document.querySelector('textarea[name="message"]');
+      input.value = 'Offline draft stays here';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await wait(
+      '!document.querySelector(".send-button").disabled',
+      "offline draft",
+    );
+    await evaluate('document.querySelector(".send-button").click()');
+    await wait(
+      'document.querySelector(".message-list").textContent.includes("You’re offline") && document.querySelector(\'textarea[name="message"]\').value === "Offline draft stays here"',
+      "offline send reports the network failure and keeps the draft",
+    );
+    await showMedia();
+    await wait(recentMedia, "saved recent media list opens offline");
+    await closeMedia();
+    fixture.setOnline(true);
+    await network(false);
+    await wait('!!document.querySelector(".connection.online")', "reconnect");
+    await evaluate('document.querySelector(".signout").click()');
+    await wait('!!document.querySelector(".login-card")', "online sign out");
+    fixture.setOnline(false);
+    await network(true);
+    await command("Page.navigate", { url: "about:blank" }, sessionId);
+    await command("Page.navigate", { url: cold.href }, sessionId);
+    await wait(
+      '!!document.querySelector(".loading [role=alert]") && !document.querySelector(".chat-shell")',
+      "signed-out launch cannot restore private data",
+    );
+    console.log(
+      "PASS production PWA opens cached chats and media offline, preserves drafts, reconnects and clears offline access on sign out",
+    );
+    return;
+  }
   if (fixture.plainHttp) {
     await wait(
       "window.clientMetricBatches.length > 0",

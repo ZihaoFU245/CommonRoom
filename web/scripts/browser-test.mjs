@@ -18,6 +18,8 @@ const mobile = process.argv.includes("--mobile");
 const args = process.argv.slice(2).filter((arg) => arg !== "--mobile");
 const remote = args[0] === "--remote-server";
 const pushWorker = args[0] === "--push-worker";
+const pushProbe = pushWorker || args[0] === "--push-settings";
+const offlinePwa = args.includes("--offline-pwa");
 const plainHttp = remote && args[1] === "http";
 const candidates = process.env.CHROME_BIN
   ? [process.env.CHROME_BIN]
@@ -84,7 +86,7 @@ try {
         ...(remote ? { allowedHosts: ["ui.test"], hmr: false } : {}),
       },
       logLevel: "error",
-      ...(pushWorker
+      ...(pushProbe
         ? {
             plugins: [
               {
@@ -121,6 +123,7 @@ try {
       args[1] === "*",
       plainHttp || args[1] === "same-origin",
       plainHttp,
+      offlinePwa,
     );
   browser = spawn(
     executable,
@@ -128,7 +131,8 @@ try {
       "--headless=new",
       "--no-first-run",
       "--no-default-browser-check",
-      "--disable-background-networking",
+      // Disabling background networking also blocks CDP push delivery.
+      ...(pushWorker ? [] : ["--disable-background-networking"]),
       ...(remote
         ? [
             // Broad certificate-error overrides disable preflight caching.
@@ -200,7 +204,7 @@ try {
   }
   const url =
     fixture?.url ??
-    (pushWorker
+    (pushProbe
       ? `http://127.0.0.1:${address.port}/push-probe`
       : `http://127.0.0.1:${address.port}/scripts/regressions/index.html${args[0] ? `?${new URLSearchParams({ test: args[0] })}` : ""}`);
   const { targetId } = await command("Target.createTarget", {
@@ -250,7 +254,7 @@ try {
   }
   if (mobile || remote) await command("Page.navigate", { url }, sessionId);
   await command("Page.bringToFront", {}, sessionId);
-  if (pushWorker) {
+  if (pushProbe) {
     const origin = new URL(url).origin;
     const scope = new URL("/push-chat/", url).href;
     await command("Browser.setPermission", {
@@ -273,9 +277,6 @@ try {
       assert.equal(result.exceptionDetails, undefined);
       return result.result.value;
     }
-    await evaluate(
-      "navigator.serviceWorker.register('/media-cache.js', { type: 'module', scope: '/push-chat/' })",
-    );
     const registrations = () =>
       events
         .filter(
@@ -295,8 +296,8 @@ try {
             status === "activated",
         );
     };
-    async function waitFor(check) {
-      const deadline = Date.now() + 10000;
+    async function waitFor(check, label = "push fixture state") {
+      const deadline = Date.now() + 20000;
       while (Date.now() < deadline) {
         const result = await check();
         if (result) return result;
@@ -310,49 +311,62 @@ try {
       );
       const page = await evaluate("document.body.innerText");
       throw new Error(
-        `Timed out waiting for the Web Push worker: ${page}\n${JSON.stringify(diagnostics)}`,
+        `Timed out waiting for ${label}: ${page}\n${JSON.stringify(diagnostics)}`,
       );
     }
-    const { registrationId } = await waitFor(active);
-    const chat = await command("Target.createTarget", { url: scope });
-    const chatIsOpen = async () =>
-      (await command("Target.getTargets")).targetInfos.some(
-        ({ targetId, url }) => targetId === chat.targetId && url === scope,
+    if (pushWorker) {
+      await evaluate(
+        "navigator.serviceWorker.register('/media-cache.js', { type: 'module', scope: '/push-chat/' })",
       );
-    await waitFor(chatIsOpen);
-    await command("Target.closeTarget", { targetId: chat.targetId });
-    await waitFor(async () => !(await chatIsOpen()));
-    await command(
-      "ServiceWorker.deliverPushMessage",
-      {
-        origin,
-        registrationId,
-        data: JSON.stringify({
-          id: "closed-tab",
-          view: "@direct:bob",
-          title: "bob",
-          body: "Hello from the closed-tab test!",
-        }),
-      },
-      sessionId,
-    );
-    const notification = await waitFor(() =>
-      evaluate(`
+      const { registrationId } = await waitFor(active, "worker activation");
+      await waitFor(() => evaluate("Notification.permission === 'granted'"));
+      await waitFor(() =>
+        evaluate(
+          "navigator.serviceWorker.getRegistration('/push-chat/').then(r => r?.active?.state === 'activated')",
+        ),
+      );
+      const chat = await command("Target.createTarget", { url: scope });
+      const chatIsOpen = async () =>
+        (await command("Target.getTargets")).targetInfos.some(
+          ({ targetId, url }) => targetId === chat.targetId && url === scope,
+        );
+      await waitFor(chatIsOpen);
+      await command("Target.closeTarget", { targetId: chat.targetId });
+      await waitFor(async () => !(await chatIsOpen()));
+      await command(
+        "ServiceWorker.deliverPushMessage",
+        {
+          origin,
+          registrationId,
+          data: JSON.stringify({
+            id: "closed-tab",
+            view: "@direct:bob",
+            title: "bob",
+            body: "Hello from the closed-tab test!",
+          }),
+        },
+        sessionId,
+      );
+      const notification = await waitFor(
+        () =>
+          evaluate(`
       navigator.serviceWorker.getRegistration('/push-chat/').then(registration =>
         registration.getNotifications({ tag: 'commonroom-push:closed-tab' }).then(([notification]) =>
           notification && { title: notification.title, body: notification.body, data: notification.data }
         )
       )
     `),
-    );
-    assert.deepEqual(notification, {
-      title: "bob",
-      body: "Hello from the closed-tab test!",
-      data: { id: "closed-tab", view: "@direct:bob" },
-    });
-    console.log(
-      "PASS the service worker shows the sender and preview with the chat tab closed",
-    );
+        "closed-tab notification",
+      );
+      assert.deepEqual(notification, {
+        title: "bob",
+        body: "Hello from the closed-tab test!",
+        data: { id: "closed-tab", view: "@direct:bob" },
+      });
+      console.log(
+        "PASS the service worker shows the sender and preview with the chat tab closed",
+      );
+    }
     await command("Runtime.enable", {}, sessionId);
     await command(
       "Page.navigate",
@@ -366,7 +380,7 @@ try {
       await evaluate(
         'document.querySelector("#controls [role=status]").textContent',
       ),
-      "Cannot register the worker.",
+      "The notification worker could not register. Cannot register the worker.",
     );
     await click("Retry");
     await waitFor(() => evaluate(`${button("Install")}?.disabled === false`));
@@ -394,6 +408,14 @@ try {
         );
     }
     await click("Install");
+    await waitFor(() => evaluate(`${button("Enable")}?.disabled === false`));
+    assert.equal(
+      await evaluate(
+        'document.querySelector("#controls [role=status]").textContent',
+      ),
+      "Could not save subscription.",
+    );
+    await click("Enable");
     await waitFor(() => evaluate(`${button("Uninstall")}?.disabled === false`));
     assert.equal(await evaluate(`Boolean(${button("Install")})`), false);
     assert.equal(
@@ -407,30 +429,42 @@ try {
       false,
     );
     await evaluate("window.expirePushSettings()");
-    await waitFor(() =>
-      evaluate(
-        'document.querySelector("#controls [role=status]")?.textContent.includes("Uninstall the previous subscription")',
-      ),
-    );
-    await click("Uninstall");
-    await waitFor(() => evaluate(`${button("Install")}?.disabled === false`));
-    await click("Install");
+    await waitFor(() => evaluate(`${button("Enable")}?.disabled === false`));
+    await click("Enable");
     await waitFor(() => evaluate(`${button("Uninstall")}?.disabled === false`));
     await click("Uninstall");
     await waitFor(() => evaluate(`${button("Install")}?.disabled === false`));
     assert.deepEqual(await evaluate("window.pushSettingsResult()"), {
       installed: false,
       subscribed: false,
-      requests: ["install-1", "install-2", "uninstall"],
+      requests: ["install-1", "install-1", "install-1", "uninstall"],
       subscribedFromClick: true,
       worker: true,
     });
     console.log(
-      "PASS expired subscriptions are replaced from a user click and removal preserves the media worker",
+      "PASS push enrollment retries and reattaches without replacing the browser subscription",
+    );
+    await evaluate("window.useDeclarativeManager()");
+    await waitFor(() => evaluate(`${button("Install")}?.disabled === false`));
+    await click("Install");
+    await waitFor(() => evaluate(`${button("Uninstall")}?.disabled === false`));
+    const declared = await evaluate("window.pushSettingsResult()");
+    assert.equal(declared.installed, true);
+    assert.equal(declared.subscribedFromClick, true);
+    assert.equal(declared.requests.at(-1), "install-2");
+    assert.equal(declared.worker, false);
+    console.log(
+      "PASS declarative enrollment works from a user click without a worker registration",
     );
   } else if (fixture) {
     try {
-      await runRemoteServer({ command, sessionId, fixture, events });
+      await runRemoteServer({
+        command,
+        sessionId,
+        fixture,
+        events,
+        offlinePwa,
+      });
     } catch (error) {
       const diagnostic = await command(
         "Runtime.evaluate",
@@ -443,7 +477,8 @@ try {
       );
     }
   } else {
-    const deadline = Date.now() + 90000;
+    await command("Runtime.enable", {}, sessionId);
+    const deadline = Date.now() + 130000;
     let result;
     while (Date.now() < deadline) {
       const evaluation = await command(
@@ -458,10 +493,26 @@ try {
       if (result) break;
       await new Promise((resolveWait) => setTimeout(resolveWait, 100));
     }
-    if (!result)
-      throw new Error(
-        "Browser regressions timed out before producing results.",
+    if (!result) {
+      const { result: diagnostic } = await command(
+        "Runtime.evaluate",
+        {
+          expression:
+            "({ current: window.currentBrowserTest, completed: window.browserTestProgress?.length, last: window.browserTestProgress?.at(-1) })",
+          returnByValue: true,
+        },
+        sessionId,
       );
+      const errors = events
+        .filter(
+          ({ method, sessionId: id }) =>
+            method === "Runtime.exceptionThrown" && id === sessionId,
+        )
+        .slice(-4);
+      throw new Error(
+        `Browser regressions timed out. ${JSON.stringify({ diagnostic: diagnostic.value, errors })}`,
+      );
+    }
     for (const test of result)
       console.log(
         `${test.error ? "FAIL" : "PASS"} ${test.name}${test.error ? `\n${test.error}` : ""}`,

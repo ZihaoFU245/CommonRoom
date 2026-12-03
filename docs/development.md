@@ -2,7 +2,7 @@
 
 ## Setup
 
-Use Rust 1.89+ (edition 2024), Node 22.18+ with native TypeScript stripping, pnpm, and RTK. The optional SimpleBot worker and its tests also require Deno 2.9.8+ with native KV enabled. Install the web dependencies from the committed lockfile:
+Use Rust 1.89+ (edition 2024), Node 22.18+ with native TypeScript stripping, pnpm, and RTK. Install the web dependencies from the committed lockfile:
 
 ```sh
 rtk pnpm --dir web install --frozen-lockfile
@@ -259,10 +259,10 @@ system actions. Type in the message input and press Enter or select Save reply
 to add the answer to the draft. The pen reopens an answer in the input. Repeat
 with other excerpts, optionally add a note, then send all replies in one
 message. Slash commands entered outside the answer editor run separately and
-keep the staged replies. Sent excerpts carry a Sender-supplied excerpt label.
-Clicking one scrolls to the original passage and highlights it with the message
-hover color after arrival. The message actions menu also offers a whole-message
-reply.
+keep the staged replies. Sent excerpts use the same author header as
+whole-message replies. Clicking one scrolls to the original passage and
+highlights it with the message hover color after arrival. The message actions
+menu also offers a whole-message reply.
 
 On desktop, hover over the middle quarter of the sidebar's right edge to reveal
 the resize handle. Its arrow shows which way the sidebar can move. Drag the
@@ -460,12 +460,6 @@ authentication in browser handlers.
 The debug WebSocket proxy disconnects paired streams when either peer ends its
 TCP stream, avoiding late writes during navigation/logout. Transport failures
 still use the normal Vite error reporting.
-
-SimpleBot's optional shell capability is enabled only by
-`deno task start --with-shell` (or `deno task dev --with-shell`). Its launcher
-grants Deno binary execution before worker startup; direct invocations must supply the matching runtime
-permissions. The tool starts in the workspace and leaves filesystem, environment
-and network policy to the deployment. See [SimpleBot](../simpleBot/README.md#optional-shell-and-binary-execution).
 
 `auto/debug.sh --with-s3` uses local RustFS at `127.0.0.1:19000`, bucket
 `commonroom-draft`, and `crm` / `dev-pass` development credentials.

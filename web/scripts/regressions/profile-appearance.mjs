@@ -951,7 +951,7 @@ export async function profileAppearanceRegressions() {
     {
       message: "Network connection lost.",
       display:
-        "Couldn't connect to the server. Check your connection and try again.",
+        "Disconnected from the server. Check your connection and try again.",
     },
   ]) {
     await test(`color save failures stay visible and preserve retry drafts (${failure.status ?? "network"})`, async () => {

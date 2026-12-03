@@ -89,7 +89,11 @@ impl From<crate::engine::EngineError> for Error {
             EngineError::Forbidden(_) => Code::Forbidden,
             EngineError::Conflict(_) => Code::Conflict,
             // v1 has no internal-error code; preserve its unavailable contract.
-            EngineError::Unavailable(_) | EngineError::Internal(_) => Code::Unavailable,
+            EngineError::Unavailable(_)
+            | EngineError::Overloaded(_)
+            | EngineError::OrderingBusy(_)
+            | EngineError::RestartRequired(_)
+            | EngineError::Internal(_) => Code::Unavailable,
         };
         Self::new(code, error)
     }

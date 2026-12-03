@@ -26,6 +26,16 @@ impl IntoResponse for ApiError {
             .into_response()
     }
 }
+impl ApiError {
+    pub(super) fn push_disabled() -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: "Background notifications are disabled on this server.".into(),
+            code: "push_disabled",
+            retryable: false,
+        }
+    }
+}
 
 pub(crate) fn error(status: StatusCode, message: &str) -> ApiError {
     let code = match status {
@@ -56,10 +66,18 @@ impl From<EngineError> for ApiError {
             EngineError::NotFound(_) => StatusCode::NOT_FOUND,
             EngineError::Forbidden(_) => StatusCode::FORBIDDEN,
             EngineError::Conflict(_) => StatusCode::CONFLICT,
-            EngineError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            EngineError::Unavailable(_)
+            | EngineError::Overloaded(_)
+            | EngineError::OrderingBusy(_)
+            | EngineError::RestartRequired(_) => StatusCode::SERVICE_UNAVAILABLE,
             EngineError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        self::error(status, error.message())
+        let mut response = self::error(status, error.message());
+        if status == StatusCode::SERVICE_UNAVAILABLE {
+            response.code = error.code();
+            response.retryable = !matches!(error, EngineError::RestartRequired(_));
+        }
+        response
     }
 }
 impl IntoResponse for EngineError {
@@ -82,9 +100,12 @@ impl From<tokio::task::JoinError> for ApiError {
 
 pub(crate) fn hidden(error: EngineError, message: &str) -> ApiError {
     match error {
-        EngineError::Unavailable(_) | EngineError::Internal(_) | EngineError::Conflict(_) => {
-            error.into()
-        }
+        EngineError::Unavailable(_)
+        | EngineError::Overloaded(_)
+        | EngineError::OrderingBusy(_)
+        | EngineError::RestartRequired(_)
+        | EngineError::Internal(_)
+        | EngineError::Conflict(_) => error.into(),
         _ => EngineError::NotFound(message.into()).into(),
     }
 }
@@ -108,6 +129,24 @@ mod tests {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "unavailable",
                 true,
+            ),
+            (
+                EngineError::Overloaded("Busy".into()),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "overloaded",
+                true,
+            ),
+            (
+                EngineError::OrderingBusy("Ordering busy".into()),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ordering_busy",
+                true,
+            ),
+            (
+                EngineError::RestartRequired("Restart required".into()),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "restart_required",
+                false,
             ),
             (
                 EngineError::Internal("Internal".into()),

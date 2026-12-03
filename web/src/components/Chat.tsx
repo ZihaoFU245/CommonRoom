@@ -13,6 +13,7 @@ import { DisplayNamesContext } from "./DisplayNamesContext.ts";
 import { usePreferenceSync } from "../hooks/usePreferenceSync.ts";
 import { controlMotion } from "../features/preferences/motion.ts";
 import { useChatNavigation } from "../hooks/useChatNavigation.ts";
+import { useAppUpdate } from "../hooks/useAppUpdate.ts";
 import { useLocalConsole } from "../hooks/useLocalConsole.ts";
 import { useCommands } from "../hooks/useCommands.ts";
 import { useReadTracking } from "../hooks/useReadTracking.ts";
@@ -82,10 +83,12 @@ const UserProfile = lazy(() =>
 
 export function Chat({
   initial,
+  cached = false,
   onLogout,
   appearance,
 }: {
   initial: Snapshot;
+  cached?: boolean;
   onLogout: () => void;
   appearance: ReturnType<typeof useTheme>;
 }) {
@@ -165,7 +168,9 @@ export function Chat({
       whenIdle: (callback) => commands.whenIdle(callback),
     },
     showNameColors,
+    cached,
   );
+  const appUpdate = useAppUpdate(status === "online");
   const {
     selected,
     selectedRef,
@@ -262,22 +267,24 @@ export function Chat({
     requestAnimationFrame(() => focusControl(menuButton.current));
   }
   const infoBackdrop = useRef<HTMLButtonElement>(null);
+  const sidePanel = useRef<HTMLDivElement>(null);
   const focusPanePlaceholder = useEvent((element: HTMLButtonElement | null) => {
     focusControl(element, { preventScroll: true });
   });
+  const closePane = useEvent(() => {
+    if (profileOpen) closeProfile();
+    else closeConversationInfo();
+  });
   const dismissPane = useEvent(() => {
-    const close = profileOpen ? closeProfile : closeConversationInfo;
     const backdrop = infoBackdrop.current;
-    const panel = (
-      profileOpen ? profileHeading : infoHeading
-    ).current?.closest<HTMLElement>(".conversation-info");
+    const panel = sidePanel.current;
     if (
       !backdrop ||
       !panel ||
       !backdrop.checkVisibility() ||
       !matchMedia("(prefers-reduced-motion: no-preference)").matches
     ) {
-      close();
+      closePane();
       return;
     }
     if (panel.inert) return;
@@ -296,7 +303,7 @@ export function Chat({
     );
     void slide.finished.then(
       () => {
-        if (backdrop === infoBackdrop.current) close();
+        if (panel === sidePanel.current) closePane();
       },
       () => {},
     );
@@ -485,6 +492,7 @@ export function Chat({
     virtualTimeline,
     atBottom,
     showNameColors,
+    status === "offline" || status === "reconnecting",
   );
   const displaySelection = useRef<{ name: string; started: number }>();
   const displayStart = useRef<number>();
@@ -744,7 +752,7 @@ export function Chat({
               profileOpen ? "Close profile" : "Close conversation info"
             }
             ref={focusPanePlaceholder}
-            onClick={profileOpen ? closeProfile : closeConversationInfo}
+            onClick={dismissPane}
           >
             <PickerIcon name="close" />
           </button>
@@ -796,6 +804,7 @@ export function Chat({
           <Sidebar
             mobile={narrow}
             active={!narrow || conversationListOpen}
+            status={status}
             heading={listHeading}
             state={state}
             selected={selected}
@@ -806,6 +815,7 @@ export function Chat({
             openProfile={openProfile}
             profileOpen={profileOpen}
             settingsButton={settingsButton}
+            updateUnread={appUpdate.unread}
             toggleNotifications={() => {
               toggleNotifications().catch(reportUnexpectedError);
             }}
@@ -957,7 +967,6 @@ export function Chat({
           {covered && (
             <>
               <button
-                key={profileOpen ? "profile" : "info"}
                 class="conversation-info-backdrop"
                 ref={infoBackdrop}
                 type="button"
@@ -1001,90 +1010,95 @@ export function Chat({
                   backdropTouchY.current = y;
                 }}
               />
-              <AppErrorBoundary
-                scope={
-                  profile
-                    ? `Profile (${profile})`
-                    : `Conversation Info (${infoPage ?? "overview"})`
-                }
-                resetKey={
-                  profile
-                    ? `profile:${profile}`
-                    : `info:${infoSelected}:${infoPage ?? ""}`
-                }
-                fallback={panePlaceholder(true)}
-              >
-                <Suspense fallback={panePlaceholder(false)}>
-                  {profile ? (
-                    <UserProfile
-                      {...settingsProps}
-                      heading={profileHeading}
-                      screen={profile}
-                      onOpenPage={openProfilePage}
-                      onBack={backToProfile}
-                      onClose={dismissPane}
-                    />
-                  ) : (
-                    <DisplayNamesContext.Provider
-                      value={
-                        contact || peer
-                          ? (state.display_names ?? {})
-                          : viewDisplayNames
-                      }
-                    >
-                      <ConversationInfo
-                        key={
-                          room?.id ??
-                          state.private_access[selected]?.id ??
-                          selected
-                        }
-                        heading={infoHeading}
-                        state={state}
-                        selected={infoSelected}
-                        room={contact ? undefined : room}
-                        peer={contact ?? peer}
-                        pinned={
-                          chatListPreferences.pinPosition(infoSelected) !==
-                          undefined
-                        }
-                        showNameColors={showNameColors}
-                        allowHtml={allowHtml}
-                        onPin={
-                          infoSelected.startsWith("@direct:") &&
-                          !state.private_access[infoSelected]
-                            ? () =>
-                                saveAccountPreferences(() =>
-                                  api.pinContact(infoSelected.slice(8)),
-                                )
-                            : () =>
-                                chatListPreferences.change(
-                                  "pinned",
-                                  infoSelected,
-                                  chatListPreferences.pinPosition(
-                                    infoSelected,
-                                  ) === undefined,
-                                )
-                        }
-                        onMessage={openDirectChat}
-                        onContact={openMemberContact}
-                        onBackToRoom={contact ? backToRoomInfo : undefined}
-                        page={
-                          room && infoContact && !contact ? undefined : infoPage
-                        }
-                        onOpenPage={openConversationInfoPage}
-                        onBack={backFromConversationInfoPage}
+              <div class="conversation-panel" ref={sidePanel}>
+                <AppErrorBoundary
+                  scope={
+                    profile
+                      ? `Profile (${profile})`
+                      : `Conversation Info (${infoPage ?? "overview"})`
+                  }
+                  resetKey={
+                    profile
+                      ? `profile:${profile}`
+                      : `info:${infoSelected}:${infoPage ?? ""}`
+                  }
+                  fallback={panePlaceholder(true)}
+                >
+                  <Suspense fallback={panePlaceholder(false)}>
+                    {profile ? (
+                      <UserProfile
+                        {...settingsProps}
+                        heading={profileHeading}
+                        screen={profile}
+                        appUpdate={appUpdate}
+                        onOpenPage={openProfilePage}
+                        onBack={backToProfile}
                         onClose={dismissPane}
-                        onJumpToMessage={(sequence) => {
-                          setMediaJump({ view: selected, sequence });
-                          dismissPane();
-                        }}
-                        onExit={finishConversationExit}
-                        onNameColorChange={changeNameColor}
                       />
-                    </DisplayNamesContext.Provider>
-                  )}
-                </Suspense>
-              </AppErrorBoundary>
+                    ) : (
+                      <DisplayNamesContext.Provider
+                        value={
+                          contact || peer
+                            ? (state.display_names ?? {})
+                            : viewDisplayNames
+                        }
+                      >
+                        <ConversationInfo
+                          key={
+                            room?.id ??
+                            state.private_access[selected]?.id ??
+                            selected
+                          }
+                          heading={infoHeading}
+                          state={state}
+                          selected={infoSelected}
+                          room={contact ? undefined : room}
+                          peer={contact ?? peer}
+                          pinned={
+                            chatListPreferences.pinPosition(infoSelected) !==
+                            undefined
+                          }
+                          showNameColors={showNameColors}
+                          allowHtml={allowHtml}
+                          onPin={
+                            infoSelected.startsWith("@direct:") &&
+                            !state.private_access[infoSelected]
+                              ? () =>
+                                  saveAccountPreferences(() =>
+                                    api.pinContact(infoSelected.slice(8)),
+                                  )
+                              : () =>
+                                  chatListPreferences.change(
+                                    "pinned",
+                                    infoSelected,
+                                    chatListPreferences.pinPosition(
+                                      infoSelected,
+                                    ) === undefined,
+                                  )
+                          }
+                          onMessage={openDirectChat}
+                          onContact={openMemberContact}
+                          onBackToRoom={contact ? backToRoomInfo : undefined}
+                          page={
+                            room && infoContact && !contact
+                              ? undefined
+                              : infoPage
+                          }
+                          onOpenPage={openConversationInfoPage}
+                          onBack={backFromConversationInfoPage}
+                          onClose={dismissPane}
+                          onJumpToMessage={(sequence) => {
+                            setMediaJump({ view: selected, sequence });
+                            dismissPane();
+                          }}
+                          onExit={finishConversationExit}
+                          onNameColorChange={changeNameColor}
+                        />
+                      </DisplayNamesContext.Provider>
+                    )}
+                  </Suspense>
+                </AppErrorBoundary>
+              </div>
             </>
           )}
         </div>

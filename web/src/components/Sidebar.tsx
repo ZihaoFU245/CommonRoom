@@ -1,6 +1,8 @@
 import { DisplayName } from "./DisplayName.tsx";
 import { Avatar } from "./Avatar.tsx";
-import type { Snapshot } from "../api/protocol.ts";
+import { errorMessage, type Snapshot } from "../api/protocol.ts";
+import { ConnectionIndicator } from "./ChatHeader.tsx";
+import type { ConnectionStatus } from "../hooks/useConnection.ts";
 import type { RefObject } from "preact";
 import { Brand } from "./Brand.tsx";
 import { UnreadBadge } from "./UnreadBadge.tsx";
@@ -38,6 +40,7 @@ function chatInitial(name: string) {
 interface Props {
   mobile: boolean;
   active: boolean;
+  status?: ConnectionStatus;
   heading: RefObject<HTMLHeadingElement>;
   state: Snapshot;
   selected: string;
@@ -48,6 +51,7 @@ interface Props {
   openProfile: () => void;
   profileOpen: boolean;
   settingsButton: RefObject<HTMLButtonElement>;
+  updateUnread: boolean;
   toggleNotifications: () => void;
   notifications: boolean;
   logout: () => void;
@@ -55,6 +59,7 @@ interface Props {
 export function Sidebar({
   mobile,
   active,
+  status,
   heading,
   state,
   selected,
@@ -65,6 +70,7 @@ export function Sidebar({
   openProfile,
   profileOpen,
   settingsButton,
+  updateUnread,
   toggleNotifications,
   notifications,
   logout,
@@ -81,8 +87,24 @@ export function Sidebar({
     ).sort((a, b) => pinPosition(a.view) - pinPosition(b.view));
   }, [state.rooms, peers, state.unread, state.display_names, preferences]);
   const activity = useMemo(
-    () => (mobile ? conversationActivity(state) : undefined),
-    [mobile, state],
+    () =>
+      mobile
+        ? conversationActivity({
+            rooms: state.rooms,
+            direct: state.direct,
+            private_access: state.private_access,
+            unread: state.unread,
+            username: state.username,
+          })
+        : undefined,
+    [
+      mobile,
+      state.rooms,
+      state.direct,
+      state.private_access,
+      state.unread,
+      state.username,
+    ],
   );
   const showPinnedHeading =
     conversations[0] !== undefined &&
@@ -119,9 +141,9 @@ export function Sidebar({
       setReadStatus(undefined);
       void markRead(view).then(
         () => setReadStatus({ text: "Chat marked as read." }),
-        () =>
+        (error: unknown) =>
           setReadStatus({
-            text: "Could not mark the chat as read. Try again.",
+            text: errorMessage(error),
             error: true,
           }),
       );
@@ -141,9 +163,12 @@ export function Sidebar({
     <aside id="navigation" class="sidebar visible">
       <div class="sidebar-heading">
         {mobile ? (
-          <h1 ref={heading} tabIndex={-1}>
-            Chats
-          </h1>
+          <>
+            <h1 ref={heading} tabIndex={-1}>
+              Chats
+            </h1>
+            {active && status && <ConnectionIndicator status={status} />}
+          </>
         ) : (
           <Brand />
         )}
@@ -402,6 +427,10 @@ export function Sidebar({
             aria-controls={profileOpen ? "user-profile" : undefined}
             onClick={openProfile}
             aria-label="Settings"
+            aria-description={
+              updateUnread ? "New version available" : undefined
+            }
+            data-update-unread={updateUnread || undefined}
             title="Profile & Settings"
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">

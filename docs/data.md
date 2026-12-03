@@ -179,59 +179,15 @@ loaded as startup history; lookups use the account/key primary key. Per-account
 entry/byte limits and 24-hour expiry bound storage. See [Bots](bots.md) for retry
 and authenticated status semantics. These outcomes may include private text.
 
-## SimpleBot durable storage
+## External worker state
 
-The optional SimpleBot worker uses local Deno KV in `simpleBot/data/agent.kv`
-(`BOT_STORAGE` overrides the path; `CHAT_DATA` moves the default directory),
-independently of server SQLite schema v21 and the minimal reference worker.
-Deno runs it with `--unstable-kv`. Old `checkpoint.json` and `BOT_STATE` are
-ignored; no legacy checkpoint migration is performed.
+CommonRoom 0.4 still exposes bot API v1. A SimpleBot installation from 0.3.2
+can remain a separately deployed worker. Keep its credentials, Deno KV data and
+workspace with that installation. The CommonRoom database upgrade does not
+read or convert those files. Back them up with the worker stopped and maintain
+the worker independently of the bundled server and web release.
 
-KV format v2 stores account binding, input scan cursors, revisions, accepted
-message versions, tasks, tick sessions/continuations, durable jobs, command
-outcomes and the delivery outbox. Opening validated v1 worker data upgrades its
-format marker atomically while retaining existing tasks, payloads and retry
-keys; unsupported versions are rejected. This does not change server schema v21.
-Saved v1 group decisions (including silence), batch membership and pending
-outbox keys recover without fresh inference. KV v2 adds an optional per-task
-`replyHash` marking the input version with a committed final response plan;
-the marker is saved with the outbox and survives restart. Existing v2 data stays
-readable, and existing matching output records seed that marker on open. Migration
-is forward-only: the old v1 worker cannot open a v2 database. Back up while the
-worker is stopped before upgrading if a downgrade may be needed.
-Scan cursors advance on durable input admission; tick consumption and delivery
-acknowledgements are separate. Interrupted model attempts become runnable again;
-committed decisions are not regenerated. Interrupted jobs retain uncertain
-terminal results instead of automatically replaying arbitrary effects. Changed
-records commit asynchronously; large records stage immutable chunks before
-atomic publication. Interrupted chunks older than a day are reclaimed at startup.
-Pending keyed sends/commands retain their payloads and keys across restarts.
-One worker owns each database. Stop it before backing up the data directory,
-including SQLite sidecars. No server schema migration is required.
-
-The same database holds model-owned JSON documents, scoped by bot account and
-stable conversation ID. Rooms share a workspace across participants; DMs and
-other rooms remain isolated. Workspace documents survive task pruning and
-history retention and require explicit model/operator deletion. Source edits or
-retractions do not automatically remove derived documents. Operator configuration
-remains in `config.json`, outside model access. See [SimpleBot](../simpleBot/README.md#model-owned-persistent-workspace).
-
-SimpleBot's `data/workspace/` is the model's persistent filesystem. It is shared
-across all this worker's rooms and DMs; conversation-scoped KV memory remains
-separate. `CHAT_DATA` moves the entire default data directory. Subprocess runtime
-caches use temporary `.execution-*` directories beside the workspace and are
-removed after each run; an abrupt worker kill may leave a cache directory that
-an operator can remove while the worker is stopped. Scripts and artifacts are
-ordinary files, outside the worker KV format and server SQLite schema. The model
-may modify or delete any file in its workspace. Back up that directory with the
-worker's other data when preserving scripts or generated artifacts matters.
-
-Optional shell jobs use the existing v2 durable job records, including command
-arguments/results and the optional `waitExpired` boolean. No server or worker
-format migration is required. The `--with-shell` capability is process state,
-never configuration or a persisted grant. Interrupted commands are not replayed
-when reopening storage; launching without shell access does not restore that
-capability from old jobs.
+## Metadata durability
 
 Metadata commands persist only changed entities and removed identities. Retraction
 and cleanup delete affected message rows, update affected conversation revisions,

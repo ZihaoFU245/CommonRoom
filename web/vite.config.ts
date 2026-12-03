@@ -182,6 +182,41 @@ function mediaWorker(): Plugin {
       });
       return `export default import.meta.ROLLUP_FILE_URL_${reference};`;
     },
+    generateBundle: {
+      order: "post",
+      handler(_options, bundle) {
+        const worker = bundle["media-cache.js"];
+        if (worker?.type !== "chunk") return;
+        const paths = Object.keys(bundle)
+          .filter(
+            (name) =>
+              name.startsWith("assets/") ||
+              /^appearance-[a-f0-9]+\.js$/u.test(name) ||
+              name === "markdown-frame.html" ||
+              name === "favicon.svg",
+          )
+          .concat(
+            "commonroom.webmanifest",
+            "assets/commonroom.svg",
+            "assets/commonroom-192.png",
+            "assets/commonroom-512.png",
+          )
+          .sort();
+        const version = createHash("sha256")
+          .update(worker.code)
+          .update(JSON.stringify(paths))
+          .update(JSON.stringify(bundle["index.html"] ?? null))
+          .digest("hex")
+          .slice(0, 20);
+        const index = bundle["index.html"];
+        if (index?.type === "asset" && typeof index.source === "string")
+          index.source = index.source.replace(
+            "</head>",
+            `  <meta name="commonroom-build" content="${version}">\n  </head>`,
+          );
+        worker.code = `globalThis.__commonroomShell = ${JSON.stringify({ version, paths })};\n${worker.code}`;
+      },
+    },
     configureServer(server) {
       server.middlewares.use((request, response, next) => {
         if (request.url?.split("?")[0] !== "/media-cache.js") {

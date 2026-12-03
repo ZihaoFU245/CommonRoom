@@ -21,6 +21,19 @@ function routeParams(hash = location.hash) {
   return new URLSearchParams(hash.slice(1));
 }
 
+function readChatRoute(params = routeParams()) {
+  const info = params.get("info");
+  const page = conversationInfoPage(info);
+  const infoOpen = info === "1" || page !== undefined;
+  return {
+    room: params.get("room"),
+    profile: parseProfileScreen(params.get("profile")),
+    infoOpen,
+    page,
+    contact: infoOpen ? params.get("contact") : null,
+  };
+}
+
 function routeUrl(params: URLSearchParams) {
   return params.size ? `#${params}` : location.pathname + location.search;
 }
@@ -71,9 +84,7 @@ export function useChatNavigation({
   rememberPosition: () => void;
   focusConversationInput: (afterInfo: boolean) => void;
 }) {
-  const [profile, setProfile] = useState(() =>
-    parseProfileScreen(routeParams().get("profile")),
-  );
+  const [profile, setProfile] = useState(() => readChatRoute().profile);
   const profileOpen = profile !== undefined;
   const [narrow, setNarrow] = useState(() => matchMedia(mobileLayout).matches);
   const [mobileHome, setMobileHome] = useState(
@@ -90,7 +101,7 @@ export function useChatNavigation({
     return () => media.removeEventListener("change", update);
   }, []);
   const [selected, setSelected] = useState(() => {
-    const requested = routeParams().get("room") || "";
+    const requested = readChatRoute().room ?? "";
     const peers = privatePeers(initial);
     return (requested.startsWith("@direct:") &&
       peers.includes(requested.slice(8))) ||
@@ -99,18 +110,11 @@ export function useChatNavigation({
       : (initial.rooms[0]?.name ?? (peers[0] ? `@direct:${peers[0]}` : ""));
   });
   const [infoView, setInfoView] = useState(() => {
-    const params = routeParams();
-    const info = params.get("info");
-    return info === "1" || conversationInfoPage(info)
-      ? params.get("room")
-      : null;
+    const route = readChatRoute();
+    return route.infoOpen ? route.room : null;
   });
-  const [infoPage, setInfoPage] = useState(() =>
-    conversationInfoPage(routeParams().get("info")),
-  );
-  const [infoContact, setInfoContact] = useState(() =>
-    routeParams().get("contact"),
-  );
+  const [infoPage, setInfoPage] = useState(() => readChatRoute().page);
+  const [infoContact, setInfoContact] = useState(() => readChatRoute().contact);
   const initialSelection = useRef(selected);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
@@ -182,6 +186,7 @@ export function useChatNavigation({
   }, [selected, narrow, infoOpen, infoView, profileOpen, room?.id]);
   const traversedHash = useRef<string>();
   const historyTimer = useRef<number>();
+  const pendingRoomChoice = useRef(false);
   function goBack(steps: number, fallback: () => void) {
     if (historyTimer.current !== undefined) return;
     if (history.length <= steps) {
@@ -210,38 +215,50 @@ export function useChatNavigation({
     const entry = { ...historyEntry(), commonroomProfileDepth: depth };
     if (replace) history.replaceState(entry, "", routeUrl(params));
     else history.pushState(entry, "", routeUrl(params));
-    setProfile(screen);
   }
   function openProfile() {
-    if (!profileOpen)
+    if (!profileOpen) {
+      writeProfile("index", 1);
       animateNavigation(narrow ? "forward" : undefined, () =>
-        writeProfile("index", 1),
+        setProfile("index"),
       );
-    else if (profile !== "index") backToProfile();
+    } else if (profile !== "index") backToProfile();
   }
   function openProfilePage(screen: ProfilePage) {
     if (profile === screen) return;
-    animateNavigation(narrow ? "forward" : undefined, () => {
-      if (!profileOpen) writeProfile("index", 1);
-      const depth = profileHistoryDepth();
-      writeProfile(screen, depth ? 2 : 0, depth !== 1);
-    });
+    if (!profileOpen) writeProfile("index", 1);
+    const depth = profileHistoryDepth();
+    writeProfile(screen, depth ? 2 : 0, depth !== 1);
+    animateNavigation(narrow ? "forward" : undefined, () => setProfile(screen));
   }
   const backToProfile = useEvent(() => {
-    const fallback = () =>
-      animateNavigation(narrow ? "back" : undefined, () =>
-        writeProfile("index", 0, true),
-      );
+    const fallback = () => {
+      writeProfile("index", 0, true);
+      animateNavigation(narrow ? "back" : undefined, () => setProfile("index"));
+    };
     if (profileHistoryDepth() === 2) goBack(1, fallback);
     else fallback();
   });
   function closeProfile() {
     const depth = profileHistoryDepth();
-    const fallback = () =>
+    const closeInfo = !narrow && routeParams().has("info");
+    const infoDepth = closeInfo ? conversationInfoHistoryDepth() : 0;
+    const fallback = () => {
+      if (closeInfo) {
+        const params = routeParams();
+        params.delete("profile");
+        clearConversationInfo(params, {
+          ...historyEntry(),
+          commonroomProfileDepth: 0,
+        });
+      } else {
+        writeProfile(undefined, 0, true);
+      }
       animateNavigation(narrow ? "back" : undefined, () =>
-        writeProfile(undefined, 0, true),
+        setProfile(undefined),
       );
-    if (depth) goBack(depth, fallback);
+    };
+    if (depth && (!closeInfo || infoDepth)) goBack(depth + infoDepth, fallback);
     else fallback();
   }
 
@@ -350,37 +367,43 @@ export function useChatNavigation({
     if (narrow) setMobileHome(true);
     else setSelected(next);
   });
-  function closeConversationInfo() {
-    const fallback = () => {
-      const params = routeParams();
-      params.delete("info");
-      params.delete("contact");
-      history.replaceState(
-        {
-          ...historyEntry(),
-          commonroomFromConversation: false,
-          commonroomFromInfo: false,
-          commonroomFromRoomInfo: false,
-        },
-        "",
-        `#${params}`,
-      );
-      setInfoView(null);
-      setInfoPage(undefined);
-      setInfoContact(null);
-    };
+  function clearConversationInfo(
+    params = routeParams(),
+    entry = historyEntry(),
+  ) {
+    params.delete("info");
+    params.delete("contact");
+    history.replaceState(
+      {
+        ...entry,
+        commonroomFromConversation: false,
+        commonroomFromInfo: false,
+        commonroomFromRoomInfo: false,
+      },
+      "",
+      routeUrl(params),
+    );
+    setInfoView(null);
+    setInfoPage(undefined);
+    setInfoContact(null);
+  }
+  function conversationInfoHistoryDepth() {
     const entry = historyEntry();
-    if (entry.commonroomFromConversation === true)
-      goBack(
-        1 +
-          Number(entry.commonroomFromInfo === true) +
-          Number(entry.commonroomFromRoomInfo === true),
-        fallback,
-      );
-    else fallback();
+    if (entry.commonroomFromConversation !== true) return 0;
+    return (
+      1 +
+      Number(entry.commonroomFromInfo === true) +
+      Number(entry.commonroomFromRoomInfo === true)
+    );
+  }
+  function closeConversationInfo() {
+    const depth = conversationInfoHistoryDepth();
+    if (depth) goBack(depth, clearConversationInfo);
+    else clearConversationInfo();
   }
   // Browser traversal restores the destination and only replaces legacy or renamed routes.
   const restoreSelection = useEvent((event: Event) => {
+    pendingRoomChoice.current = false;
     const appTraversal = historyTimer.current !== undefined;
     window.clearTimeout(historyTimer.current);
     historyTimer.current = undefined;
@@ -413,7 +436,8 @@ export function useChatNavigation({
       else params.delete("room");
       history.replaceState(history.state, "", routeUrl(params));
     }
-    const nextProfile = parseProfileScreen(params.get("profile"));
+    const route = readChatRoute(params);
+    const nextProfile = route.profile;
     const home = !room;
     const requested = room || initialSelection.current;
     const hasRequested =
@@ -422,11 +446,9 @@ export function useChatNavigation({
     const restore = () => {
       setProfile(nextProfile);
       setMobileHome(home);
-      const info = params.get("info");
-      const page = conversationInfoPage(info);
-      setInfoView(room && hasRequested && (info === "1" || page) ? room : null);
-      setInfoPage(page);
-      setInfoContact(info === "1" || page ? params.get("contact") : null);
+      setInfoView(room && hasRequested && route.infoOpen ? room : null);
+      setInfoPage(route.page);
+      setInfoContact(route.contact);
       if ((!narrow || !home) && hasRequested && requested !== selected) {
         rememberPosition();
         setSelected(requested);
@@ -469,28 +491,35 @@ export function useChatNavigation({
     const routeChanged =
       name !== selected || conversationListOpen || infoOpen || profileOpen;
     beforeChoose(name, routeChanged);
+    // Keep history changes inside the user gesture. Only the view update
+    // waits for a transition snapshot.
+    if (routeChanged) {
+      const params = routeParams();
+      params.set("room", name);
+      params.delete("info");
+      params.delete("contact");
+      params.delete("profile");
+      const entry = {
+        ...historyEntry(),
+        commonroomFromList: conversationListOpen,
+        commonroomFromConversation: false,
+        commonroomFromInfo: false,
+        commonroomFromRoomInfo: false,
+        commonroomProfileDepth: 0,
+        commonroomInfoRoom: null,
+      };
+      if (pendingRoomChoice.current)
+        history.replaceState(entry, "", routeUrl(params));
+      else history.pushState(entry, "", routeUrl(params));
+      pendingRoomChoice.current = true;
+    }
     const select = () => {
-      if (routeChanged) {
-        const params = routeParams();
-        params.set("room", name);
-        params.delete("info");
-        params.delete("contact");
-        params.delete("profile");
-        history.pushState(
-          {
-            ...historyEntry(),
-            commonroomFromList: conversationListOpen,
-            commonroomFromConversation: false,
-            commonroomProfileDepth: 0,
-          },
-          "",
-          `#${params.toString()}`,
-        );
-      }
+      pendingRoomChoice.current = false;
       rememberPosition();
       setMobileHome(false);
       setProfile(undefined);
       setInfoView(null);
+      setInfoPage(undefined);
       setInfoContact(null);
       setSelected(name);
     };

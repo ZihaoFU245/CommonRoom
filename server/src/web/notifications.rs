@@ -11,9 +11,11 @@ pub(super) async fn status(
     let digest = session_digest(auth::token(&app.config, &headers).ok_or_else(unauthorized)?);
     app.inspect_engine(move |engine, _| {
         identity.verify(engine)?;
+        let subscription = engine.push_subscription(&digest);
         Ok(Json(json!({
             "public_key": engine.push.as_ref().and_then(|push| push.public_key.as_ref()),
-            "installed": engine.push_installed(&digest),
+            "installed": subscription.is_some(),
+            "subscription_id": subscription.map(Subscription::fingerprint),
         })))
     })
     .await
@@ -37,11 +39,14 @@ pub(super) async fn update(
     security::check_origin(&app, &headers)?;
     let identity = auth::authenticated_identity(&app, &headers).await?;
     let digest = session_digest(auth::token(&app.config, &headers).ok_or_else(unauthorized)?);
-    if input
-        .subscription
-        .as_ref()
-        .is_some_and(|subscription| !subscription.valid())
-    {
+    if input.subscription.as_ref().is_some_and(|subscription| {
+        !subscription.valid()
+            || !subscription.valid_scope(
+                headers
+                    .get(axum::http::header::ORIGIN)
+                    .and_then(|value| value.to_str().ok()),
+            )
+    }) {
         return Err(error(
             StatusCode::BAD_REQUEST,
             "Invalid or unsupported Web Push subscription.",
@@ -60,10 +65,7 @@ pub(super) async fn update(
                         .and_then(|push| push.public_key.as_ref())
                         .is_none()
                 {
-                    return Err(error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Background notifications are disabled on this server.",
-                    ));
+                    return Err(ApiError::push_disabled());
                 }
                 Ok(engine.prepare_push_subscription(&digest, input.subscription, None))
             })
@@ -131,7 +133,7 @@ mod tests {
         let app = app(Engine::open(&path).unwrap());
         assert_eq!(
             request(&app, "bob", "GET", PATH, json!(null)).await.1,
-            json!({"public_key":null,"installed":false})
+            json!({"public_key":null,"installed":false,"subscription_id":null})
         );
         let (runtime, _) = crate::push::Runtime::new(Some("test-key".into()));
         app.engine().unwrap().push = Some(runtime);
@@ -188,14 +190,14 @@ mod tests {
         );
         assert_eq!(
             request(&app, "bob", "GET", PATH, json!(null)).await.1,
-            json!({"public_key":"test-key","installed":true})
+            json!({"public_key":"test-key","installed":true,"subscription_id":app.engine_read().unwrap().push_subscription(&session_digest("bob")).unwrap().fingerprint()})
         );
         drop(app);
 
         let mut reopened = Engine::open(&path).unwrap();
-        assert!(reopened.push_installed(&session_digest("bob")));
+        assert!(reopened.push_subscription(&session_digest("bob")).is_some());
         reopened.logout("bob").unwrap();
-        assert!(!reopened.push_installed(&session_digest("bob")));
+        assert!(!reopened.push_subscription(&session_digest("bob")).is_some());
     }
 
     #[tokio::test]
@@ -398,7 +400,12 @@ mod tests {
                 .0,
                 StatusCode::OK
             );
-            assert!(app.engine_read().unwrap().push_installed(&digest));
+            assert!(
+                app.engine_read()
+                    .unwrap()
+                    .push_subscription(&digest)
+                    .is_some()
+            );
             assert_eq!(eligible(&dm).as_deref(), expected);
             assert_eq!(
                 app.engine_read()
@@ -449,9 +456,9 @@ mod tests {
         );
         drop(app);
         let mut reopened = Engine::open_postgres(&fixture.url).unwrap();
-        assert!(reopened.push_installed(&session_digest("bob")));
+        assert!(reopened.push_subscription(&session_digest("bob")).is_some());
         reopened.logout("bob").unwrap();
-        assert!(!reopened.push_installed(&session_digest("bob")));
+        assert!(!reopened.push_subscription(&session_digest("bob")).is_some());
     }
 
     #[tokio::test]

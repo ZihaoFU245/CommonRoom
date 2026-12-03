@@ -61,7 +61,7 @@ export async function navigationRegressions() {
       );
       trigger.click();
       await until(() =>
-        tests.querySelector(".conversation-pane > #user-profile"),
+        tests.querySelector(".conversation-pane #user-profile"),
       );
       const pane = tests.querySelector("#user-profile");
       check(
@@ -1083,7 +1083,7 @@ export async function navigationRegressions() {
       await selectRead("gamma");
       check(
         reads.filter(([view]) => view === "gamma").length === 1 &&
-          !tests.querySelector(".sidebar [role=status]").textContent,
+          !tests.querySelector(".sidebar p[role=status]").textContent,
         "repeating a pending read shares the request and waits to report success",
       );
       readGate.resolve();
@@ -1383,7 +1383,7 @@ export async function conversationNavigationRegressions() {
       );
       if (navigationToggle) {
         const chat = tests.querySelector("main.conversation");
-        const column = pane().parentElement;
+        const column = pane().closest(".conversation-pane");
         const open = navigationToggle.getAttribute("aria-expanded") === "true";
         const initialWidth = pane().getBoundingClientRect().width;
         const targetWidth = initialWidth + (open ? 280 : -280);
@@ -1529,11 +1529,15 @@ export async function conversationNavigationRegressions() {
         shell.style.removeProperty("inline-size");
         const backdrop = () =>
           tests.querySelector(".conversation-info-backdrop");
+        const panelShell = () => tests.querySelector(".conversation-panel");
+        const motion = matchMedia("(prefers-reduced-motion: no-preference)");
         const desktopPanel = () => {
           if (!pane() || getComputedStyle(backdrop()).display === "none")
             return false;
           const panel = pane().getBoundingClientRect();
-          const chat = pane().parentElement.getBoundingClientRect();
+          const chat = pane()
+            .closest(".conversation-pane")
+            .getBoundingClientRect();
           const sidebar = tests
             .querySelector(".sidebar")
             ?.getBoundingClientRect();
@@ -1555,8 +1559,10 @@ export async function conversationNavigationRegressions() {
         const bounds = (element) => element.getBoundingClientRect();
         const widthIs = (width) =>
           bounds(sidebar).width === width &&
-          Math.abs(bounds(sidebar).right - bounds(pane().parentElement).left) <
-            1;
+          Math.abs(
+            bounds(sidebar).right -
+              bounds(pane().closest(".conversation-pane")).left,
+          ) < 1;
         const key = (key) =>
           resizeHandle.dispatchEvent(
             new KeyboardEvent("keydown", { key, bubbles: true }),
@@ -1591,7 +1597,8 @@ export async function conversationNavigationRegressions() {
               bounds(navigationToggle).left - (bounds(sidebar).right - 56),
             ) < 1 &&
             getComputedStyle(backdrop()).display === "none" &&
-            bounds(pane()).width === bounds(pane().parentElement).width,
+            bounds(pane()).width ===
+              bounds(pane().closest(".conversation-pane")).width,
           () =>
             "dragging reflows the sidebar, toggle, and full-page Info together",
         );
@@ -1608,7 +1615,7 @@ export async function conversationNavigationRegressions() {
         await until(
           () =>
             widthIs(400) &&
-            bounds(pane().parentElement).width === 360 &&
+            bounds(pane().closest(".conversation-pane")).width === 360 &&
             resizeHandle.getAttribute("aria-valuemax") === "400" &&
             grip.textContent === "←",
           () => "a smaller desktop keeps 360px available to chat",
@@ -1662,10 +1669,10 @@ export async function conversationNavigationRegressions() {
             ?.checkVisibility(),
         );
         backdrop().click();
-        if (matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+        if (motion.matches) {
           check(
-            pane()
-              ?.getAnimations()
+            panelShell()
+              .getAnimations()
               .some(
                 (animation) =>
                   animation.effect.getKeyframes().at(-1).transform ===
@@ -1679,16 +1686,53 @@ export async function conversationNavigationRegressions() {
           !new URLSearchParams(location.hash.slice(1)).has("info"),
           "the backdrop takes a subpage directly back to chat",
         );
+        const settings = tests.querySelector('button[aria-label="Settings"]');
+        const entrance = (panel) =>
+          panel
+            .getAnimations()
+            .find((animation) =>
+              animation.effect
+                .getKeyframes()
+                .some((frame) => frame.transform === "translateX(100%)"),
+            );
         trigger().click();
         await until(overview);
-        check(
-          getComputedStyle(pane()).animationName ===
-            (matchMedia("(prefers-reduced-motion: no-preference)").matches
-              ? "conversation-info-slide-in"
-              : "none"),
-          "wide Info slides in when motion is enabled",
+        const initialPanel = panelShell();
+        const initialBackdrop = backdrop();
+        if (motion.matches) {
+          check(entrance(initialPanel), "wide Info slides in on open");
+          check(
+            initialBackdrop.getAnimations().length > 0,
+            "the backdrop fades in on open",
+          );
+        }
+        await Promise.all(
+          [
+            ...initialPanel.getAnimations(),
+            ...initialBackdrop.getAnimations(),
+          ].map((animation) => animation.finished),
         );
-        pane().querySelector('button[aria-label="Close Group Info"]').click();
+        settings.click();
+        await until(() => pane()?.id === "user-profile" && desktopPanel());
+        check(
+          panelShell() === initialPanel &&
+            backdrop() === initialBackdrop &&
+            initialPanel.getAnimations().length === 0 &&
+            initialBackdrop.getAnimations().length === 0,
+          "switching to Settings reuses the panel and backdrop without replaying the entrance",
+        );
+        pane().querySelector('button[aria-label="Close profile"]').click();
+        await until(() => !pane() && document.activeElement === settings);
+        const params = new URLSearchParams(location.hash.slice(1));
+        check(
+          !params.has("info") && !params.has("profile"),
+          "closing Settings after Info dismisses the entire side panel",
+        );
+        settings.click();
+        await until(() => pane()?.id === "user-profile");
+        if (motion.matches)
+          check(entrance(panelShell()), "wide Settings slides in from chat");
+        pane().querySelector('button[aria-label="Close profile"]').click();
         await until(() => !pane());
         shell.style.inlineSize = "760px";
         if (!sidebarWasOpen) navigationToggle.click();

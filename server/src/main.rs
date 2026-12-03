@@ -71,6 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
+    let push_sender = push::Sender::from_environment()?;
     let data_dir = std::env::var("CHAT_DATA").unwrap_or_else(|_| "data".into());
     std::fs::create_dir_all(&data_dir)?;
     #[cfg(unix)]
@@ -102,7 +103,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await??;
     let config = Config::load_for_database(Path::new(&data_dir), &database)?;
-    let push_sender = push::Sender::from_environment()?;
     let (push_runtime, push_receiver) =
         push::Runtime::new(push_sender.as_ref().map(push::Sender::public_key));
     engine.push = Some(push_runtime);

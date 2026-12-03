@@ -1,6 +1,7 @@
 import type { PendingCommand } from "../features/conversation/requestLifecycle.ts";
 import { serverBaseUrl } from "../api/server.ts";
 import { api } from "../api/client.ts";
+import { NetworkError } from "../api/networkError.ts";
 import { errorMessage } from "../api/protocol.ts";
 import {
   preferenceValue,
@@ -408,7 +409,7 @@ export function useCommands({
       return;
     }
     if (socket.current?.readyState !== WebSocket.OPEN) {
-      append(text, "Disconnected. Wait for the connection to recover.", true);
+      append(text, new NetworkError().message, true);
       return;
     }
     if (direct && !peer && !text.startsWith("/")) {

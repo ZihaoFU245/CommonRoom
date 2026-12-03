@@ -5,19 +5,35 @@ use super::{
 use crate::push::{Event, Subscription};
 
 impl Engine {
-    pub(crate) fn push_installed(&self, digest: &str) -> bool {
+    pub(crate) fn push_subscription(&self, digest: &str) -> Option<&Subscription> {
         self.data
             .sessions
             .get(digest)
-            .is_some_and(|session| session.push.is_some())
+            .and_then(|session| session.push.as_ref())
     }
 
-    pub(crate) fn push_sessions(&self) -> Vec<String> {
+    pub(crate) fn push_sessions(&self, event: &Event) -> Vec<String> {
+        let Some(runtime) = &self.push else {
+            return Vec::new();
+        };
+        let Some(target) = self.bot_index.conversations.get(&event.conversation) else {
+            return Vec::new();
+        };
         let at = now();
         self.data
             .sessions
             .iter()
-            .filter(|(_, session)| session.push.is_some() && session.expires > at)
+            .filter(|(digest, session)| {
+                session.push.is_some()
+                    && session.expires > at
+                    && !runtime.connected(digest)
+                    && (!event.private
+                        || target
+                            .strip_prefix("@private:")
+                            .and_then(|key| helpers::private_peer(key, &session.username))
+                            .and_then(|peer| self.data.users.get(peer))
+                            .is_some_and(|peer| peer.id == event.author))
+            })
             .map(|(digest, _)| digest.clone())
             .collect()
     }

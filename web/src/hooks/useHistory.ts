@@ -22,6 +22,12 @@ import type {
 } from "../api/protocol.ts";
 import { errorMessage } from "../api/protocol.ts";
 import { api, ApiError } from "../api/client.ts";
+import { NetworkError } from "../api/networkError.ts";
+import {
+  readOfflineHistory,
+  saveOfflineHistory,
+} from "../api/offlineAccount.ts";
+import { serverBaseUrl } from "../api/server.ts";
 import { HistoryLookahead } from "../features/conversation/historyLookahead.ts";
 import { ingest } from "../features/conversation/console.ts";
 import {
@@ -42,6 +48,7 @@ export function useHistory(
   virtualTimeline: RefObject<VirtualTimelineHandle>,
   atBottom: RefObject<boolean>,
   nameColors = false,
+  offline = false,
 ) {
   const cache = useRef(new HistoryCache());
   const lookahead = useRef(new HistoryLookahead());
@@ -70,6 +77,7 @@ export function useHistory(
     direction?: "older" | "newer";
   }>({ range: {} });
   const unread = state.unread[selected];
+  const account = state.account_access?.id;
   const roomIds = useMemo(
     () => new Map(state.rooms.map((room) => [room.name, room.id])),
     [state.rooms],
@@ -82,7 +90,7 @@ export function useHistory(
         ? unread.through === 0
         : tail[0]?.sequence === unread.oldest &&
           tail.at(-1)?.sequence === unread.through;
-    return complete
+    return complete || offline
       ? {
           view: selected,
           id,
@@ -90,11 +98,12 @@ export function useHistory(
           revision: unread.revision,
           through: unread.through,
           oldest: unread.oldest,
-          has_before: false,
+          has_before:
+            !complete && !!tail.length && tail[0]?.sequence !== unread.oldest,
           has_after: false,
         }
       : null;
-  }, [selected, id, tail, unread]);
+  }, [selected, id, tail, unread, offline]);
   const cached = cache.current.get(selected);
   const candidate =
     loaded?.view === selected && loaded.id === id
@@ -144,6 +153,14 @@ export function useHistory(
       started === undefined ? undefined : { page, outcome, started };
     setLoaded(page);
     ingest(currentState.current, ledger.current, page.messages);
+    if (!offline && account && metadata?.revision === page.revision)
+      saveOfflineHistory(
+        serverBaseUrl(),
+        page,
+        currentState.current.policy_revision,
+      ).catch((error: unknown) =>
+        console.error("Offline history save failed", error),
+      );
   }
   function cancelRequest() {
     request.current?.abort();
@@ -154,6 +171,10 @@ export function useHistory(
     paused.current = false;
     lastRange.current =
       direction === undefined ? { range } : { range, direction };
+    if (offline) {
+      setHistoryError(new NetworkError().message);
+      return;
+    }
     const view = active.current;
     const snapshot = currentState.current;
     const conversationId =
@@ -278,7 +299,34 @@ export function useHistory(
       request.current?.abort();
       request.current = null;
     };
-  }, [selected, id, state.policy_revision, nameColors]);
+  }, [selected, id, state.policy_revision, nameColors, offline]);
+  useEffect(() => {
+    if (!offline || !id || !unread || !account) return;
+    if (
+      current.current?.id === id &&
+      current.current.revision === unread.revision
+    )
+      return;
+    let active = true;
+    readOfflineHistory(
+      serverBaseUrl(),
+      account,
+      selected,
+      id,
+      unread.revision,
+      state.policy_revision,
+    )
+      .then((page) => {
+        if (!active || !page) return;
+        cache.current.store(page);
+        current.current = page;
+        setLoaded(page);
+      })
+      .catch((error: unknown) => setHistoryError(errorMessage(error)));
+    return () => {
+      active = false;
+    };
+  }, [offline, id, selected, unread, account, state.policy_revision]);
   const tailIds = useMemo(
     () => new Set(tail.map((message) => message.id)),
     [tail],
@@ -304,6 +352,13 @@ export function useHistory(
     }
   }, [roomIds, state.private_access]);
   const synchronize = useEvent(() => {
+    if (offline) {
+      if (target !== undefined) {
+        setJump(undefined);
+        setHistoryError(new NetworkError().message);
+      }
+      return;
+    }
     if (request.current || paused.current) return;
     const historyStarted = clientMetricClock();
     setHistoryError("");
@@ -380,6 +435,7 @@ export function useHistory(
     synchronize();
   }, [
     synchronize,
+    offline,
     selected,
     id,
     unread?.revision,
@@ -428,15 +484,15 @@ export function useHistory(
       );
     },
     loadOlder: () => {
-      const first = current.current?.messages[0];
-      if (!request.current && first && current.current?.has_before)
+      const first = visible?.messages[0];
+      if (!request.current && first && visible?.has_before)
         fetchPage({ before: first.sequence }, "older").catch((error: unknown) =>
           setHistoryError(errorMessage(error)),
         );
     },
     loadNewer: () => {
-      const last = current.current?.messages.at(-1);
-      if (!request.current && last && current.current?.has_after)
+      const last = visible?.messages.at(-1);
+      if (!request.current && last && visible?.has_after)
         fetchPage({ after: last.sequence }, "newer").catch((error: unknown) =>
           setHistoryError(errorMessage(error)),
         );

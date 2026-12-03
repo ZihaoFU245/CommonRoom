@@ -4,6 +4,7 @@ mod attachments;
 pub(crate) mod auth;
 pub(crate) mod avatars;
 mod browser_messages;
+mod build_info;
 mod client_metrics;
 pub(crate) mod colors;
 mod display_names;
@@ -103,7 +104,7 @@ impl App {
     ) -> Result<tokio::sync::OwnedSemaphorePermit, crate::engine::EngineError> {
         self.password_jobs.clone().try_acquire_owned().map_err(|_| {
             metrics::increment(&self.admission.metrics.password_rejections);
-            crate::engine::EngineError::Unavailable("Password workers busy; retry shortly.".into())
+            crate::engine::EngineError::Overloaded("Password workers busy; retry shortly.".into())
         })
     }
     pub fn io_permit(&self) -> Result<admission::IoPermit, crate::engine::EngineError> {
@@ -297,6 +298,7 @@ pub fn router(app: App) -> Router {
         .route(path("/api/rooms/{id}"), post(rooms::update))
         .route(path("/api/rooms/{id}/cleanup"), post(room_cleanup::update))
         .route(path("/api/session"), get(auth::session_status))
+        .route(path("/api/version"), get(build_info::version))
         .route(path("/api/history"), get(history::history))
         .route(path("/api/read"), post(history::read))
         .route(path("/api/color"), post(colors::set))

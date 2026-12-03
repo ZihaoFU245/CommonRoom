@@ -279,12 +279,20 @@ test("current session revocation cancels a scheduled reconnect", async (t) => {
 });
 test("returning online retries immediately instead of waiting for backoff", (t) => {
   const h = fixture(t);
+  assert.equal(h.render().status, "connecting");
+  h.baseline();
+  assert.equal(h.render().status, "online");
   h.sockets[0].close();
+  assert.equal(h.render().status, "offline");
   h.listeners.get("online")();
+  assert.equal(h.render().status, "reconnecting");
+  assert.equal(h.render().socket.current, null);
   assert.equal(h.timers.size, 0);
   assert.equal(h.sockets.length, 2);
   h.listeners.get("focus")();
   assert.equal(h.sockets.length, 2, "do not overlap connection attempts");
+  h.baseline();
+  assert.equal(h.render().status, "online");
 });
 
 test("resume event bursts share one refresh and hidden pages cancel scheduled work", async (t) => {

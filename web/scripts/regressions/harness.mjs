@@ -97,6 +97,7 @@ export function probe(hook) {
 
 export async function test(name, run) {
   if (testFilter && !name.includes(testFilter)) return;
+  window.currentBrowserTest = name;
   const originals = { ...api };
   const stopTracking = trackFocusInput();
   try {

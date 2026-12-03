@@ -8,6 +8,9 @@ pub enum EngineError {
     Forbidden(String),
     Conflict(String),
     Unavailable(String),
+    Overloaded(String),
+    OrderingBusy(String),
+    RestartRequired(String),
     Internal(String),
 }
 impl EngineError {
@@ -18,6 +21,9 @@ impl EngineError {
             | Self::Forbidden(message)
             | Self::Conflict(message)
             | Self::Unavailable(message)
+            | Self::Overloaded(message)
+            | Self::OrderingBusy(message)
+            | Self::RestartRequired(message)
             | Self::Internal(message) => message,
         }
     }
@@ -28,6 +34,9 @@ impl EngineError {
             Self::Forbidden(_) => "forbidden",
             Self::Conflict(_) => "conflict",
             Self::Unavailable(_) => "unavailable",
+            Self::Overloaded(_) => "overloaded",
+            Self::OrderingBusy(_) => "ordering_busy",
+            Self::RestartRequired(_) => "restart_required",
             Self::Internal(_) => "internal",
         }
     }
@@ -65,7 +74,7 @@ impl From<super::database::Error> for EngineError {
             super::database::Error::InvalidData(message) => Self::Invalid(message),
             super::database::Error::Conflict(message) => Self::Conflict(message.into()),
             super::database::Error::RestartRequired => {
-                Self::Unavailable("Storage unavailable; restart the service.".into())
+                Self::RestartRequired("Storage unavailable; restart the service.".into())
             }
             super::database::Error::ReceiptConflict => {
                 Self::Conflict("Key already belongs to another message request.".into())

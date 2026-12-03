@@ -105,8 +105,9 @@ impl Coordinator {
         let us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.wait_stats.record(us, result.is_err());
         stats.record(us, result.is_err());
-        result
-            .map_err(|_| EngineError::Unavailable("Operation ordering busy; retry shortly.".into()))
+        result.map_err(|_| {
+            EngineError::OrderingBusy("Operation ordering busy; retry shortly.".into())
+        })
     }
     pub(crate) fn recovering(&self) -> bool {
         self.recovering.load(std::sync::atomic::Ordering::Acquire)

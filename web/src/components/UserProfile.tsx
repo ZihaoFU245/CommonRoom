@@ -20,12 +20,14 @@ import { CopyUsername } from "./CopyUsername.tsx";
 import { PickerIcon } from "./PickerIcon.tsx";
 import { ProfileStickers, ProfileStickerPreview } from "./ProfileStickers.tsx";
 import { SettingsContent } from "./SettingsContent.tsx";
+import { AppUpdateRow } from "./settings/AppUpdateRow.tsx";
 import { Chevron } from "./settings/ScopePicker.tsx";
 import type { SettingsProps } from "./settings/types.ts";
 
 export function UserProfile({
   heading,
   screen,
+  appUpdate,
   onOpenPage,
   onBack,
   onClose,
@@ -33,6 +35,7 @@ export function UserProfile({
 }: SettingsProps & {
   heading: RefObject<HTMLHeadingElement>;
   screen: ProfileScreen;
+  appUpdate?: { available: boolean; dismiss: () => void };
   onOpenPage: (page: ProfilePage) => void;
   onBack: () => void;
   onClose: () => void;
@@ -148,6 +151,9 @@ export function UserProfile({
           <section class="conversation-info-group">
             <h3>Settings</h3>
             <div class="conversation-settings-rows">
+              {isOverview && appUpdate?.available && (
+                <AppUpdateRow onDismiss={appUpdate.dismiss} />
+              )}
               {(
                 Object.keys(settingsSections) as Array<
                   keyof typeof settingsSections

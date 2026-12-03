@@ -423,6 +423,9 @@ pub(crate) async fn connection(
                     Ok(Err(
                         cause @ (crate::engine::EngineError::Conflict(_)
                         | crate::engine::EngineError::Unavailable(_)
+                        | crate::engine::EngineError::Overloaded(_)
+                        | crate::engine::EngineError::OrderingBusy(_)
+                        | crate::engine::EngineError::RestartRequired(_)
                         | crate::engine::EngineError::Internal(_)),
                     )) => {
                         tracing::warn!(code = cause.code(), "Socket update deferred");

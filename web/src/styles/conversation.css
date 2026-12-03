@@ -999,16 +999,6 @@ button:focus-visible {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.reply-quote .excerpt-attribution {
-  display: flex;
-  gap: 0.25em;
-  color: var(--subtle);
-}
-.excerpt-attribution bdi {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-weight: normal;
-}
 .selection-reply-drafts {
   display: grid;
   gap: 4px;

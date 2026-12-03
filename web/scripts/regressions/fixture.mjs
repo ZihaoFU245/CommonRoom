@@ -15,6 +15,7 @@ import { libraryPickerRegressions } from "./library-picker.mjs";
 import { libraryOwnershipRegressions } from "./library-ownership.mjs";
 import { results } from "./harness.mjs";
 
+window.browserTestProgress = results;
 await loginRegressions();
 await navigationRegressions();
 await userCardsRegressions();

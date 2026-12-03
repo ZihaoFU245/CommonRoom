@@ -100,7 +100,7 @@ pub(crate) fn io_permit(
 ) -> Result<IoPermit, crate::engine::EngineError> {
     let global = pool.clone().try_acquire_owned().map_err(|_| {
         super::metrics::increment(&metrics.io_rejections);
-        crate::engine::EngineError::Unavailable("Server busy; retry shortly.".into())
+        crate::engine::EngineError::Overloaded("Server busy; retry shortly.".into())
     })?;
     super::metrics::increment(&metrics.io_accepted);
     let active = metrics

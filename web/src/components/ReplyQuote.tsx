@@ -20,7 +20,7 @@ export function ReplyQuote({
   onJump: (target: ReplyJumpTarget) => void;
   excerpt?: SelectionExcerpt;
 }) {
-  const nameColor = useNameColor(excerpt ? "" : quote.from);
+  const nameColor = useNameColor(quote.from);
   return (
     <button
       type="button"
@@ -36,17 +36,9 @@ export function ReplyQuote({
           : "Jump to original message if it is loaded"
       }
     >
-      {excerpt ? (
-        <strong class="excerpt-attribution">
-          <span>Sender-supplied excerpt</span>
-          {" · "}
-          <bdi>{quote.from}</bdi>
-        </strong>
-      ) : (
-        <strong data-name-color={nameColor}>
-          <DisplayName name={quote.from} />
-        </strong>
-      )}
+      <strong data-name-color={excerpt ? undefined : nameColor}>
+        {excerpt ? <bdi>{quote.from}</bdi> : <DisplayName name={quote.from} />}
+      </strong>
       <span dir="auto">{quote.text}</span>
     </button>
   );

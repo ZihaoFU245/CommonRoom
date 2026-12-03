@@ -21,6 +21,7 @@ type MenuPosition = {
   touchHold?: true;
   sticker?: HTMLElement | undefined;
   media?: Element | null;
+  alignToTrigger?: boolean;
 };
 
 export const StickerActionsContext = createContext<
@@ -320,12 +321,15 @@ export function MessageActionMenu({
       element.style.maxHeight = `${Math.max(0, height - 16)}px`;
       element.style.maxWidth = `${Math.max(0, width - 16)}px`;
       const bounds = element.getBoundingClientRect();
+      const anchor = position.alignToTrigger
+        ? trigger.current?.getBoundingClientRect()
+        : undefined;
       const media = position.media?.getBoundingClientRect();
       const image = position.sticker
         ?.querySelector("img")
         ?.getBoundingClientRect();
-      const mediaBottom = media?.bottom ?? position.y;
-      const mediaTop = media?.top ?? position.y;
+      const mediaBottom = media?.bottom ?? anchor?.bottom ?? position.y;
+      const mediaTop = media?.top ?? anchor?.top ?? position.y;
       const below = Math.max(mediaBottom, image?.bottom ?? mediaBottom) + 8;
       const above =
         Math.min(mediaTop, image?.top ?? mediaTop) - 8 - bounds.height;
@@ -335,7 +339,8 @@ export function MessageActionMenu({
           : above >= top + 8
             ? above
             : position.y - 8 - bounds.height;
-      element.style.left = `${Math.max(left + 8, Math.min(position.x, left + width - bounds.width - 8))}px`;
+      const menuLeft = anchor ? anchor.right - bounds.width : position.x;
+      element.style.left = `${Math.max(left + 8, Math.min(menuLeft, left + width - bounds.width - 8))}px`;
       element.style.top = `${Math.max(top + 8, Math.min(nextTop, top + height - bounds.height - 8))}px`;
       element.style.visibility = "visible";
     };

@@ -13,6 +13,7 @@ let subscribedFromClick = false;
 const requests = [];
 let subscriptionCount = 0;
 let settingsLoads = 0;
+let failSave = true;
 
 api.pushSettings = async () => {
   settingsLoads += 1;
@@ -35,10 +36,18 @@ PushManager.prototype.subscribe = async (options) => {
   };
   return subscription;
 };
+const declarativeManager = {
+  getSubscription: PushManager.prototype.getSubscription,
+  subscribe: PushManager.prototype.subscribe,
+};
 api.installPush = async (value) => {
   if (value.endpoint !== endpoint + subscriptionCount)
     throw new Error("Unexpected subscription");
   requests.push(`install-${subscriptionCount}`);
+  if (failSave) {
+    failSave = false;
+    throw new Error("Could not save subscription.");
+  }
   installed = true;
   return { ok: true };
 };
@@ -70,6 +79,14 @@ mount("initial");
 window.expirePushSettings = () => {
   installed = false;
   mount("expired");
+};
+window.useDeclarativeManager = () => {
+  Object.defineProperty(window, "pushManager", { value: declarativeManager });
+  service.getRegistration = async () => undefined;
+  service.register = async () => {
+    throw new Error("Cannot register the worker.");
+  };
+  mount("declarative");
 };
 window.pushSettingsResult = async () => ({
   installed,

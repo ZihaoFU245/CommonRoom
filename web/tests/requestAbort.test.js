@@ -121,7 +121,10 @@ test("HTTP and preview requests work without AbortSignal.any and clean up on all
   t.mock.method(globalThis, "fetch", async () => {
     throw new TypeError("offline");
   });
-  await assert.rejects(api.mediaConfig(parent.signal), /offline/);
+  await assert.rejects(api.mediaConfig(parent.signal), {
+    name: "NetworkError",
+    message: /Check your connection/u,
+  });
   await assert.rejects(
     documentSource(
       "/api/media/d5cd8a44-d8b7-4c63-91fe-3cc63f106178/file",

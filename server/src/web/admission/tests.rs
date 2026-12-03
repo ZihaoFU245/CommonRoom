@@ -255,7 +255,7 @@ async fn shared_worker_budgets_count_overload_and_recover_after_release() {
     assert!(app.io_permit().is_err());
     assert!(matches!(
         app.password_permit(),
-        Err(crate::engine::EngineError::Unavailable(_))
+        Err(crate::engine::EngineError::Overloaded(_))
     ));
     let metrics = app.admission.metrics.stats();
     assert_eq!(metrics["io_jobs"]["active"], 1);

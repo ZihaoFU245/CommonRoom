@@ -1,6 +1,7 @@
 import type { RefObject } from "preact";
 import { useRef, useState } from "preact/hooks";
 import { sendFrame } from "../api/client.ts";
+import { NetworkError } from "../api/networkError.ts";
 import { createRequestLifecycle } from "../features/conversation/requestLifecycle.ts";
 
 export function useCommandRequests(socket: RefObject<WebSocket | null>) {
@@ -11,8 +12,7 @@ export function useCommandRequests(socket: RefObject<WebSocket | null>) {
   if (!lifecycleRef.current)
     lifecycleRef.current = createRequestLifecycle((frame) => {
       const connection = socket.current;
-      if (connection?.readyState !== WebSocket.OPEN)
-        throw new Error("Disconnected. Wait for the connection to recover.");
+      if (connection?.readyState !== WebSocket.OPEN) throw new NetworkError();
       sendFrame(connection, frame);
     }, setPending);
   const lifecycle = lifecycleRef.current;

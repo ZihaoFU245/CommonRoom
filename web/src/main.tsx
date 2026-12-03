@@ -1,7 +1,10 @@
 import { stopClientMetrics, recordClientMetric } from "./api/clientMetrics.ts";
 import { metric } from "./api/clientMetricSchema.ts";
 import { disconnectPreferences } from "./features/preferences/account.ts";
-import { loadInitialAccount } from "./api/bootstrap.ts";
+import {
+  connectAccountPreferences,
+  loadInitialAccount,
+} from "./api/bootstrap.ts";
 import mediaWorkerUrl from "virtual:media-worker-url";
 import { startMediaCache } from "./features/conversation/mediaController.ts";
 import { render } from "preact";
@@ -10,6 +13,9 @@ import { useEffect, useState } from "preact/hooks";
 import type { Snapshot } from "./api/protocol.ts";
 import { errorMessage } from "./api/protocol.ts";
 import { isUnauthorized } from "./api/client.ts";
+import { isNetworkFailure } from "./api/networkError.ts";
+import { readOfflineAccount } from "./api/offlineAccount.ts";
+import { serverBaseUrl } from "./api/server.ts";
 import { Login } from "./components/Login.tsx";
 import { useTheme } from "./hooks/useTheme.ts";
 import "./style.css";
@@ -20,6 +26,18 @@ import { trackFocusInput } from "./features/preferences/inputFocus.ts";
 const Chat = lazy(() =>
   import("./components/Chat.tsx").then(({ Chat }) => ({ default: Chat })),
 );
+
+window.addEventListener("vite:preloadError", () => {
+  if (!navigator.onLine) return;
+  try {
+    const key = `commonroom-chunk-reload:${location.pathname}:${import.meta.env.CHAT_COMMIT}`;
+    if (sessionStorage.getItem(key)) return;
+    sessionStorage.setItem(key, "1");
+    location.reload();
+  } catch {
+    // The error boundary still offers a manual reload.
+  }
+});
 
 // Chrome on iOS can also expose WebKit CSS features.
 if (
@@ -51,26 +69,79 @@ function App() {
     undefined,
   );
   const [initialError, setInitialError] = useState("");
+  const [bootstrapError, setBootstrapError] = useState("");
+  const [cached, setCached] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    let active = true;
     loadInitialAccount()
-      .then(setAccount)
-      .catch((error) => {
-        if (!isUnauthorized(error)) {
-          recordClientMetric(metric.bootstrapError);
-          setInitialError(errorMessage(error));
+      .then((snapshot) => {
+        if (active) setAccount(snapshot);
+      })
+      .catch(async (error: unknown) => {
+        if (isNetworkFailure(error)) {
+          const snapshot = await readOfflineAccount(serverBaseUrl());
+          if (!active) return;
+          if (snapshot) {
+            await connectAccountPreferences(snapshot, true);
+            if (!active) return;
+            setCached(true);
+            setAccount(snapshot);
+            return;
+          }
         }
-        setAccount(null);
+        if (!active) return;
+        if (isUnauthorized(error)) setAccount(null);
+        else {
+          recordClientMetric(metric.bootstrapError);
+          setBootstrapError(errorMessage(error));
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) setBootstrapError(errorMessage(error));
       });
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [attempt]);
   const loading = <div class="loading">Opening Commonroom…</div>;
+  if (bootstrapError)
+    return (
+      <div class="loading">
+        <div>
+          <p role="alert">{bootstrapError}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setBootstrapError("");
+              setAttempt((value) => value + 1);
+            }}
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setInitialError(bootstrapError);
+              setBootstrapError("");
+              setAccount(null);
+            }}
+          >
+            Sign in or change server
+          </button>
+        </div>
+      </div>
+    );
   if (account === undefined) return loading;
   return account ? (
     <Suspense fallback={loading}>
       <Chat
         initial={account}
+        cached={cached}
         onLogout={() => {
           stopClientMetrics();
           disconnectPreferences();
+          setCached(false);
           setAccount(null);
         }}
         appearance={appearance}

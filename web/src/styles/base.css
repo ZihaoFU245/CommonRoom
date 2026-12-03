@@ -55,6 +55,8 @@
   --danger: #a04135;
   --online: #16a34a;
   --offline: #a1a1aa;
+  --connection-offline: #dc2626;
+  --connection-pending: #a85b00;
   --scrim: #18181b55;
   --hairline: #a1a1aa;
   --shadow-float: 0 6px 20px #18181b14;
@@ -125,6 +127,8 @@
   --danger: #f08c7f;
   --online: #22c55e;
   --offline: #737373;
+  --connection-offline: #f87171;
+  --connection-pending: #fbbf24;
   --scrim: #000000a6;
   --hairline: #525252;
   --shadow-float: 0 6px 20px #00000059;

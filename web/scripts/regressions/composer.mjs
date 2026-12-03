@@ -1531,6 +1531,12 @@ export async function selectionReplyRegressions() {
       );
       const quotes = [...sent().querySelectorAll("button.reply-quote")];
       check(
+        quotes
+          .map((quote) => quote.querySelector("strong").textContent)
+          .join(",") === "bob,bob,carol",
+        "sent excerpts show only the author in the regular reply header",
+      );
+      check(
         quotes.map((quote) => quote.lastElementChild.textContent).join(",") ===
           "First part,Second part,Third part",
         "sent excerpts use the regular quote buttons",
@@ -1553,13 +1559,12 @@ export async function selectionReplyRegressions() {
       const legacyQuote = tests.querySelector(
         "#message-m-4 button.reply-quote",
       );
-      const attribution = legacyQuote.querySelector(".excerpt-attribution");
+      const attribution = legacyQuote.querySelector("strong");
       check(
-        attribution.querySelector("span").textContent ===
-          "Sender-supplied excerpt" &&
+        attribution.textContent === "alice" &&
           attribution.querySelector("bdi").textContent === "alice" &&
           !attribution.hasAttribute("data-name-color"),
-        "sender-authored Markdown keeps the attribution label and avoids account styling",
+        "sender-authored Markdown shows the author as plain text in the reply header",
       );
       const history = tests.querySelector(".message-list");
       const start = history.scrollTop;

@@ -2,6 +2,7 @@
 import { mediaConfigCache } from "./mediaConfigCache.ts";
 import { invalidateMedia } from "../features/conversation/mediaInvalidation.ts";
 import { readStorage, writeStorage } from "./browserStorage.ts";
+import { clearOfflineAccount } from "./offlineAccount.ts";
 let selectedServer: string | undefined;
 
 export function serverBaseUrl(): string {
@@ -50,12 +51,17 @@ export function savedServerUrl(): string {
 
 export function saveServerUrl(value: string): string {
   const url = normalizeServerUrl(value || new URL(".", document.baseURI).href);
+  const previous = serverBaseUrl();
   if (!writeStorage(storageKey(), url)) {
     throw new Error(
       "Browser storage is unavailable. The server URL could not be saved.",
     );
   }
   selectedServer = url;
+  if (previous !== url)
+    clearOfflineAccount(previous).catch((error: unknown) =>
+      console.error("Offline account reset failed", error),
+    );
   mediaConfigCache.clear();
   invalidateMedia(undefined, true).catch((error: unknown) =>
     console.error("Media access reset failed", error),

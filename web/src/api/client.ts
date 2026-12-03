@@ -13,6 +13,15 @@ import { requestAbort } from "./requestAbort.ts";
 import { mediaFileUrl } from "./mediaFile.ts";
 import { invalidateMedia } from "../features/conversation/mediaInvalidation.ts";
 import { mediaStatusCache } from "../features/conversation/mediaStatusCache.ts";
+import { isNetworkFailure, NetworkError } from "./networkError.ts";
+import {
+  beginOfflineAccount,
+  clearOfflineAccount,
+  offlineWriteSession,
+  readOfflineMediaList,
+  saveOfflineMediaList,
+} from "./offlineAccount.ts";
+import { boundSnapshot } from "../features/conversation/historyCache.ts";
 import { resolveMediaRead } from "../features/conversation/mediaController.ts";
 import {
   isLibraryPage,
@@ -64,8 +73,7 @@ export function isUnauthorized(error: unknown) {
 }
 
 export function sendFrame(socket: WebSocket, frame: ClientFrame) {
-  if (socket.readyState !== 1)
-    throw new Error("Disconnected. Please reconnect.");
+  if (socket.readyState !== 1) throw new NetworkError();
   socket.send(JSON.stringify(frame));
 }
 
@@ -76,11 +84,14 @@ async function request<T>(
   signal?: AbortSignal,
   timeoutMs = 15000,
   nameColors = false,
+  onResponse?: (response: Response) => void,
 ): Promise<T> {
   const cancellation = requestAbort(timeoutMs, signal);
   let phase: "request" | "response" | "status" = "request";
   try {
     const base = serverBaseUrl();
+    cancellation.signal.throwIfAborted();
+    if (globalThis.navigator?.onLine === false) throw new NetworkError();
     const response = await fetch(new URL(`api/${path}`, base), {
       method: body === undefined ? "GET" : "POST",
       credentials: "include",
@@ -115,6 +126,7 @@ async function request<T>(
     phase = "status";
     cancellation.signal.throwIfAborted();
     if (response.status === 401) {
+      await clearOfflineAccount(base);
       attachmentPages.clear();
       mediaConfigCache.clear();
       invalidateMedia(undefined, true).catch((error: unknown) => {
@@ -139,6 +151,7 @@ async function request<T>(
         "Invalid server response. Please reload or check the server version.",
       );
     }
+    onResponse?.(response);
     return value;
   } catch (error) {
     if (cancellation.signal.aborted) {
@@ -150,6 +163,7 @@ async function request<T>(
       (phase === "response" && error instanceof TypeError)
     ) {
       recordClientMetric(metric.apiNetworkError);
+      if (error instanceof TypeError) throw new NetworkError(error);
     } else if (phase === "response") {
       recordClientMetric(metric.apiInvalidResponse);
     }
@@ -189,6 +203,7 @@ function isPreferences(value: unknown): value is PreferenceState {
 interface PushSettings {
   public_key: string | null;
   installed: boolean;
+  subscription_id?: string | null;
 }
 
 function isPushSettings(value: unknown): value is PushSettings {
@@ -198,15 +213,47 @@ function isPushSettings(value: unknown): value is PushSettings {
     "public_key" in value &&
     (value.public_key === null || typeof value.public_key === "string") &&
     "installed" in value &&
-    typeof value.installed === "boolean"
+    typeof value.installed === "boolean" &&
+    (!("subscription_id" in value) ||
+      value.subscription_id === null ||
+      typeof value.subscription_id === "string")
   );
+}
+
+async function mediaList<T>(
+  key: string,
+  signal: AbortSignal,
+  validate: (value: unknown) => value is T,
+  load: () => Promise<T>,
+) {
+  const server = serverBaseUrl();
+  const session = offlineWriteSession(server);
+  try {
+    const value = await load();
+    signal.throwIfAborted();
+    await saveOfflineMediaList(session, key, value);
+    return value;
+  } catch (error) {
+    if (error instanceof ApiError && [401, 403, 404].includes(error.status))
+      await saveOfflineMediaList(session, key);
+    if (!isNetworkFailure(error)) throw error;
+    const saved = await readOfflineMediaList(server, key, validate);
+    signal.throwIfAborted();
+    if (saved !== undefined) return saved;
+    throw error;
+  }
 }
 
 export const api = {
   pushSettings: (signal: AbortSignal) =>
     request("notifications/push", isPushSettings, undefined, signal),
   installPush: (subscription: PushSubscriptionJSON) =>
-    request("notifications/push", isOk, { subscription }),
+    request("notifications/push", isOk, {
+      subscription: {
+        ...subscription,
+        scope: new URL(".", document.baseURI).href,
+      },
+    }),
   uninstallPush: () =>
     request("notifications/push", isOk, { subscription: null }),
   fileLink: async (href: string, signal: AbortSignal, download = false) => {
@@ -322,24 +369,30 @@ export const api = {
     signal: AbortSignal,
     account = "",
   ) =>
-    view !== "owned" && !after
-      ? sharedLibrarySections(
-          JSON.stringify([serverBaseUrl(), account]),
-          signal,
-          (batchSignal) =>
-            request(
-              "library?sections=true",
-              isLibrarySections,
+    mediaList(
+      JSON.stringify(["library", account, view, after]),
+      signal,
+      isLibraryPage,
+      () =>
+        view !== "owned" && !after
+          ? sharedLibrarySections(
+              JSON.stringify([serverBaseUrl(), account]),
+              signal,
+              (batchSignal) =>
+                request(
+                  "library?sections=true",
+                  isLibrarySections,
+                  undefined,
+                  batchSignal,
+                ),
+            ).then((sections) => sections[view])
+          : request(
+              `library?owned=${view === "owned"}&recent=${view === "recent"}&after=${encodeURIComponent(after)}`,
+              isLibraryPage,
               undefined,
-              batchSignal,
+              signal,
             ),
-        ).then((sections) => sections[view])
-      : request(
-          `library?owned=${view === "owned"}&recent=${view === "recent"}&after=${encodeURIComponent(after)}`,
-          isLibraryPage,
-          undefined,
-          signal,
-        ),
+    ),
   libraryMove: (
     id: string,
     anchor: { before_id: string } | { after_id: string },
@@ -415,6 +468,7 @@ export const api = {
       query.set("colors", nameColors ? "1" : "0");
       if (startup.room) query.set("room", startup.room);
     }
+    let expires = 0;
     const result = await request(
       startup ? `me?${query}` : "me",
       isSnapshot,
@@ -422,17 +476,38 @@ export const api = {
       undefined,
       15000,
       !startup && nameColors,
+      (response) => {
+        expires = Number(response.headers.get("x-chat-session-expires")) * 1000;
+      },
     );
-    if (serverBaseUrl() === base)
+    if (serverBaseUrl() === base) {
       mediaConfigCache.observeInstance(base, result.sync?.instance);
+      if (expires)
+        await beginOfflineAccount(base, boundSnapshot(result), expires);
+    }
     return result;
   },
   session: () => request("session", isOk),
+  version: (signal: AbortSignal) =>
+    request(
+      "version",
+      (value): value is { ui_build: string | null } =>
+        typeof value === "object" &&
+        value !== null &&
+        "ui_build" in value &&
+        (value.ui_build === null ||
+          (typeof value.ui_build === "string" &&
+            /^[a-f0-9]{20}$/u.test(value.ui_build))),
+      undefined,
+      signal,
+      5000,
+    ),
   login: async (username: string, password: string) => {
     attachmentPages.clear();
     mediaConfigCache.clear();
     await invalidateMedia(undefined, true);
     const result = await request("login", isOk, { username, password });
+    await clearOfflineAccount(serverBaseUrl());
     mediaConfigCache.clear();
     await invalidateMedia(undefined, true);
     return result;
@@ -444,6 +519,7 @@ export const api = {
     mediaConfigCache.clear();
     await invalidateMedia(undefined, true);
     const result = await request("logout", isOk, {});
+    await clearOfflineAccount(serverBaseUrl());
     mediaConfigCache.clear();
     await invalidateMedia(undefined, true);
     return result;
@@ -456,7 +532,10 @@ export const api = {
   ) => {
     const query = new URLSearchParams({ view, kind });
     if (cursor) query.set("cursor", cursor);
-    return request(`media?${query}`, isAttachmentPage, undefined, signal);
+    const path = `media?${query}`;
+    return mediaList(path, signal, isAttachmentPage, () =>
+      request(path, isAttachmentPage, undefined, signal),
+    );
   },
   history: (
     view: string,

@@ -370,7 +370,7 @@ async fn ordering_deadlines_release_partial_locks_and_report_timeouts() {
         coordinator
             .conversations(vec!["a".into(), "b".into()])
             .await,
-        Err(EngineError::Unavailable(_))
+        Err(EngineError::OrderingBusy(_))
     ));
     // The first lock in a partially acquired set must have been released.
     let independent = coordinator.conversation("a".into()).await.unwrap();
