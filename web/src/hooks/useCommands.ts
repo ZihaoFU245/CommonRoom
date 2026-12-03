@@ -16,8 +16,15 @@ import { useCommandPreferences } from "./useCommandPreferences.ts";
 import { mediaMarkdown } from "../api/media.ts";
 import { hasMessageContent } from "../features/conversation/messageContent.ts";
 import { useMediaUploads } from "./useMediaUploads.ts";
+import { focusControl } from "../features/preferences/inputFocus.ts";
 import type { RefObject } from "preact";
-import { useMemo } from "preact/hooks";
+import { useMemo, useRef, useState } from "preact/hooks";
+import {
+  selectionReplyMarkdown,
+  selectionReplyTail,
+  type SelectionReply,
+  type SelectionQuote,
+} from "../features/conversation/selectionReply.ts";
 import type {
   Snapshot,
   Room,
@@ -117,6 +124,56 @@ export function useCommands({
     logout,
   });
   const outbox = useOutgoingMessages();
+  const replyScope = room?.id ?? state.private_access[selected]?.id ?? selected;
+  const [selectionDrafts, setSelectionDrafts] = useState(
+    () => new Map<string, readonly SelectionReply[]>(),
+  );
+  const selectionReplies = selectionDrafts.get(replyScope);
+  const quoteKey = useRef(0);
+  const [selectionEditor, setSelectionEditor] = useState<{
+    scope: string;
+    key: number;
+    previous?: SelectionReply;
+  }>();
+  const activeReply =
+    selectionEditor?.scope === replyScope
+      ? selectionReplies?.find(({ key }) => key === selectionEditor.key)
+      : undefined;
+
+  function changeAnswer(key: number, answer: string, ready: boolean) {
+    updateSelectionReplies((current) =>
+      current.map((reply) =>
+        reply.key === key ? { ...reply, answer, ready } : reply,
+      ),
+    );
+  }
+  function removeSelectionReply(key: number) {
+    updateSelectionReplies((current) =>
+      current.filter((reply) => reply.key !== key),
+    );
+    if (activeReply?.key === key) setSelectionEditor(undefined);
+  }
+  function cancelSelectionEdit() {
+    if (!activeReply) return;
+    const previous = selectionEditor?.previous;
+    if (previous) changeAnswer(previous.key, previous.answer, previous.ready);
+    else removeSelectionReply(activeReply.key);
+    setSelectionEditor(undefined);
+  }
+
+  function updateSelectionReplies(
+    update: (replies: readonly SelectionReply[]) => readonly SelectionReply[],
+  ) {
+    setSelectionDrafts((drafts) => {
+      const current = drafts.get(replyScope);
+      const next = update(current ?? []);
+      if (next === current) return drafts;
+      const updated = new Map(drafts);
+      if (next.length) updated.set(replyScope, next);
+      else updated.delete(replyScope);
+      return updated;
+    });
+  }
   const { lifecycle, pending } = useCommandRequests(socket);
   const {
     draft,
@@ -147,6 +204,8 @@ export function useCommands({
     availableCommands,
     send,
   });
+  const plainText = expandAlias(draft.trim(), aliases);
+  const commandDraft = plainText.startsWith("/");
   const mediaUpload = useMediaUploads(
     room?.id ??
       (direct && peer ? `@direct:${peer}` : state.private_access[selected]?.id),
@@ -167,11 +226,21 @@ export function useCommands({
   });
   function send(event: Event) {
     event.preventDefault();
+    if (activeReply) {
+      if (
+        !permissions.includes("w:message.create") ||
+        !hasMessageContent(activeReply.answer)
+      )
+        return;
+      changeAnswer(activeReply.key, activeReply.answer.trim(), true);
+      setSelectionEditor(undefined);
+      focusControl(input.current, { preventScroll: true });
+      return;
+    }
     if (mediaUpload.busy) return;
     const attachment = mediaUpload.attachment;
     if (attachment && !permissions.includes("w:media.upload")) return;
-    const plainText = expandAlias(draft.trim(), aliases);
-    if (attachment && plainText.startsWith("/")) {
+    if (attachment && commandDraft) {
       append(
         plainText,
         "Remove the attachment before running a command.",
@@ -190,9 +259,19 @@ export function useCommands({
       );
       return;
     }
-    const text = attachment
-      ? [attachmentMarkdown, plainText].filter(Boolean).join("\n\n")
-      : plainText;
+    const repliesToSend = commandDraft ? undefined : selectionReplies;
+    if (repliesToSend?.some(({ ready }) => !ready)) return;
+    const text = repliesToSend?.length
+      ? [
+          selectionReplyMarkdown(repliesToSend),
+          attachmentMarkdown,
+          selectionReplyTail(draft.trim(), markdown),
+        ]
+          .filter(Boolean)
+          .join("\n\n")
+      : attachment
+        ? [attachmentMarkdown, plainText].filter(Boolean).join("\n\n")
+        : plainText;
     if (
       !hasMessageContent(text) ||
       (text.startsWith("/") ? lifecycle.pending : !lifecycle.canSubmitMessage())
@@ -342,7 +421,8 @@ export function useCommands({
       selected,
       peer,
       replyId: replyTarget?.id ?? null,
-      markdown: attachment ? true : markdown,
+      markdown: attachment || repliesToSend?.length ? true : markdown,
+      ...(repliesToSend ? { selectionReplies: repliesToSend } : {}),
     });
     const kind = deletionKind(text);
     if (kind) return requestDelete(() => submitComposer(submission), kind);
@@ -359,6 +439,7 @@ export function useCommands({
     if (outgoingKey) {
       setDraft("");
       setReplyTarget(null);
+      if (submission.selectionReplies) updateSelectionReplies(() => []);
     }
     dismissHints();
     lifecycle.submit({
@@ -371,8 +452,13 @@ export function useCommands({
       frame: submissionFrame(submission),
       parallel: message && !attached,
       complete: (data, current) => {
-        if (attached && data.kind !== "error")
+        if (attached && data.kind !== "error") {
           mediaUpload.published(attached.media.media_id);
+          if (submission.selectionReplies)
+            updateSelectionReplies((current) =>
+              current === submission.selectionReplies ? [] : current,
+            );
+        }
         if (outgoingKey) {
           outbox.complete(outgoingKey, data);
         } else
@@ -423,27 +509,61 @@ export function useCommands({
     permissions,
     debug: navigation.debug,
     draft,
+    commandDraft,
     pending:
       pending ||
-      (draft.trim().startsWith("/")
-        ? lifecycle.pending
-        : !lifecycle.canSubmitMessage()),
+      (commandDraft ? lifecycle.pending : !lifecycle.canSubmitMessage()),
     outgoing: outbox.outgoing,
     restoreOutgoing: (key: string) => {
-      if (draftRef.current) return;
+      if (draftRef.current || selectionReplies?.length) return;
       const item = outbox.take(key);
       if (!item) return;
       setSelected(item.view);
       setDraft(item.draft);
       setReplyTarget(item.reply);
+      if (item.selectionReplies.length)
+        updateSelectionReplies(() => item.selectionReplies);
     },
     replyTarget,
     setReplyTarget,
-    hints,
+    selectionReplies,
+    activeReply,
+    composerDraft: activeReply?.answer ?? draft,
+    addSelectionReply(quote: SelectionQuote) {
+      const key = ++quoteKey.current;
+      updateSelectionReplies((current) => [
+        ...current,
+        { key, quote, answer: "", ready: false },
+      ]);
+      setSelectionEditor({ scope: replyScope, key });
+      focusControl(input.current, { preventScroll: true });
+    },
+    editSelectionReply(this: void, reply: SelectionReply) {
+      setSelectionEditor({
+        scope: replyScope,
+        key: reply.key,
+        previous: reply,
+      });
+      focusControl(input.current, { preventScroll: true });
+    },
+    removeSelectionReply,
+    cancelSelectionEdit,
+    leaveSelectionEdit: () => setSelectionEditor(undefined),
+    hints: activeReply ? [] : hints,
     activeHint,
     send,
-    edit,
-    keydown,
+    edit: (value: string) => {
+      if (activeReply) changeAnswer(activeReply.key, value, false);
+      else edit(value);
+    },
+    keydown: (event: Parameters<typeof keydown>[0]) => {
+      if (!activeReply) return keydown(event);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        cancelSelectionEdit();
+      }
+      if (event.key === "Enter" && !event.shiftKey) send(event);
+    },
     selectCaret,
     acceptHint,
     reactTo,

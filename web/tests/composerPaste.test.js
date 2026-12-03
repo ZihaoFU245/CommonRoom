@@ -28,7 +28,7 @@ const hooks = registerHooks({
         format: "module",
         shortCircuit: true,
         source:
-          "export const useRef=(value)=>({current:value});export const useEffect=()=>{};export const useContext=()=>({});export const useState=(value)=>[value,()=>{}];",
+          "export const useRef=(value)=>({current:value});export const useEffect=()=>{};export const useLayoutEffect=()=>{};export const useContext=()=>({});export const useState=(value)=>[value,()=>{}];",
       };
     if (url === "test:composer-compat")
       return {

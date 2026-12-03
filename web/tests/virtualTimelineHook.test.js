@@ -423,3 +423,48 @@ test("reply navigation centers measured virtual rows and highlights only on arri
   f.flush(performance.now() + 400);
   assert.equal(arrivals, 1);
 });
+
+test("excerpt navigation reserves time to ease toward a late destination", (t) => {
+  const f = fixture(t);
+  f.scroll(4917);
+  const started = performance.now();
+  let resolving = true;
+  let arrivals = 0;
+  let cancelled = 0;
+  const destination = {
+    resolve: () => (resolving ? "pending" : 1750),
+    cancel: () => cancelled++,
+  };
+  f.handle.current.scrollToSequence(
+    20,
+    0,
+    true,
+    true,
+    () => arrivals++,
+    destination,
+  );
+  f.flush(started + 260);
+  const waiting = f.viewport.scrollTop;
+  assert.equal(arrivals, 0);
+  resolving = false;
+  f.flush(started + 310);
+  assert.ok(f.viewport.scrollTop < waiting && f.viewport.scrollTop > 1750);
+  assert.equal(arrivals, 0);
+  f.flush(started + 420);
+  assert.equal(f.viewport.scrollTop, 1750);
+  assert.equal(arrivals, 1);
+  assert.equal(cancelled, 0);
+
+  f.handle.current.scrollToSequence(
+    20,
+    0,
+    true,
+    true,
+    () => arrivals++,
+    destination,
+  );
+  f.interrupt("wheel");
+  f.flush(started + 800);
+  assert.equal(arrivals, 1);
+  assert.equal(cancelled, 1);
+});

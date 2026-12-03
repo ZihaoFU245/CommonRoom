@@ -1,11 +1,13 @@
+import type { Message } from "../api/protocol.ts";
+import type { ReplyJumpTarget } from "../features/conversation/selectionReply.ts";
+import { prepareReplyExcerpt } from "../features/conversation/replyExcerptHighlight.ts";
 import type { TimelineEntry } from "../features/conversation/console.ts";
 import type { RefObject } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { useEvent } from "./useEvent.ts";
 import type { VirtualTimelineHandle } from "./useVirtualTimeline.ts";
-type JumpTarget = { id?: string; sequence?: number | undefined };
 
-function findTarget(entries: TimelineEntry[], target: JumpTarget) {
+function findTarget(entries: TimelineEntry[], target: ReplyJumpTarget) {
   return entries.find(
     (entry) =>
       entry.kind === "message" &&
@@ -22,12 +24,13 @@ export function useReplyJump(
   virtualTimeline: RefObject<VirtualTimelineHandle>,
   atBottom: RefObject<boolean>,
   loadSequence: (sequence: number) => void,
-  virtualWindow: { start: number; end: number; layoutVersion: number },
+  expand: (message: Message, expanded: boolean) => void,
 ) {
   // A reply can point outside the virtual window, so scroll the timeline to its
   // sequence and center the row once that window renders.
-  const pendingReply = useRef<JumpTarget | null>(null);
+  const pendingReply = useRef<ReplyJumpTarget | null>(null);
   const highlight = useRef<Animation | null>(null);
+  const cancelExcerpt = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     const reduced = globalThis.matchMedia("(prefers-reduced-motion: reduce)");
     const stopHighlight = () => {
@@ -37,50 +40,60 @@ export function useReplyJump(
     reduced.addEventListener("change", stopHighlight);
     return () => {
       pendingReply.current = null;
+      cancelExcerpt.current?.();
+      cancelExcerpt.current = null;
       stopHighlight();
       reduced.removeEventListener("change", stopHighlight);
     };
   }, [motionScope]);
-  const reveal = useEvent((id: string, scroll = true) => {
-    const element = document.getElementById(id);
-    if (!element || !historyElement.current?.contains(element)) return false;
+  const startJump = useEvent((message: Message, target: ReplyJumpTarget) => {
+    const id = `message-${message.id}`;
+    const excerpt =
+      target.excerpt &&
+      prepareReplyExcerpt(id, target.excerpt, () => expand(message, true));
+    cancelExcerpt.current = excerpt ? excerpt.dispose : null;
     atBottom.current = false;
-    if (scroll) element.scrollIntoView({ block: "center" });
-    // Reuse the hover wash so a jump is easy to follow, then let it fade.
-    highlight.current?.cancel();
-    highlight.current = null;
-    if (globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches)
-      return true;
-    highlight.current = element.animate(
-      [
-        { backgroundColor: "var(--wash)" },
-        { backgroundColor: "var(--wash)", offset: 0.6 },
-        { backgroundColor: "transparent" },
-      ],
-      { duration: 1200, easing: "ease-out" },
+    virtualTimeline.current?.scrollToSequence(
+      message.sequence,
+      0,
+      true,
+      true,
+      () => {
+        if (excerpt?.highlight()) return;
+        const element = document.getElementById(id);
+        if (
+          !element ||
+          !historyElement.current?.contains(element) ||
+          globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches
+        )
+          return;
+        highlight.current = element.animate(
+          [
+            { backgroundColor: "var(--wash)" },
+            { backgroundColor: "var(--wash)", offset: 0.6 },
+            { backgroundColor: "transparent" },
+          ],
+          { duration: 1200, easing: "ease-out" },
+        );
+      },
+      excerpt
+        ? { resolve: excerpt.destination, cancel: excerpt.dispose }
+        : undefined,
     );
-    return true;
   });
-  const jumpToReply = useEvent((target: JumpTarget) => {
+  const jumpToReply = useEvent((target: ReplyJumpTarget) => {
     // A second click supersedes a jump whose history request is still pending.
     pendingReply.current = null;
+    cancelExcerpt.current?.();
+    cancelExcerpt.current = null;
+    highlight.current?.cancel();
+    highlight.current = null;
     const entry = findTarget(entries, target);
     if (entry?.kind === "message") {
-      const id = `message-${entry.message.id}`;
-      atBottom.current = false;
-      virtualTimeline.current?.scrollToSequence(
-        entry.message.sequence,
-        0,
-        true,
-        true,
-        () => {
-          reveal(id, false);
-        },
-      );
+      startJump(entry.message, target);
       return;
     }
     virtualTimeline.current?.cancelScroll?.();
-    // The original is outside the loaded history; page around it by sequence.
     if (!target.sequence) return;
     atBottom.current = false;
     pendingReply.current = target;
@@ -91,20 +104,8 @@ export function useReplyJump(
     if (!target) return;
     const entry = findTarget(entries, target);
     if (entry?.kind !== "message") return;
-    if (reveal(`message-${entry.message.id}`)) {
-      pendingReply.current = null;
-      return;
-    }
-    atBottom.current = false;
-    virtualTimeline.current?.scrollToSequence(entry.message.sequence);
-  }, [
-    entries,
-    atBottom,
-    reveal,
-    virtualTimeline,
-    virtualWindow.start,
-    virtualWindow.end,
-    virtualWindow.layoutVersion,
-  ]);
+    pendingReply.current = null;
+    startJump(entry.message, target);
+  }, [entries, startJump]);
   return jumpToReply;
 }

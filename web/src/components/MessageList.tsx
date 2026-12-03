@@ -1,3 +1,4 @@
+import type { SelectionExcerpt } from "../features/conversation/selectionReply.ts";
 import type { TimelineEntry } from "../features/conversation/console.ts";
 import { DisplayName } from "./DisplayName.tsx";
 import {
@@ -25,6 +26,7 @@ import {
 import { messageActions } from "../features/conversation/permissions.ts";
 import type { NotificationStatusContext } from "./NotificationStatus.tsx";
 import { ConsoleOutput } from "./ConsoleOutput.tsx";
+import { SelectionReplyButton } from "./SelectionReplyButton.tsx";
 import { ConsoleMessage } from "./ConsoleMessage.tsx";
 interface Props {
   motionScope: string;
@@ -45,6 +47,8 @@ interface Props {
   onReact: (message: Message, value: string) => void;
   onEdit: (message: Message, value: string) => Promise<boolean>;
   onReply: (message: Message) => void;
+  onSelectReply?:
+    ((message: Message, excerpt: SelectionExcerpt) => void) | undefined;
   onDelete: (message: Message) => void;
   loadSequence: (sequence: number) => void;
   mediaJump?: { sequence: number } | undefined;
@@ -74,6 +78,7 @@ export const MessageList = memo(function MessageList({
   onReact,
   onEdit,
   onReply,
+  onSelectReply,
   onDelete,
   loadSequence,
   mediaJump,
@@ -146,7 +151,7 @@ export const MessageList = memo(function MessageList({
     virtualTimeline,
     atBottom,
     loadSequence,
-    virtualWindow,
+    expansion,
   );
   useLayoutEffect(() => {
     if (mediaJump) {
@@ -213,6 +218,7 @@ export const MessageList = memo(function MessageList({
           latex={latex}
           canReact={actions.react}
           canReply={actions.reply}
+          canSelectReply={Boolean(onSelectReply && actions.reply && !pending)}
           canEdit={actions.edit}
           anchorEditorBottom={index === entries.length - 1}
           canDelete={actions.retract}
@@ -267,6 +273,22 @@ export const MessageList = memo(function MessageList({
             <div ref={end} />
           </div>
         </section>
+        {onSelectReply &&
+          !pending &&
+          permissions.includes("w:message.create") && (
+            <SelectionReplyButton
+              key={motionScope}
+              history={historyElement}
+              onReply={(id, excerpt) => {
+                const entry = entries.find(
+                  (candidate) =>
+                    candidate.kind === "message" && candidate.message.id === id,
+                );
+                if (entry?.kind === "message")
+                  onSelectReply(entry.message, excerpt);
+              }}
+            />
+          )}
         <div
           class="visually-hidden"
           role="log"

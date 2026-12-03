@@ -2,6 +2,7 @@
 export class TimelineScrollMotion {
   private frame = 0;
   private target: (() => number | undefined) | null = null;
+  private interrupted: (() => void) | undefined;
   private viewport: HTMLElement;
   private update: () => void;
 
@@ -17,13 +18,9 @@ export class TimelineScrollMotion {
   cancel(): void {
     cancelAnimationFrame(this.frame);
     this.target = null;
-  }
-
-  finish(): void {
-    const top = this.target?.();
-    this.cancel();
-    if (top !== undefined) this.viewport.scrollTop = top;
-    this.update();
+    const interrupted = this.interrupted;
+    this.interrupted = undefined;
+    interrupted?.();
   }
 
   /** Retain an instant restore while the new virtual window is being measured. */
@@ -52,15 +49,25 @@ export class TimelineScrollMotion {
     settle(started);
   }
 
-  scrollTo(target: () => number | undefined, complete?: () => void): void {
+  scrollTo(
+    target: () => number | undefined,
+    complete?: () => void,
+    destination?: { pending: () => boolean; cancel: () => void },
+  ): void {
     this.cancel();
-    this.target = target;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      this.finish();
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (reduced.matches && !destination) {
+      const top = target();
+      if (top !== undefined) this.viewport.scrollTop = top;
+      this.update();
       complete?.();
       return;
     }
-    const started = performance.now();
+    this.target = target;
+    this.interrupted = destination?.cancel;
+    const duration = 300;
+    let previous = performance.now();
+    let elapsed = 0;
     let remaining = 1;
     const tick = (now: number) => {
       const top = this.target?.();
@@ -68,17 +75,28 @@ export class TimelineScrollMotion {
         this.cancel();
         return;
       }
-      const progress = Math.min(1, Math.max(0, (now - started) / 300));
+      const pending = destination?.pending() ?? false;
+      // Preserve enough easing time to adjust to an excerpt that mounts or
+      // unfolds near the end of the jump.
+      elapsed = Math.max(
+        elapsed,
+        Math.min(
+          elapsed + Math.max(0, now - previous),
+          pending ? 180 : duration,
+        ),
+      );
+      previous = now;
+      const progress = reduced.matches && !pending ? 1 : elapsed / duration;
       const nextRemaining = (1 - progress) ** 3;
-      // Apply the easing to the distance still ahead. A change to the virtual
-      // extent must not replay the elapsed part of the jump at a new distance.
       const current = this.viewport.scrollTop;
-      this.viewport.scrollTop =
-        current + (top - current) * (1 - nextRemaining / remaining);
+      this.viewport.scrollTop = reduced.matches
+        ? top
+        : current + (top - current) * (1 - nextRemaining / remaining);
       remaining = nextRemaining;
       this.update();
       if (progress < 1) this.frame = requestAnimationFrame(tick);
       else {
+        this.interrupted = undefined;
         this.cancel();
         complete?.();
       }

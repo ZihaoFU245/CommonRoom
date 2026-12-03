@@ -1,3 +1,4 @@
+import type { SelectionExcerpt } from "../features/conversation/selectionReply.ts";
 import { saveAccountPreferences } from "../features/preferences/account.ts";
 import {
   clientMetricClock,
@@ -437,7 +438,7 @@ export function Chat({
     },
   });
   const {
-    draft,
+    composerDraft,
     pending,
     replyTarget,
     setReplyTarget,
@@ -457,7 +458,7 @@ export function Chat({
     moveResize,
     endResize,
     resizeComposer,
-  } = useComposerResize(fonts.chat, input, draft);
+  } = useComposerResize(fonts.chat, input, composerDraft);
   const {
     unread,
     historyReady,
@@ -580,9 +581,20 @@ export function Chat({
     commands.retract(message),
   );
   const handleReply = useEvent((message: Message) => {
+    commands.leaveSelectionEdit();
     setReplyTarget({ ...message, view: selected });
     focusControl(input.current);
   });
+  const handleSelectionReply = useEvent(
+    (message: Message, excerpt: SelectionExcerpt) => {
+      commands.addSelectionReply({
+        id: message.id,
+        sequence: message.sequence,
+        from: message.from,
+        ...excerpt,
+      });
+    },
+  );
   const handleLoadSequence = useEvent(loadSequence);
   const [mediaJump, setMediaJump] = useState<{
     view: string;
@@ -871,6 +883,9 @@ export function Chat({
                   onReact={handleReact}
                   onEdit={handleEdit}
                   onReply={handleReply}
+                  onSelectReply={
+                    conversationDisplayed ? handleSelectionReply : undefined
+                  }
                   onDelete={handleDelete}
                   loadSequence={handleLoadSequence}
                   mediaJump={
@@ -901,6 +916,7 @@ export function Chat({
                 items={commands.outgoing}
                 selected={selected}
                 draft={commands.draft}
+                hasSelectionReplies={Boolean(commands.selectionReplies?.length)}
                 restore={commands.restoreOutgoing}
               />
               <Composer
@@ -915,9 +931,15 @@ export function Chat({
                 hints={hints}
                 activeHint={activeHint}
                 replyTarget={replyTarget}
+                selectionReplies={commands.selectionReplies}
+                activeReply={commands.activeReply}
+                cancelSelectionEdit={commands.cancelSelectionEdit}
+                editSelectionReply={commands.editSelectionReply}
+                removeSelectionReply={commands.removeSelectionReply}
                 input={input}
                 alwaysSendWithEnter={alwaysSendWithEnter}
-                draft={draft}
+                draft={composerDraft}
+                commandDraft={commands.commandDraft}
                 pending={pending}
                 startResize={startResize}
                 moveResize={moveResize}

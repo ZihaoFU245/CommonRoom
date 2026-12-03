@@ -710,6 +710,45 @@ button:focus-visible {
 .message-action-trigger {
   display: none;
 }
+.reply-icon,
+.selection-reply-pen {
+  display: block;
+  width: 18px;
+  height: 18px;
+  background: currentcolor;
+}
+.reply-icon {
+  mask: url("../assets/reply.svg") center / contain no-repeat;
+}
+.selection-reply-pen {
+  mask: url("../assets/pen-line.svg") center / contain no-repeat;
+}
+.selection-reply-button {
+  position: fixed;
+  inset: auto;
+  z-index: 31;
+  display: grid;
+  place-items: center;
+  visibility: hidden;
+  inline-size: 36px;
+  block-size: 36px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  color: var(--accent-ink);
+  box-shadow: var(--shadow-pop);
+}
+.selection-reply-button:is(:hover, :focus-visible) {
+  background: var(--wash);
+}
+@media (any-pointer: coarse) {
+  .selection-reply-button {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+}
 .message-action-menu {
   position: fixed;
   visibility: hidden;
@@ -789,6 +828,7 @@ button:focus-visible {
     -webkit-user-select: none;
     user-select: none;
   }
+  .chat-message[data-select-reply] .message-preview-content,
   .chat-message
     :is(a, video, audio, pre, code, input, textarea, [contenteditable]) {
     -webkit-touch-callout: default;
@@ -807,15 +847,17 @@ button:focus-visible {
   .message-action-trigger {
     display: block;
   }
-  .chat-message:has(> .message-action-trigger:enabled):has(
-      .message-body :is(a, audio, button, code, iframe, img, pre, video)
+  .chat-message:has(> .message-action-trigger:enabled):is(
+      [data-select-reply],
+      :has(.message-body :is(a, audio, button, code, iframe, img, pre, video))
     ) {
     min-height: 44px;
     padding-right: 54px;
   }
   .message-action-trigger:focus-visible,
-  .chat-message:has(
-      .message-body :is(a, audio, button, code, iframe, img, pre, video)
+  .chat-message:is(
+      [data-select-reply],
+      :has(.message-body :is(a, audio, button, code, iframe, img, pre, video))
     )
     > .message-action-trigger:enabled {
     display: grid;
@@ -956,6 +998,35 @@ button:focus-visible {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.reply-quote .excerpt-attribution {
+  display: flex;
+  gap: 0.25em;
+  color: var(--subtle);
+}
+.excerpt-attribution bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: normal;
+}
+.selection-reply-drafts {
+  display: grid;
+  gap: 4px;
+  max-block-size: min(220px, calc(var(--app-height, 100dvh) * 0.3));
+  overflow: auto;
+  margin-block-end: 8px;
+}
+.selection-reply-drafts .selection-reply-draft {
+  gap: 4px;
+  margin-bottom: 0;
+}
+.selection-reply-draft p.selection-reply-answer {
+  color: var(--ink);
+  margin-block-start: 2px;
+}
+::highlight(selection-reply-jump) {
+  background-color: var(--wash);
+  text-decoration: underline;
 }
 .reply-composer {
   display: flex;

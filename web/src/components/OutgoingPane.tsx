@@ -3,11 +3,13 @@ export function OutgoingPane({
   items,
   selected,
   draft,
+  hasSelectionReplies = false,
   restore,
 }: {
   items: ReturnType<typeof useOutgoingMessages>["outgoing"];
   selected: string;
   draft: string;
+  hasSelectionReplies?: boolean;
   restore: (key: string) => void;
 }) {
   const outgoing = items.filter((item) => item.view === selected);
@@ -21,7 +23,7 @@ export function OutgoingPane({
           {item.error && (
             <button
               type="button"
-              disabled={!!draft}
+              disabled={!!draft || hasSelectionReplies}
               onClick={() => restore(item.key)}
             >
               Edit and resend

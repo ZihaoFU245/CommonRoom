@@ -22,6 +22,10 @@ export interface VirtualTimelineHandle {
     smooth?: boolean,
     center?: boolean,
     complete?: () => void,
+    destination?: {
+      resolve: (viewport: HTMLElement) => number | "pending" | undefined;
+      cancel: () => void;
+    },
   ) => void;
   isScrolling?: () => boolean;
   cancelScroll?: () => void;
@@ -216,6 +220,7 @@ export function useVirtualTimeline(
         smooth = false,
         center = false,
         complete,
+        destination,
       ) => {
         const index = entries.findIndex(
           (entry) =>
@@ -226,27 +231,50 @@ export function useVirtualTimeline(
           scrollMotion.current?.cancel();
           if (scrollMotion.current) {
             atBottom.current = false;
+            let awaitingDestination = false;
             const target = () => {
               const currentIndex = currentEntries.current.findIndex(
                 (entry) =>
                   entry.kind === "message" &&
                   entry.message.sequence === sequence,
               );
-              return currentIndex < 0
-                ? undefined
-                : Math.max(
-                    0,
-                    (currentOffsets.current[currentIndex] ?? 0) -
-                      layoutShift.current -
-                      (center
-                        ? (element.clientHeight -
-                            ((currentOffsets.current[currentIndex + 1] ?? 0) -
-                              (currentOffsets.current[currentIndex] ?? 0))) /
-                          2
-                        : offset),
-                  );
+              if (currentIndex < 0) return undefined;
+              const resolved = destination?.resolve(element);
+              awaitingDestination = resolved === "pending";
+              if (typeof resolved === "number") return Math.max(0, resolved);
+              const rowTop =
+                (currentOffsets.current[currentIndex] ?? 0) -
+                layoutShift.current;
+              const rowHeight =
+                (currentOffsets.current[currentIndex + 1] ?? 0) -
+                (currentOffsets.current[currentIndex] ?? 0);
+              if (awaitingDestination) {
+                // Approach the nearest edge of the row while the excerpt is
+                // unresolved. Its center can be anywhere inside a long row.
+                const centerTop = rowTop - element.clientHeight / 2;
+                return Math.max(
+                  0,
+                  Math.min(
+                    centerTop + rowHeight,
+                    Math.max(centerTop, element.scrollTop),
+                  ),
+                );
+              }
+              return Math.max(
+                0,
+                rowTop -
+                  (center ? (element.clientHeight - rowHeight) / 2 : offset),
+              );
             };
-            if (smooth) scrollMotion.current.scrollTo(target, complete);
+            if (smooth)
+              scrollMotion.current.scrollTo(
+                target,
+                complete,
+                destination && {
+                  pending: () => awaitingDestination,
+                  cancel: destination.cancel,
+                },
+              );
             else {
               scrollMotion.current.snapTo(target);
               complete?.();
@@ -317,11 +345,6 @@ export function useVirtualTimeline(
     const inputs = ["wheel", "pointerdown", "keydown"] as const;
     for (const input of inputs)
       element.addEventListener(input, interrupt, { passive: true });
-    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const reduceMotion = () => {
-      if (preference.matches && motion.active) motion.finish();
-    };
-    preference.addEventListener("change", reduceMotion);
     let frame = 0;
     const activeTouches = new Set<number>();
     const touchTargets = new Set<EventTarget>();
@@ -426,7 +449,6 @@ export function useVirtualTimeline(
       window.clearTimeout(settleTimer);
       touchScrollScope.current = undefined;
       for (const input of inputs) element.removeEventListener(input, interrupt);
-      preference.removeEventListener("change", reduceMotion);
       cancelAnimationFrame(frame);
       resize.disconnect();
       contentChanges.disconnect();

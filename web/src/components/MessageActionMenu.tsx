@@ -31,6 +31,7 @@ export const StickerActionsContext = createContext<
 export function useMessageActionMenu(
   enabled: boolean,
   onSwipeReply?: () => void,
+  canSelectReply = false,
 ) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [stickers] = useState(
@@ -125,6 +126,10 @@ export function useMessageActionMenu(
         const image = event.target.closest(messageImage);
         const interactiveTarget = event.target.closest(interactive);
         const media = sticker ?? image;
+        const nativeSelection =
+          canSelectReply &&
+          !media &&
+          Boolean(event.target.closest(".message-preview-content"));
         const control = media ? null : interactiveTarget;
         const { clientX: x, clientY: y, pointerId: id } = event;
         const target = media ?? control ?? event.currentTarget;
@@ -136,20 +141,22 @@ export function useMessageActionMenu(
             ? event.currentTarget
             : undefined;
         if (sticker) target.setAttribute("data-touch-held", "");
-        const timer = window.setTimeout(() => {
-          if (press.current) press.current.held = true;
-          if (media) heldMedia.current = media;
-          else if (control) target.setAttribute("data-touch-held", "");
-          if (!control)
-            setPosition({
-              x,
-              y,
-              keyboard: false,
-              touchHold: true,
-              sticker,
-              media,
-            });
-        }, 500);
+        const timer = nativeSelection
+          ? 0
+          : window.setTimeout(() => {
+              if (press.current) press.current.held = true;
+              if (media) heldMedia.current = media;
+              else if (control) target.setAttribute("data-touch-held", "");
+              if (!control)
+                setPosition({
+                  x,
+                  y,
+                  keyboard: false,
+                  touchHold: true,
+                  sticker,
+                  media,
+                });
+            }, 500);
         press.current = {
           id,
           x,
@@ -241,7 +248,11 @@ export function useMessageActionMenu(
           event.target instanceof Element &&
           (stickerAt(event.target) ||
             event.target.closest(messageImage) ||
-            !event.target.closest(interactive))
+            (!event.target.closest(interactive) &&
+              !(
+                canSelectReply &&
+                event.target.closest(".message-preview-content")
+              )))
         )
           event.preventDefault();
       },

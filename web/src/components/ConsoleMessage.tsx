@@ -1,3 +1,4 @@
+import type { ReplyJumpTarget } from "../features/conversation/selectionReply.ts";
 import { focusControl } from "../features/preferences/inputFocus.ts";
 import { UserCardTrigger } from "./UserCardTrigger.tsx";
 import { DisplayName } from "./DisplayName.tsx";
@@ -10,7 +11,8 @@ import {
 import { memo } from "preact/compat";
 import { MarkdownMessage as Markdown } from "./MarkdownMessage.tsx";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { Message, Reply } from "../api/protocol.ts";
+import { ReplyQuote, ReplyJumpContext } from "./ReplyQuote.tsx";
+import type { Message } from "../api/protocol.ts";
 import {
   mentionedText,
   mentionedCommand,
@@ -42,6 +44,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
   latex,
   canReact,
   canReply,
+  canSelectReply = false,
   canDelete,
   canEdit,
   expanded,
@@ -66,6 +69,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
   latex: boolean;
   canReact: boolean;
   canReply: boolean;
+  canSelectReply?: boolean;
   canDelete: boolean;
   canEdit: boolean;
   expanded: boolean;
@@ -75,7 +79,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
   onReact: (message: Message, value: string) => void;
   onReply: (message: Message) => void;
   onDelete: (message: Message) => void;
-  onJumpToReply: (reply: Reply) => void;
+  onJumpToReply: (reply: ReplyJumpTarget) => void;
 }) {
   const [imageOnlyText, setImageOnlyText] = useState<string>();
   const onImageOnly = useEvent((text: string, imageOnly: boolean) =>
@@ -174,7 +178,6 @@ export const ConsoleMessage = memo(function ConsoleMessage({
     Array.from(editValue).length <= 4000;
   const reply = message.reply;
   const authorColor = useNameColor(message.from);
-  const replyColor = useNameColor(reply?.from ?? "");
   const mentionAll = message.mention_all === true;
   const text = mentionedText(message.text, message.mentions, mentionAll);
   const invocation = mentionedCommand(message.text, message.mentions);
@@ -214,6 +217,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
   const mobileActions = useMessageActionMenu(
     !editing && !pending && hasMobileActions,
     swipeReply ? () => onReply(message) : undefined,
+    canSelectReply,
   );
   const menuActions = mobileActions.stickerAction
     ? [mobileActions.stickerAction, ...actions]
@@ -222,6 +226,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
     <article
       id={`message-${message.id}`}
       data-sequence={message.sequence}
+      data-select-reply={canSelectReply && !editing ? message.id : undefined}
       data-swipe-reply={swipeReply ? "" : undefined}
       data-touch-menu-open={mobileActions.position?.touchHold ? "" : undefined}
       class={`chat-message ${message.from === self ? "own" : ""} ${grouped ? "grouped" : ""} ${connectsPrevious ? "message-bar-continued" : ""} ${connectsNext ? "message-bar-continues" : ""}`}
@@ -276,22 +281,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
             </time>
           </header>
         )}
-        {reply && (
-          <button
-            class="reply-quote"
-            onClick={() => onJumpToReply(reply)}
-            title={
-              reply.sequence === undefined || reply.sequence === 0
-                ? "Jump to original message if it is loaded"
-                : "Jump to original message"
-            }
-          >
-            <strong data-name-color={replyColor}>
-              <DisplayName name={reply.from} />
-            </strong>
-            <span dir="auto">{reply.text}</span>
-          </button>
-        )}
+        {reply && <ReplyQuote quote={reply} onJump={onJumpToReply} />}
         <form
           ref={messageBody}
           class={editing && canEdit ? "message-editor" : "message-body"}
@@ -370,16 +360,18 @@ export const ConsoleMessage = memo(function ConsoleMessage({
                 <StickerActionsContext.Provider
                   value={mobileActions.registerSticker}
                 >
-                  <Markdown
-                    messageKey={message.id}
-                    text={message.text}
-                    mentions={message.mentions}
-                    mentionAll={mentionAll}
-                    allowHtml={allowHtml}
-                    latex={latex}
-                    imageOnly={imageOnly}
-                    onImageOnly={onImageOnly}
-                  />
+                  <ReplyJumpContext.Provider value={onJumpToReply}>
+                    <Markdown
+                      messageKey={message.id}
+                      text={message.text}
+                      mentions={message.mentions}
+                      mentionAll={mentionAll}
+                      allowHtml={allowHtml}
+                      latex={latex}
+                      imageOnly={imageOnly}
+                      onImageOnly={onImageOnly}
+                    />
+                  </ReplyJumpContext.Provider>
                 </StickerActionsContext.Provider>
               ) : (
                 <p dir="auto">

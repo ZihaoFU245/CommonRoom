@@ -1,4 +1,5 @@
 import type { ClientPayload, Message } from "../../api/protocol.ts";
+import type { SelectionReply } from "./selectionReply.ts";
 import { commandText } from "./console.ts";
 
 export type ReplyTarget = Message & { view: string };
@@ -10,6 +11,7 @@ export interface ComposerSubmission {
   selected: string;
   peer: string | null;
   replyId: string | null;
+  selectionReplies?: readonly SelectionReply[];
 }
 
 /** Capture before confirmation so subsequent edits or navigation cannot retarget it. */

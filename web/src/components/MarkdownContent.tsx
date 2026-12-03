@@ -5,8 +5,11 @@ import { ManagedAttachment } from "./ManagedAttachment.tsx";
 import { attachmentKind, managedMediaLink } from "../api/media.ts";
 import { createElement } from "preact";
 import type { ComponentChildren } from "preact";
+import { useContext } from "preact/hooks";
+import { ReplyQuote, ReplyJumpContext } from "./ReplyQuote.tsx";
 import { lazy, memo, Suspense } from "preact/compat";
 import type { MarkdownNode } from "../features/conversation/markdown.ts";
+import { selectionReplySource } from "../features/conversation/selectionReply.ts";
 import { mentionedText } from "../features/conversation/interactions.ts";
 import { Mention } from "./Mention.tsx";
 const Attachment = lazy(() =>
@@ -24,6 +27,36 @@ const Math = lazy(() =>
       default: ({ source }: { source: string }) => <>{source}</>,
     })),
 );
+function selectionQuote(node: Exclude<MarkdownNode, string>) {
+  if (node.tag !== "blockquote") return null;
+  const [header, ...paragraphs] = node.children;
+  if (
+    typeof header === "string" ||
+    header?.tag !== "p" ||
+    header.children.length !== 1
+  )
+    return null;
+  const link = header.children[0];
+  if (typeof link === "string" || !link?.href) return null;
+  const source = selectionReplySource(link.href);
+  if (!source || !link.children.every((part) => typeof part === "string"))
+    return null;
+
+  const lines: string[] = [];
+  for (const paragraph of paragraphs) {
+    if (typeof paragraph === "string" || paragraph.tag !== "p") return null;
+    let line = "";
+    for (const part of paragraph.children) {
+      if (typeof part === "string") line += part;
+      else if (part.tag === "br") line += "\n";
+      else return null;
+    }
+    lines.push(line);
+  }
+  const text = lines.join("\n\n");
+  return text ? { ...source, from: link.children.join(""), text } : null;
+}
+
 export const MarkdownContent = memo(function MarkdownContent({
   nodes,
   layoutPending = false,
@@ -39,6 +72,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   renderHtml?: (source: string, index: number) => ComponentChildren;
   allowAttachmentHtml?: boolean;
 }) {
+  const jumpToReply = useContext(ReplyJumpContext);
   function render(
     nodes: MarkdownNode[],
     code = false,
@@ -59,6 +93,17 @@ export const MarkdownContent = memo(function MarkdownContent({
                 part.text
               ),
             );
+      const quote = jumpToReply && selectionQuote(node);
+      if (quote && jumpToReply) {
+        return (
+          <ReplyQuote
+            key={index}
+            quote={quote}
+            excerpt={quote}
+            onJump={jumpToReply}
+          />
+        );
+      }
       if (node.html)
         return (
           renderHtml?.(node.html.source, node.html.index) ?? node.html.source

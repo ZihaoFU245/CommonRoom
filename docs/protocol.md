@@ -178,6 +178,16 @@ The acknowledgement contains the wrapped command's result or error. `/sudo /room
 saves the caller's membership and room user grants and broadcasts updated snapshots.
 
 Each message contains an optional boolean `markdown` (absent means plain text), `id`, `from`, nullable `to`, `text`, UTC epoch seconds in `time`, global monotonic `sequence`, `reactions` (reaction → usernames), nullable reply quote `{id,from,text,sequence}`, and mention usernames. Quotes stored before `sequence` was added report zero for it and cannot be paged to. JavaScript uses `Intl.DateTimeFormat` with the browser timezone for visible dates/times. IDs, mentions, and replies are server-generated/filtered; text remains UTF-8.
+
+The browser serializes selective replies as Markdown blockquotes and answers in
+one message body with `markdown: true`. Each excerpt starts with an author link
+of the form `#message-<id>:<sequence>[:<offset>]`. The optional UTF-16 text offset
+distinguishes repeated excerpts in the rendered source. The browser resolves
+the links in the current conversation and highlights the matching excerpt.
+The excerpts are plain text snapshots of selected rendered text. The browser
+labels these excerpts as sender-supplied and renders their claimed author as
+plain text. The server populates the top-level `reply` field for whole-message
+replies.
 The optional `mention_all` boolean marks an authorized room-wide mention.
 Individual targets stay in `mentions`.
 Optional `from_bot` and `mentions_bot` booleans record registered bot

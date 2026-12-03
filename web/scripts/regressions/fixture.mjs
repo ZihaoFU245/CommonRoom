@@ -5,7 +5,7 @@ import {
 } from "./navigation.mjs";
 import { userCardsRegressions } from "./user-cards.mjs";
 import { timelineRegressions } from "./timeline.mjs";
-import { composerRegressions } from "./composer.mjs";
+import { composerRegressions, selectionReplyRegressions } from "./composer.mjs";
 import { preferencesRegressions } from "./preferences.mjs";
 import { profileAppearanceRegressions } from "./profile-appearance.mjs";
 import { mediaRegressions } from "./media.mjs";
@@ -29,6 +29,7 @@ await consoleRegressions();
 await libraryUploadsRegressions();
 await libraryPickerRegressions();
 await libraryOwnershipRegressions();
+await selectionReplyRegressions();
 
 document.querySelector("#results").textContent = JSON.stringify(
   results,

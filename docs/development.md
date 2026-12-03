@@ -252,6 +252,18 @@ Pinch zoom leaves these dimensions unchanged.
 The conversation list is the home screen on narrow viewports and short touch
 viewports in landscape. A room link opens its conversation directly, and the
 header back button returns to the list.
+In a writable conversation, select text within a message and choose the Reply
+icon. The button is centered above the selection and stays clear of the mouse
+pointer. On touch, it prefers the space below the selection to leave room for
+system actions. Type in the message input and press Enter or select Save reply
+to add the answer to the draft. The pen reopens an answer in the input. Repeat
+with other excerpts, optionally add a note, then send all replies in one
+message. Slash commands entered outside the answer editor run separately and
+keep the staged replies. Sent excerpts carry a Sender-supplied excerpt label.
+Clicking one scrolls to the original passage and highlights it with the message
+hover color after arrival. The message actions menu also offers a whole-message
+reply.
+
 On desktop, hover over the middle quarter of the sidebar's right edge to reveal
 the resize handle. Its arrow shows which way the sidebar can move. Drag the
 handle or focus it and use the left and right arrow keys.

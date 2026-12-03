@@ -1,3 +1,4 @@
+import type { SelectionReply } from "../features/conversation/selectionReply.ts";
 import type { ReplyTarget } from "../features/conversation/submission.ts";
 import type { Hint } from "../features/conversation/completion.ts";
 import { clientMetricClock } from "../api/clientMetrics.ts";
@@ -6,7 +7,7 @@ import { ComposerAttachmentPreview } from "./ComposerAttachmentPreview.tsx";
 import { DisplayName } from "./DisplayName.tsx";
 import type { Attachment } from "../hooks/useMediaUploads.ts";
 import type { JSX, RefObject } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { CompletedMedia } from "../api/media.ts";
 import { PickerIcon } from "./PickerIcon.tsx";
 import { lazy, Suspense } from "preact/compat";
@@ -45,9 +46,15 @@ interface Props {
   hints: Hint[];
   activeHint: number;
   replyTarget: ReplyTarget | null;
+  selectionReplies?: readonly SelectionReply[] | undefined;
+  activeReply?: SelectionReply | undefined;
+  cancelSelectionEdit?: () => void;
+  editSelectionReply?: (reply: SelectionReply) => void;
+  removeSelectionReply?: (key: number) => void;
   input: RefObject<HTMLTextAreaElement>;
   alwaysSendWithEnter: boolean;
   draft: string;
+  commandDraft?: boolean;
   pending: boolean;
   canWrite: boolean;
   startResize: JSX.PointerEventHandler<HTMLDivElement>;
@@ -69,9 +76,15 @@ export function Composer({
   hints,
   activeHint,
   replyTarget,
+  selectionReplies,
+  activeReply,
+  cancelSelectionEdit,
+  editSelectionReply,
+  removeSelectionReply,
   input,
   alwaysSendWithEnter,
   draft,
+  commandDraft = draft.trimStart().startsWith("/"),
   pending,
   canWrite,
   startResize,
@@ -85,6 +98,17 @@ export function Composer({
   keydown,
   selectCaret,
 }: Props) {
+  const hasSelectionReplies = Boolean(selectionReplies?.length);
+  const stagedReplies = selectionReplies?.filter(
+    ({ key }) => key !== activeReply?.key,
+  );
+  const editingKey = activeReply?.key;
+  useLayoutEffect(() => {
+    const field = input.current;
+    if (editingKey === undefined || document.activeElement !== field || !field)
+      return;
+    field.setSelectionRange(field.value.length, field.value.length);
+  }, [editingKey, input]);
   const hintList = useRef<HTMLUListElement>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const libraryOpenedAt = useRef<number>();
@@ -101,9 +125,10 @@ export function Composer({
       ?.querySelector('[aria-selected="true"]')
       ?.scrollIntoView({ block: "nearest" });
   }, [activeHint, hints.length]);
-  const attachVisible = !!mediaUpload?.enabled && canWrite;
+  const attachVisible = !!mediaUpload?.enabled && canWrite && !activeReply;
   const attachAllowed =
     !!mediaUpload &&
+    !activeReply &&
     canAttachFile({
       enabled: mediaUpload.enabled,
       canWrite,
@@ -181,26 +206,68 @@ export function Composer({
           ))}
         </ul>
       )}
-      {replyTarget && (
-        <div class="reply-composer">
-          <div>
-            <strong>
-              Reply to <DisplayName name={replyTarget.from} interactive />
-            </strong>
-            <p dir="auto">
-              {Array.from(replyTarget.text).slice(0, 160).join("")}
-            </p>
-          </div>
-          <button
-            type="button"
-            aria-label="Cancel reply"
-            onClick={() => cancelReply()}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="m6 6 12 12M18 6 6 18" />
-            </svg>
-          </button>
+      {!!stagedReplies?.length && (
+        <div
+          class="selection-reply-drafts"
+          role="group"
+          aria-label="Replies to send"
+        >
+          {stagedReplies.map((reply, index) => (
+            <div class="reply-composer selection-reply-draft" key={reply.key}>
+              <div>
+                <strong>
+                  <DisplayName name={reply.quote.from} />
+                </strong>
+                <p dir="auto">{reply.quote.text}</p>
+                <p class="selection-reply-answer" dir="auto">
+                  {reply.ready ? reply.answer : "Finish this reply"}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={!canWrite || pending}
+                aria-label={`Edit reply ${index + 1} to ${reply.quote.from}`}
+                onClick={() => editSelectionReply?.(reply)}
+              >
+                <span class="selection-reply-pen" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                disabled={pending}
+                aria-label={`Remove reply ${index + 1} to ${reply.quote.from}`}
+                onClick={(event) => {
+                  const row = event.currentTarget.parentElement;
+                  const neighbor =
+                    row?.nextElementSibling ?? row?.previousElementSibling;
+                  focusControl(
+                    neighbor?.querySelector("button") ?? input.current,
+                    { preventScroll: true },
+                  );
+                  if (
+                    !neighbor &&
+                    document.activeElement === event.currentTarget
+                  )
+                    focusControl(
+                      event.currentTarget
+                        .closest(".composer-area")
+                        ?.querySelector(".composer-resize"),
+                      { preventScroll: true },
+                    );
+                  removeSelectionReply?.(reply.key);
+                }}
+              >
+                <CancelReplyIcon />
+              </button>
+            </div>
+          ))}
         </div>
+      )}
+      {(activeReply?.quote ?? replyTarget) && (
+        <ReplyComposerPreview
+          key={editingKey ?? "whole"}
+          reply={activeReply?.quote ?? replyTarget}
+          cancel={activeReply ? cancelSelectionEdit : cancelReply}
+        />
       )}
       {mediaUpload && (mediaUpload.status || mediaUpload.error) && (
         <div class="media-upload-status" role="status">
@@ -288,17 +355,33 @@ export function Composer({
           <textarea
             name="message"
             ref={input}
-            enterkeyhint={alwaysSendWithEnter ? "send" : "enter"}
+            enterkeyhint={
+              activeReply ? "done" : alwaysSendWithEnter ? "send" : "enter"
+            }
             dir="auto"
             rows={1}
             style={{ height: `${actualComposerHeight}px` }}
-            aria-label="Message or command"
-            aria-autocomplete="list"
+            aria-label={
+              activeReply
+                ? "Reply to selected text"
+                : hasSelectionReplies && !commandDraft
+                  ? "Note or command"
+                  : "Message or command"
+            }
+            aria-autocomplete={activeReply ? undefined : "list"}
             aria-controls={hints.length ? "command-hints" : undefined}
             aria-activedescendant={
               hints.length ? `hint-${activeHint}` : undefined
             }
-            placeholder={canWrite ? "Message or command" : "Enter a command"}
+            placeholder={
+              activeReply
+                ? "Write a reply"
+                : hasSelectionReplies && !commandDraft
+                  ? "Add a note or command"
+                  : canWrite
+                    ? "Message or command"
+                    : "Enter a command"
+            }
             value={draft}
             onInput={(event) => edit(event.currentTarget.value)}
             onPaste={paste}
@@ -311,15 +394,29 @@ export function Composer({
             class="send-button"
             type="submit"
             disabled={
-              pending ||
-              mediaUpload?.busy ||
-              (!!mediaUpload?.attachment && !mediaUpload.enabled) ||
-              (!hasMessageContent(draft) && !mediaUpload?.attachment) ||
-              (!canWrite && !draft.trim().startsWith("/"))
+              activeReply
+                ? !canWrite || !hasMessageContent(activeReply.answer)
+                : pending ||
+                  mediaUpload?.busy ||
+                  (!!mediaUpload?.attachment && !mediaUpload.enabled) ||
+                  (!commandDraft &&
+                    (!canWrite ||
+                      (hasSelectionReplies
+                        ? selectionReplies?.some(({ ready }) => !ready)
+                        : !hasMessageContent(draft) &&
+                          !mediaUpload?.attachment)))
             }
-            aria-label="Send message"
+            aria-label={
+              activeReply
+                ? "Save reply"
+                : commandDraft
+                  ? "Run command"
+                  : "Send message"
+            }
           >
-            {pending ? (
+            {activeReply ? (
+              <span class="reply-icon" aria-hidden="true" />
+            ) : pending ? (
               "…"
             ) : (
               <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -360,6 +457,37 @@ export function Composer({
           />
         </Suspense>
       )}
+    </div>
+  );
+}
+
+function CancelReplyIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="m6 6 12 12M18 6 6 18" />
+    </svg>
+  );
+}
+
+function ReplyComposerPreview({
+  reply,
+  cancel,
+}: {
+  reply: { from: string; text: string } | null;
+  cancel: (() => void) | undefined;
+}) {
+  if (!reply) return null;
+  return (
+    <div class="reply-composer">
+      <div>
+        <strong>
+          Reply to <DisplayName name={reply.from} interactive />
+        </strong>
+        <p dir="auto">{Array.from(reply.text).slice(0, 160).join("")}</p>
+      </div>
+      <button type="button" aria-label="Cancel reply" onClick={cancel}>
+        <CancelReplyIcon />
+      </button>
     </div>
   );
 }

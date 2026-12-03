@@ -1,4 +1,5 @@
 import { useRef, useState } from "preact/hooks";
+import type { SelectionReply } from "../features/conversation/selectionReply.ts";
 import type { Acknowledgement } from "../api/protocol.ts";
 import type {
   ComposerSubmission,
@@ -11,6 +12,7 @@ interface Outgoing {
   draft: string;
   text: string;
   reply: ReplyTarget | null;
+  selectionReplies: readonly SelectionReply[];
   error?: string;
 }
 
@@ -29,7 +31,17 @@ export function useOutgoingMessages() {
           key,
           view: submission.selected,
           draft: submission.draft,
-          text: submission.text,
+          text: submission.selectionReplies?.length
+            ? [
+                ...submission.selectionReplies.map(({ answer }) =>
+                  answer.trim(),
+                ),
+                submission.draft.trim(),
+              ]
+                .filter(Boolean)
+                .join(" ")
+            : submission.text,
+          selectionReplies: submission.selectionReplies ?? [],
           reply,
         },
       ]);

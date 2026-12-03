@@ -1202,3 +1202,398 @@ export async function composerRegressions() {
     render(null, tests);
   });
 }
+
+export async function selectionReplyRegressions() {
+  await test("selective replies keep separate excerpts and send one message", async () => {
+    const savedHash = location.hash;
+    history.replaceState(null, "", "#room=team");
+    const OriginalSocket = window.WebSocket;
+    const originals = [
+      {
+        ...message(1),
+        from: "bob",
+        text: "First part. Second part. Second part.",
+      },
+      {
+        ...message(2),
+        from: "carol",
+        markdown: true,
+        text:
+          "**Third part** and more.\n\n" +
+          "More lines.\n".repeat(32) +
+          "\nHidden excerpt",
+      },
+    ];
+    const room = {
+      name: "team",
+      id: "team-id",
+      owner: "alice",
+      members: ["alice", "bob", "carol"],
+      permissions: ["r:message.read", "w:message.create"],
+      commands: [
+        {
+          name: "/user",
+          usage: "/user passwd old-password new-password",
+          description: "Change your password",
+          requirements: "",
+          section: "Account",
+          admin: false,
+          console: false,
+        },
+      ],
+      messages: originals,
+    };
+    const unread = {
+      count: 0,
+      first: null,
+      oldest: 1,
+      through: 2,
+      revision: 1,
+    };
+    const state = { ...empty, rooms: [room], unread: { team: unread } };
+    const frames = [];
+    let connection;
+    const deliver = (data) =>
+      connection.onmessage?.({ data: JSON.stringify(data) });
+    window.WebSocket = class {
+      static OPEN = 1;
+      static CLOSED = 3;
+      readyState = 1;
+      constructor() {
+        connection = this;
+        queueMicrotask(() => {
+          this.onopen?.();
+          deliver(state);
+        });
+      }
+      send(raw) {
+        frames.push(JSON.parse(raw));
+      }
+      close() {
+        this.readyState = 3;
+      }
+    };
+    api.botCommands = async (id) => ({ conversation_id: id, bots: [] });
+    api.mediaConfig = async () => ({ enabled: false, max_size: 0 });
+    api.read = async () => ({ ok: true });
+    api.me = async () => state;
+    api.history = async () => ({
+      view: "team",
+      messages: originals,
+      revision: 1,
+      has_before: false,
+      has_after: false,
+    });
+    try {
+      render(
+        h(Chat, {
+          initial: state,
+          onLogout() {},
+          appearance: {
+            theme: "light",
+            seeds: defaultSeeds,
+            setTheme() {},
+            setSeeds() {},
+          },
+        }),
+        tests,
+      );
+      await until(() => tests.querySelector(".connection.online"));
+      await until(() =>
+        tests.querySelector("#message-m-2 .message-markdown strong"),
+      );
+      const button = () => tests.querySelector(".selection-reply-button");
+      const answers = () => [
+        ...tests.querySelectorAll(".selection-reply-answer"),
+      ];
+      const pressEnter = (field) =>
+        field.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      function write(field, text) {
+        field.value = text;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      const note = tests.querySelector(".composer textarea");
+      const passwordCommand = "/user passwd fixture-old fixture-new";
+      write(note, passwordCommand);
+      const firstText = tests.querySelector(
+        "#message-m-1 .message-body p",
+      ).firstChild;
+      const thirdText = tests.querySelector(
+        "#message-m-2 .message-markdown strong",
+      ).firstChild;
+      const touch = matchMedia("(pointer: coarse)").matches;
+      const choose = async (node, start, end, answer) => {
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, end);
+        const point = range.getBoundingClientRect();
+        const pointer = {
+          bubbles: true,
+          isPrimary: true,
+          pointerId: 1,
+          pointerType: touch ? "touch" : "mouse",
+          clientX: point.right,
+          clientY: point.bottom - 1,
+        };
+        node.parentElement.dispatchEvent(
+          new PointerEvent("pointerdown", pointer),
+        );
+        document.getSelection().removeAllRanges();
+        document.getSelection().addRange(range);
+        await sleep(30);
+        if (!touch) check(!button(), "the button stays hidden during a drag");
+        node.parentElement.dispatchEvent(
+          new PointerEvent("pointerup", pointer),
+        );
+        await until(
+          () => button() && getComputedStyle(button()).visibility === "visible",
+        );
+        const bounds = button().getBoundingClientRect();
+        check(
+          bounds.left >= 0 &&
+            bounds.right <= innerWidth &&
+            bounds.top >= 0 &&
+            bounds.bottom <= innerHeight,
+          "Reply stays within the viewport, including the fixed-position fallback",
+        );
+        check(
+          bounds.bottom < pointer.clientY || bounds.top > pointer.clientY,
+          "Reply does not cover the pointer",
+        );
+        check(
+          Math.abs(
+            (bounds.left + bounds.right) / 2 - (point.left + point.right) / 2,
+          ) <= 1,
+          "Reply is centered over the selection",
+        );
+        if (touch) {
+          check(
+            getComputedStyle(
+              node.parentElement.closest(".message-preview-content"),
+            ).userSelect === "text",
+            "message text is selectable on touch",
+          );
+          if (point.bottom + 18 + bounds.height + 8 <= innerHeight)
+            check(
+              bounds.top > point.bottom,
+              "touch leaves room above for native actions",
+            );
+        } else {
+          const timeline = tests.querySelector(".message-list");
+          timeline.focus({ preventScroll: true });
+          timeline.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Tab",
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+          check(
+            document.activeElement === button(),
+            "Tab reaches the selection action",
+          );
+        }
+        button().click();
+        await until(
+          () => note.getAttribute("aria-label") === "Reply to selected text",
+        );
+        check(
+          note.value === "" &&
+            tests.querySelectorAll(".composer-area textarea").length === 1,
+          "the normal input bar edits the new reply",
+        );
+        write(note, answer);
+        await until(
+          () => !tests.querySelector('[aria-label="Save reply"]').disabled,
+        );
+        pressEnter(note);
+        await until(() => answers().at(-1)?.textContent === answer);
+        check(frames.length === 0, "Enter stages the reply locally");
+      };
+      await choose(firstText, 0, 10, "First answer");
+      await choose(firstText, 25, 36, "Second answer");
+      const popover = Object.getOwnPropertyDescriptor(
+        HTMLElement.prototype,
+        "showPopover",
+      );
+      const pane = tests.querySelector(".conversation-pane");
+      if (popover)
+        Object.defineProperty(HTMLElement.prototype, "showPopover", {
+          value: undefined,
+        });
+      pane.style.transform = "translateZ(0)";
+      try {
+        await choose(thirdText, 0, 10, "Third answer");
+      } finally {
+        if (popover)
+          Object.defineProperty(HTMLElement.prototype, "showPopover", popover);
+        pane.style.removeProperty("transform");
+      }
+      check(
+        answers().length === 3 && note.value === passwordCommand,
+        "selections across and within messages preserve the draft and earlier answers",
+      );
+      tests.querySelector('[aria-label="Edit reply 2 to bob"]').click();
+      await until(() => note.value === "Second answer");
+      write(note, "Discard this edit");
+      await until(() => note.value === "Discard this edit");
+      note.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await until(() => answers()[1]?.textContent === "Second answer");
+      tests.querySelector('[aria-label="Edit reply 2 to bob"]').click();
+      await until(() => note.value === "Second answer");
+      write(note, "Revised second answer");
+      await until(
+        () => !tests.querySelector('[aria-label="Save reply"]').disabled,
+      );
+      tests.querySelector('[aria-label="Save reply"]').click();
+      await until(() => answers()[1]?.textContent === "Revised second answer");
+      check(
+        !frames.length && note.value === passwordCommand,
+        "editing preserves the note and stays local",
+      );
+      const submit = () => tests.querySelector(".send-button").click();
+      check(
+        tests.querySelector('[aria-label="Run command"]'),
+        "the staged composer identifies the command",
+      );
+      submit();
+      await until(() => frames.length === 1);
+      const command = frames.shift();
+      check(
+        command.text === passwordCommand && !command.operation,
+        "a credential draft goes through the command path even with replies staged",
+      );
+      deliver({ kind: "notice", id: command.id, text: "Password changed" });
+      await until(() => note.value === "");
+      check(
+        answers().length === 3 && !tests.textContent.includes("fixture-new"),
+        "running the command preserves replies and keeps credentials out of the transcript",
+      );
+      write(note, "Existing draft");
+      await until(() => tests.querySelector('[aria-label="Send message"]'));
+
+      submit();
+      await until(() => frames.length === 1 && answers().length === 0);
+      const frame = frames[0];
+      check(
+        frame.markdown && frame.operation.kind === "send",
+        "the selections send as one ordinary message",
+      );
+      deliver({ kind: "error", id: frame.id, text: "Try again" });
+      await until(() => tests.querySelector(".outgoing-message button"));
+      tests.querySelector(".outgoing-message button").click();
+      await until(
+        () => answers().length === 3 && note.value === "Existing draft",
+      );
+      check(
+        answers()
+          .map((field) => field.textContent)
+          .join(",") === "First answer,Revised second answer,Third answer",
+        "failed sends restore all the individual answers",
+      );
+      submit();
+      await until(() => frames.length === 2);
+      check(
+        frames[1].operation.text === frame.operation.text,
+        "retry sends the same body",
+      );
+      deliver({ kind: "notice", id: frames[1].id, text: "sent" });
+      deliver({
+        kind: "conversation",
+        view: "team",
+        id: room.id,
+        messages: [
+          ...originals,
+          { ...message(3), markdown: true, text: frame.operation.text },
+          {
+            ...message(4),
+            markdown: true,
+            text: "> [alice](#message-m-2:2)\n>\n> Hidden excerpt\n\nLegacy reply",
+          },
+        ],
+        unread: { ...unread, through: 4, revision: 2 },
+      });
+      const sent = () => tests.querySelector("#message-m-3 .message-markdown");
+      await until(
+        () => sent()?.querySelectorAll("button.reply-quote").length === 3,
+      );
+      const quotes = [...sent().querySelectorAll("button.reply-quote")];
+      check(
+        quotes.map((quote) => quote.lastElementChild.textContent).join(",") ===
+          "First part,Second part,Third part",
+        "sent excerpts use the regular quote buttons",
+      );
+      quotes[1].lastElementChild.click();
+      const highlight = () =>
+        CSS.highlights?.get("selection-reply-jump")?.values().next().value;
+      await until(highlight);
+      check(
+        highlight().toString() === "Second part" &&
+          highlight().startOffset === 25 &&
+          location.hash === "#room=team",
+        "clicking the quote highlights the exact occurrence in the source message",
+      );
+      const original = () => tests.querySelector("#message-m-2");
+      check(
+        original().querySelector(".message-preview.folded"),
+        "the older quote points inside a folded message",
+      );
+      const legacyQuote = tests.querySelector(
+        "#message-m-4 button.reply-quote",
+      );
+      const attribution = legacyQuote.querySelector(".excerpt-attribution");
+      check(
+        attribution.querySelector("span").textContent ===
+          "Sender-supplied excerpt" &&
+          attribution.querySelector("bdi").textContent === "alice" &&
+          !attribution.hasAttribute("data-name-color"),
+        "sender-authored Markdown keeps the attribution label and avoids account styling",
+      );
+      const history = tests.querySelector(".message-list");
+      const start = history.scrollTop;
+      const positions = [];
+      const record = () => positions.push(history.scrollTop);
+      history.addEventListener("scroll", record);
+      try {
+        legacyQuote.click();
+        await until(() => highlight()?.toString() === "Hidden excerpt");
+      } finally {
+        history.removeEventListener("scroll", record);
+      }
+      const arrived = history.scrollTop;
+      check(
+        positions.some(
+          (position) => position > start + 1 && position < arrived - 1,
+        ),
+        "the jump scrolls through intermediate positions before the highlight appears",
+      );
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+      check(
+        Math.abs(history.scrollTop - arrived) <= 1,
+        "highlighting the excerpt does not cause a second scroll",
+      );
+      check(
+        original().querySelector(".message-preview.expanded"),
+        "older selective quotes reveal and highlight text inside a folded message",
+      );
+    } finally {
+      render(null, tests);
+      window.WebSocket = OriginalSocket;
+      history.replaceState(null, "", savedHash || location.pathname);
+    }
+  });
+}
