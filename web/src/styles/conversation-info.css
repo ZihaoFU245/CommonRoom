@@ -1251,14 +1251,25 @@ button.conversation-appearance-action:hover:enabled,
   color: var(--ink);
   color: light-dark(#000, var(--ink));
 }
-.profile-sticker-preview > li {
-  align-self: center;
-}
-.profile-sticker-preview img {
-  display: block;
-  inline-size: auto;
+.profile-sticker-preview-tile {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  inline-size: min(
+    calc(var(--media-strip-height) * var(--sticker-ratio)),
+    340px,
+    75vw
+  );
   block-size: var(--media-strip-height);
-  max-inline-size: min(340px, 75vw);
+  overflow: hidden;
+}
+.profile-sticker-preview-tile.is-loading {
+  background: var(--wash);
+}
+.profile-sticker-preview-tile > img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
   object-fit: contain;
 }
 .profile-stickers-summary > .library-quota {

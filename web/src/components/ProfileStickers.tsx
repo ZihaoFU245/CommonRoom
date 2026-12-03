@@ -13,6 +13,7 @@ import { focusControl } from "../features/preferences/inputFocus.ts";
 import { useChatRowMenu } from "../hooks/useChatRowMenu.ts";
 import { useLibraryPage } from "../hooks/useLibraryPage.ts";
 import { useMediaUploads } from "../hooks/useMediaUploads.ts";
+import { useStickerRatio } from "../hooks/useStickerRatio.ts";
 import { ConversationMediaViewer } from "./ConversationMediaViewer.tsx";
 import { LibraryThumbnail } from "./LibraryThumbnail.tsx";
 import { MessageActionMenu } from "./MessageActionMenu.tsx";
@@ -28,6 +29,26 @@ function notifyStickerChange(mediaId: string) {
   );
 }
 
+function ProfileStickerPreviewTile({ item }: { item: LibraryItem }) {
+  const { ratio, measure } = useStickerRatio(item.media_id);
+  const [ready, setReady] = useState(false);
+  return (
+    <li style={{ "--sticker-ratio": ratio }}>
+      <span
+        class={`profile-sticker-preview-tile${ready ? "" : " is-loading"}`}
+        role="img"
+        aria-label={item.filename}
+      >
+        <LibraryThumbnail
+          item={item}
+          onSize={measure}
+          onReady={() => setReady(true)}
+        />
+      </span>
+    </li>
+  );
+}
+
 export function ProfileStickerPreview({ items }: { items: LibraryItem[] }) {
   const previews = items.filter((item) => item.available).slice(0, 5);
   if (!previews.length) return null;
@@ -39,11 +60,7 @@ export function ProfileStickerPreview({ items }: { items: LibraryItem[] }) {
       tabIndex={0}
     >
       {previews.map((item) => (
-        <li key={item.media_id}>
-          <span role="img" aria-label={item.filename}>
-            <LibraryThumbnail item={item} />
-          </span>
-        </li>
+        <ProfileStickerPreviewTile key={item.media_id} item={item} />
       ))}
     </ul>
   );

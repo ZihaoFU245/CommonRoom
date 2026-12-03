@@ -1,13 +1,9 @@
-import { useState } from "preact/hooks";
 import type { JSX } from "preact";
-import { serverBaseUrl } from "../api/server.ts";
 import type { LibraryItem } from "../api/library.ts";
 import { LibraryThumbnail } from "./LibraryThumbnail.tsx";
 import { useSettingsMotion } from "../hooks/useSettingsMotion.ts";
+import { useStickerRatio } from "../hooks/useStickerRatio.ts";
 import { PickerIcon } from "./PickerIcon.tsx";
-
-// Layout hints only. Keep media authorization and bytes in the existing cache.
-const ratios = new Map<string, number>();
 
 export function LibraryStickerTile({
   item,
@@ -40,23 +36,10 @@ export function LibraryStickerTile({
   };
 }) {
   const actions = useSettingsMotion<HTMLDivElement>();
-  const key = `${serverBaseUrl()}:${item.media_id}`;
-  const [ratio, setRatio] = useState(() =>
-    localPreview ? 1 : (ratios.get(key) ?? 1),
-  );
-  function measure(width: number, height: number) {
-    if (width <= 0 || height <= 0) return;
-    const next = width / height;
-    if (!cancelUpload) {
-      ratios.delete(key);
-      ratios.set(key, next);
-      if (ratios.size > 256) {
-        const oldest = ratios.keys().next().value;
-        if (oldest !== undefined) ratios.delete(oldest);
-      }
-    }
-    setRatio(next);
-  }
+  const { ratio, measure } = useStickerRatio(item.media_id, {
+    localPreview: Boolean(localPreview),
+    pending: Boolean(cancelUpload),
+  });
   return (
     <li
       class={`library-sticker-tile${cancelUpload ? " library-pending-upload" : ""}`}

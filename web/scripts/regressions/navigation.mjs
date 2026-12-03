@@ -14,7 +14,9 @@ import {
 import { useSettingsMotion } from "../../src/hooks/useSettingsMotion.ts";
 import { Chat } from "../../src/components/Chat.tsx";
 import { AppErrorBoundary } from "../../src/components/AppErrorBoundary.tsx";
+import { ProfileStickerPreview } from "../../src/components/ProfileStickers.tsx";
 import { api } from "../../src/api/client.ts";
+import { httpImageCache } from "../../src/features/conversation/httpImageCache.ts";
 import { defaultSeeds } from "../../src/features/preferences/palette.ts";
 import { applyAppearance } from "../../src/features/preferences/appearance.ts";
 import {
@@ -31,6 +33,70 @@ import {
 import { page, sticker } from "./library-fixtures.mjs";
 
 export async function navigationRegressions() {
+  await test("profile sticker placeholders retain measured widths on reopening", async () => {
+    const load = httpImageCache.load;
+    const serviceWorker = Object.getOwnPropertyDescriptor(
+      navigator,
+      "serviceWorker",
+    );
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: undefined,
+    });
+    const item = {
+      ...sticker,
+      media_id: "77f3a5ab-1a45-4fdc-8df9-4626383ab7b8",
+    };
+    const image = new Blob(
+      ['<svg xmlns="http://www.w3.org/2000/svg" width="180" height="100"/>'],
+      { type: "image/svg+xml" },
+    );
+    try {
+      let measuredWidth;
+      for (const reopening of [false, true]) {
+        const pending = deferred();
+        httpImageCache.load = async () => {
+          await pending.promise;
+          return URL.createObjectURL(image);
+        };
+        render(h(ProfileStickerPreview, { items: [item] }), tests);
+        const tile = tests.querySelector(".profile-sticker-preview-tile");
+        const before = tile.getBoundingClientRect();
+        check(
+          tile.matches(".is-loading") &&
+            !tile.querySelector("img") &&
+            before.height > 0 &&
+            before.width === (reopening ? measuredWidth : before.height),
+          "the loading placeholder reserves a square or the previously measured width",
+        );
+        pending.resolve();
+        await until(() => !tile.matches(".is-loading"));
+        const after = tile.getBoundingClientRect();
+        const preview = tile.querySelector("img").getBoundingClientRect();
+        check(
+          after.width > after.height &&
+            after.height === before.height &&
+            preview.width === after.width &&
+            preview.height === after.height,
+          "the landscape image fits the tile and preserves the strip height",
+        );
+        if (reopening)
+          check(
+            after.width === before.width,
+            "the image fits the cached placeholder",
+          );
+        measuredWidth = after.width;
+        render(null, tests);
+      }
+    } finally {
+      render(null, tests);
+      httpImageCache.load = load;
+      if (serviceWorker)
+        Object.defineProperty(navigator, "serviceWorker", serviceWorker);
+      else Reflect.deleteProperty(navigator, "serviceWorker");
+    }
+  });
+
   await test("profile uses the chat pane and separates sticker previews from management", async () => {
     const url = location.href;
     const entry = history.state;
