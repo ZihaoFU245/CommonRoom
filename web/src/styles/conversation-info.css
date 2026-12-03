@@ -912,7 +912,8 @@ button.conversation-appearance-action:hover:enabled,
   text-align: start;
   font-weight: 600;
 }
-.conversation-settings-row:is(:hover, :focus-visible, :active) {
+.conversation-settings-row:is(:focus-visible, :active),
+.conversation-settings-row:hover:where(:not(.app-update-row)) {
   background: var(--wash);
 }
 .conversation-settings-row > .name-color-chevron {
