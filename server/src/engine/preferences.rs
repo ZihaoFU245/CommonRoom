@@ -31,17 +31,20 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), EngineError> {
     }
     let valid = match key {
         "theme" => matches!(value, "system" | "light" | "dark" | "custom"),
-        "palette.base" | "palette.accent" => {
-            value.len() == 7
-                && value.starts_with('#')
-                && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+        "palette.base" | "palette.accent" | "palette.sidebar" => {
+            (key == "palette.sidebar" && value == "auto")
+                || (value.len() == 7
+                    && value.starts_with('#')
+                    && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit))
         }
         "font.chat" => value.parse::<u8>().is_ok_and(|n| (14..=24).contains(&n)),
         "font.ui" => value.parse::<u8>().is_ok_and(|n| (12..=18).contains(&n)),
         "message_preview_height" => value
             .parse::<u16>()
             .is_ok_and(|n| (256..=1024).contains(&n)),
-        "message_bar_opacity" => value.parse::<u8>().is_ok_and(|n| n <= 100),
+        "message_bar_opacity" | "palette.text_tone" | "palette.border_strength" => {
+            value.parse::<u8>().is_ok_and(|n| n <= 100)
+        }
         "markdown"
         | "latex"
         | "name_colors"
@@ -155,9 +158,10 @@ impl Engine {
             let sample = match key.as_str() {
                 "theme" => "system",
                 "palette.base" | "palette.accent" => "#000000",
+                "palette.sidebar" => "auto",
                 "font.chat" => "16",
                 "font.ui" => "14",
-                "message_bar_opacity" => "50",
+                "message_bar_opacity" | "palette.text_tone" | "palette.border_strength" => "50",
                 "message_preview_height" => "256",
                 key if key == "notification.global" || rule_scope_id(key).is_some() => "none",
                 _ => "false",

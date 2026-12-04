@@ -27,6 +27,54 @@ test("a seed's own luminance picks the polarity", () => {
   assert.equal(derivePalette("#ffffff", "#cc7d5e").polarity, "light");
 });
 
+test("custom tuning preserves the defaults and adjusts the intended roles", () => {
+  for (const base of ["#181c26", "#f7f5f2"]) {
+    const accent = "#cc7d5e";
+    const normal = derivePalette(base, accent).tokens;
+    assert.deepEqual(
+      derivePalette(base, accent, {
+        sidebar: "auto",
+        textTone: 50,
+        borderStrength: 50,
+      }).tokens,
+      normal,
+    );
+    const soft = derivePalette(base, accent, {
+      textTone: 0,
+      borderStrength: 0,
+    }).tokens;
+    const strong = derivePalette(base, accent, {
+      textTone: 100,
+      borderStrength: 100,
+    }).tokens;
+    assert.ok(contrast(soft.ink, base) >= 4.5);
+    assert.ok(contrast(soft.ink, base) < contrast(strong.ink, base));
+    assert.ok(contrast(soft.line, base) < contrast(strong.line, base));
+    assert.equal(soft.paper, strong.paper);
+    assert.equal(soft.sidebar, strong.sidebar);
+  }
+});
+
+test("sidebar colors preserve the chat and remain legible across both polarities", () => {
+  const accent = "#cc7d5e";
+  for (const [base, sidebar, opposite] of [
+    ["#181c26", "#233249", "#ffffff"],
+    ["#ffffff", "#dce6ef", "#000000"],
+  ]) {
+    const exact = derivePalette(base, accent, { sidebar }).tokens;
+    assert.equal(exact.sidebar, sidebar);
+    const adjusted = derivePalette(base, accent, {
+      sidebar: opposite,
+      textTone: 0,
+    }).tokens;
+    assert.equal(adjusted.paper, base);
+    assert.notEqual(adjusted.sidebar, opposite);
+    for (const text of [adjusted.ink, adjusted.muted, adjusted.subtle]) {
+      assert.ok(contrast(text, adjusted.sidebar) >= 4.5);
+    }
+  }
+});
+
 test("an unusable seed falls back instead of producing broken colours", () => {
   const fallback = derivePalette("not a colour", "also not").tokens;
   assert.deepEqual(

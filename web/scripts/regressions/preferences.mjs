@@ -272,8 +272,20 @@ export async function preferencesRegressions() {
     }
     try {
       render(h(AppearanceProbe), tests);
+      const themeGroup = tests.querySelector(
+        '[aria-labelledby="appearance-theme-label"]',
+      );
+      check(
+        !themeGroup.querySelector("#palette-base"),
+        "custom colors are hidden in System",
+      );
       tests.querySelector('[value="custom"]').click();
       await until(() => tests.querySelector("#palette-base"));
+      check(
+        themeGroup.querySelector("#palette-base") &&
+          themeGroup.querySelector("#palette-accent"),
+        "Surface and Accent are inside Theme",
+      );
       const original = state.values["palette.base"];
       const input = tests.querySelector("#palette-base");
       input.focus();
@@ -307,6 +319,61 @@ export async function preferencesRegressions() {
       check(
         state.values["palette.base"] === "#aabbcc",
         "short color expands before syncing on blur",
+      );
+      check(input.value === "#aabbcc", "blur displays the normalized color");
+      const sidebar = tests.querySelector("#palette-sidebar");
+      const automatic = tests.querySelector(
+        '[aria-label="Use automatic sidebar color"]',
+      );
+      const sidebarBounds = sidebar.getBoundingClientRect();
+      const autoBounds = automatic.getBoundingClientRect();
+      check(
+        autoBounds.left >= sidebarBounds.right &&
+          Math.abs(
+            autoBounds.top +
+              autoBounds.bottom -
+              (sidebarBounds.top + sidebarBounds.bottom),
+          ) < 2,
+        "Auto stays beside the sidebar hex field",
+      );
+      const autoColor = sidebar.value;
+      sidebar.focus();
+      sidebar.blur();
+      await flushPreferences();
+      check(
+        state.values["palette.sidebar"] === undefined,
+        "viewing the automatic sidebar never saves an override",
+      );
+      const edit = (selector, value) => {
+        const control = tests.querySelector(selector);
+        control.value = value;
+        control.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      edit("#palette-sidebar", "#12");
+      await until(() => !automatic.disabled);
+      automatic.click();
+      await until(() => sidebar.value === autoColor && automatic.disabled);
+      edit("#palette-sidebar", "#dce6ef");
+      edit("#palette-text-tone", "12");
+      edit("#palette-border-strength", "83");
+      await flushPreferences();
+      check(
+        state.values["palette.sidebar"] === "#dce6ef" &&
+          state.values["palette.text_tone"] === "12" &&
+          state.values["palette.border_strength"] === "83",
+        "rapid adjustments sync independently",
+      );
+      await until(
+        () =>
+          document.documentElement.style.getPropertyValue("--sidebar") ===
+          "#dce6ef",
+      );
+      automatic.click();
+      await flushPreferences();
+      await until(() => automatic.disabled);
+      check(
+        state.values["palette.sidebar"] === "auto",
+        "Auto restores the generated sidebar",
       );
     } finally {
       render(null, tests);

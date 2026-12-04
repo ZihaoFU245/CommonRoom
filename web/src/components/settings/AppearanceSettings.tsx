@@ -1,6 +1,11 @@
 import { lazy, Suspense } from "preact/compat";
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { defaultSeeds, parseHex } from "../../features/preferences/palette.ts";
+import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  defaultPaletteLevel,
+  defaultSeeds,
+  derivePalette,
+  parseHex,
+} from "../../features/preferences/palette.ts";
 import type { Theme } from "../../features/preferences/settings.ts";
 import { useSettingsMotion } from "../../hooks/useSettingsMotion.ts";
 import type { SettingsProps } from "./types.ts";
@@ -23,11 +28,15 @@ function SeedField({
   label,
   value,
   onChange,
+  onAuto,
+  automatic,
 }: {
   id: string;
   label: string;
   value: string;
   onChange: (value: string) => void;
+  onAuto?: () => void;
+  automatic?: boolean;
 }) {
   const [draft, setDraft] = useState(value);
   const submitted = useRef<string | undefined>(undefined);
@@ -38,7 +47,7 @@ function SeedField({
   const parsed = parseHex(draft);
   function commit(input: string) {
     const color = parseHex(input);
-    if (color !== null) {
+    if (color !== null && color !== value) {
       submitted.current = color;
       onChange(color);
     }
@@ -46,32 +55,82 @@ function SeedField({
   return (
     <div class="palette-seed">
       <label for={id}>{label}</label>
-      <input
-        class="palette-swatch"
-        type="color"
-        aria-label={`${label} color picker`}
-        value={parsed ?? defaultSeeds.base}
-        onInput={(event) => {
-          setDraft(event.currentTarget.value);
-          commit(event.currentTarget.value);
-        }}
-      />
+      <div class="palette-color-controls">
+        <input
+          class="palette-swatch"
+          type="color"
+          aria-label={`${label} color picker`}
+          value={parsed ?? defaultSeeds.base}
+          onInput={(event) => {
+            setDraft(event.currentTarget.value);
+            commit(event.currentTarget.value);
+          }}
+        />
+        <input
+          id={id}
+          class="palette-hex"
+          type="text"
+          spellcheck={false}
+          autoComplete="off"
+          maxLength={7}
+          value={draft}
+          aria-invalid={parsed === null}
+          onInput={(event) => {
+            const input = event.currentTarget.value;
+            setDraft(input);
+            if (/^#?[a-f\d]{6}$/iu.test(input)) commit(input);
+          }}
+          onBlur={(event) => {
+            const color = parseHex(event.currentTarget.value);
+            if (color === null) return;
+            setDraft(color);
+            commit(color);
+          }}
+        />
+        {onAuto && (
+          <button
+            type="button"
+            class="palette-auto"
+            aria-label="Use automatic sidebar color"
+            disabled={automatic && draft === value}
+            onClick={() => {
+              setDraft(value);
+              if (!automatic) onAuto();
+            }}
+          >
+            Auto
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PaletteScale({
+  id,
+  label,
+  value = defaultPaletteLevel,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value?: number | undefined;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div class="palette-scale">
+      <label for={id}>{label}</label>
       <input
         id={id}
-        class="palette-hex"
-        type="text"
-        spellcheck={false}
-        autoComplete="off"
-        maxLength={7}
-        value={draft}
-        aria-invalid={parsed === null}
-        onInput={(event) => {
-          const input = event.currentTarget.value;
-          setDraft(input);
-          if (/^#?[a-f\d]{6}$/iu.test(input)) commit(input);
-        }}
-        onBlur={(event) => commit(event.currentTarget.value)}
+        type="range"
+        min="0"
+        max="100"
+        step="1"
+        value={value}
+        aria-valuetext={value === defaultPaletteLevel ? "Default" : `${value}%`}
+        onInput={(event) => onChange(event.currentTarget.valueAsNumber)}
       />
+      <output for={id}>{value}%</output>
     </div>
   );
 }
@@ -105,6 +164,13 @@ export function AppearanceSettings({
   | "onMessageBarOpacityChange"
 >) {
   const chatSettings = useSettingsMotion<HTMLDivElement>();
+  const automaticSidebar = useMemo(
+    () =>
+      theme === "custom"
+        ? derivePalette(seeds.base, seeds.accent).tokens.sidebar
+        : seeds.base,
+    [theme, seeds.base, seeds.accent],
+  );
   return (
     <div class="profile-appearance-settings">
       <div
@@ -127,23 +193,43 @@ export function AppearanceSettings({
             </label>
           ))}
         </div>
+        {theme === "custom" && (
+          <div class="palette-seeds">
+            <SeedField
+              id="palette-base"
+              label="Surface"
+              value={seeds.base}
+              onChange={(base) => onSeedsChange({ base })}
+            />
+            <SeedField
+              id="palette-accent"
+              label="Accent"
+              value={seeds.accent}
+              onChange={(accent) => onSeedsChange({ accent })}
+            />
+            <SeedField
+              id="palette-sidebar"
+              label="Sidebar color"
+              value={seeds.sidebar ?? automaticSidebar}
+              onChange={(sidebar) => onSeedsChange({ sidebar })}
+              onAuto={() => onSeedsChange({ sidebar: "auto" })}
+              automatic={seeds.sidebar === undefined}
+            />
+            <PaletteScale
+              id="palette-text-tone"
+              label="Text tone"
+              value={seeds.textTone}
+              onChange={(textTone) => onSeedsChange({ textTone })}
+            />
+            <PaletteScale
+              id="palette-border-strength"
+              label="Border strength"
+              value={seeds.borderStrength}
+              onChange={(borderStrength) => onSeedsChange({ borderStrength })}
+            />
+          </div>
+        )}
       </div>
-      {theme === "custom" && (
-        <div class="palette-seeds">
-          <SeedField
-            id="palette-base"
-            label="Surface"
-            value={seeds.base}
-            onChange={(base) => onSeedsChange({ ...seeds, base })}
-          />
-          <SeedField
-            id="palette-accent"
-            label="Accent"
-            value={seeds.accent}
-            onChange={(accent) => onSeedsChange({ ...seeds, accent })}
-          />
-        </div>
-      )}
       <div class="font-setting">
         <label for="chat-font-size">Chat font size</label>
         <output for="chat-font-size">{fonts.chat}px</output>

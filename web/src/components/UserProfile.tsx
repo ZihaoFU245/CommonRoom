@@ -11,7 +11,10 @@ import { useLibraryPage } from "../hooks/useLibraryPage.ts";
 import { MediaQuota } from "./MediaQuota.tsx";
 import { AvatarSettings } from "./AvatarSettings.tsx";
 import { ResetDefaultsDialog } from "./ResetDefaultsDialog.tsx";
-import { defaultSeeds } from "../features/preferences/palette.ts";
+import {
+  defaultPaletteLevel,
+  defaultSeeds,
+} from "../features/preferences/palette.ts";
 import {
   defaultFonts,
   defaultTheme,
@@ -118,7 +121,12 @@ export function UserProfile({
           onConfirm={() => {
             props.onChange({ ...defaultFonts });
             props.onThemeChange(defaultTheme);
-            props.onSeedsChange({ ...defaultSeeds });
+            props.onSeedsChange({
+              ...defaultSeeds,
+              sidebar: "auto",
+              textTone: defaultPaletteLevel,
+              borderStrength: defaultPaletteLevel,
+            });
           }}
         />
       )}

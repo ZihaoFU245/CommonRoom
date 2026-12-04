@@ -311,13 +311,16 @@ logs in; that login atomically fills each missing key from its local settings,
 including validated defaults. Later logins pull established server values.
 Concurrent initializations never overwrite an already-set value.
 
-Recognized keys are `theme`, `palette.base`, `palette.accent`, `font.chat`,
+Recognized keys are `theme`, `palette.base`, `palette.accent`, `palette.sidebar`,
+`palette.text_tone`, `palette.border_strength`, `font.chat`,
 `font.ui`, `markdown`, `latex`, `name_colors`, `message_bars`,
 `message_bar_opacity`, `message_preview_height`, `name_borders`, `allow_html`,
 `external_avatars`, `notifications_muted`, `notification_exclude_bots`,
 `notification_exclude_bot_mentions`, and `bot_status`. Boolean values are
 `true`/`false`, with bot status and both bot filters enabled when unset. Custom palette seeds are
-six-digit hex colors; theme is `system`, `light`, `dark`, or `custom`. Chat fonts
+six-digit hex colors. The sidebar accepts a six-digit hex color or `auto`
+(default). Text tone and border strength range from 0 to 100 and default to 50.
+The theme is `system`, `light`, `dark`, or `custom`. Chat fonts
 range from 14–24, UI fonts from 12–18, and bar opacity from 0–100. These fixed,
 validated keys have a separate bound from the existing 32 other keys per scope.
 Message preview height ranges from 256–1024px (default 256); 1024 disables

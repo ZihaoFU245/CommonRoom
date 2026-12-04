@@ -3,7 +3,13 @@ import {
   readStorageJson,
   writeStorage,
 } from "../../api/browserStorage.ts";
-import { defaultSeeds, parseHex } from "./palette.ts";
+import {
+  defaultPaletteLevel,
+  defaultSeeds,
+  paletteLevel,
+  parseHex,
+  type PaletteTuning,
+} from "./palette.ts";
 
 export interface Fonts {
   chat: number;
@@ -63,8 +69,8 @@ export function resolvesToDark(theme: Theme, systemDark: boolean) {
   return theme === "dark" || (theme === "system" && systemDark);
 }
 
-/** The two colors a custom palette is generated from. */
-export interface Seeds {
+/** Base colors and optional adjustments for the Custom theme. */
+export interface Seeds extends PaletteTuning {
   base: string;
   accent: string;
 }
@@ -73,9 +79,15 @@ export function seedSettings(input: unknown): Seeds {
     typeof input === "object" && input !== null
       ? (input as Record<string, unknown>)
       : {};
+  const sidebar = parseHex(value["sidebar"]);
+  const textTone = paletteLevel(value["textTone"]);
+  const borderStrength = paletteLevel(value["borderStrength"]);
   return {
     base: parseHex(value["base"]) ?? defaultSeeds.base,
     accent: parseHex(value["accent"]) ?? defaultSeeds.accent,
+    ...(sidebar && { sidebar }),
+    ...(textTone !== defaultPaletteLevel && { textTone }),
+    ...(borderStrength !== defaultPaletteLevel && { borderStrength }),
   };
 }
 export function loadSeeds(storage?: Pick<Storage, "getItem">) {

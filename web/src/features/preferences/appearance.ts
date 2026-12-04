@@ -27,7 +27,7 @@ export function applyAppearance(
   );
   root.style.setProperty("--control-motion-easing", controlMotion.easing);
   const custom =
-    theme === "custom" ? derivePalette(seeds.base, seeds.accent) : null;
+    theme === "custom" ? derivePalette(seeds.base, seeds.accent, seeds) : null;
   const polarity =
     custom?.polarity ?? (resolvesToDark(theme, systemDark) ? "dark" : "light");
   for (const token of paletteTokens) {

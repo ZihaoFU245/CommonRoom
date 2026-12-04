@@ -75,4 +75,12 @@ test("appearance bootstrap applies saved fonts and custom palette before render"
   applyAppearance("light", true, { base: "#123456", accent: "#abcdef" });
   assert.equal(root.dataset.theme, "light");
   assert.equal(browserColor, "#f4f4f5");
+
+  applyAppearance("custom", false, {
+    base: "#ffffff",
+    accent: "#123456",
+    sidebar: "#dce6ef",
+  });
+  assert.equal(browserColor, "#dce6ef");
+  assert.equal(properties.get("--sidebar"), browserColor);
 });

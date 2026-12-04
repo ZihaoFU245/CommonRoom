@@ -237,6 +237,13 @@ function localValues(): Record<string, string> {
     theme,
     "palette.base": seeds.base,
     "palette.accent": seeds.accent,
+    ...(seeds.sidebar !== undefined && { "palette.sidebar": seeds.sidebar }),
+    ...(seeds.textTone !== undefined && {
+      "palette.text_tone": String(seeds.textTone),
+    }),
+    ...(seeds.borderStrength !== undefined && {
+      "palette.border_strength": String(seeds.borderStrength),
+    }),
     "font.chat": String(fonts.chat),
     "font.ui": String(fonts.ui),
     markdown: String(loadMarkdown()),

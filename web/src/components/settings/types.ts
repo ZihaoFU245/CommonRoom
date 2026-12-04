@@ -35,7 +35,7 @@ export interface SettingsProps {
   onAllowHtmlChange: (enabled: boolean) => void;
   onChange: (value: Fonts) => void;
   onThemeChange: (value: Theme) => void;
-  onSeedsChange: (value: Seeds) => void;
+  onSeedsChange: (value: Partial<Seeds>) => void;
   /** `room` is a stable room ID; null changes the `@global` color. */
   onNameColorChange: (
     color: NameColor | null,

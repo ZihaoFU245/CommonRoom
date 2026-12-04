@@ -45,6 +45,19 @@ async fn preferences_seed_missing_keys_patch_reset_and_private_snapshots() {
     assert_eq!(second.1["values"]["latex"], "true");
     let patch = write(&app, "bob", json!({"theme":"custom"}), false).await;
     assert_eq!(patch.1["values"]["name_colors"], "true");
+    let tuning = write(
+        &app,
+        "bob",
+        json!({"palette.sidebar":"#dce6ef","palette.text_tone":"15","palette.border_strength":"80"}),
+        false,
+    )
+    .await;
+    assert_eq!(tuning.0, StatusCode::OK);
+    assert_eq!(tuning.1["values"]["palette.sidebar"], "#dce6ef");
+    assert_eq!(tuning.1["values"]["palette.text_tone"], "15");
+    assert_eq!(tuning.1["values"]["palette.border_strength"], "80");
+    let auto = write(&app, "bob", json!({"palette.sidebar":"auto"}), false).await;
+    assert_eq!(auto.1["values"]["palette.sidebar"], "auto");
     let reset = write(&app, "bob", json!({"theme":null}), false).await;
     assert!(reset.1["values"].get("theme").is_none());
     let seeded = write(&app, "bob", json!({"theme":"light","latex":"false"}), true).await;
@@ -80,6 +93,9 @@ async fn preferences_concurrent_login_first_commit_wins_and_invalid_writes_are_a
         json!({"message_preview_height":"255"}),
         json!({"message_preview_height":"1025"}),
         json!({"message_preview_height":"NaN"}),
+        json!({"palette.sidebar":"white"}),
+        json!({"palette.text_tone":"101"}),
+        json!({"palette.border_strength":"-1"}),
         json!({"theme":"light","allow_html":"yes"}),
         json!({"media.user_quota":"1"}),
     ] {

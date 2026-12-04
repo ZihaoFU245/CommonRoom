@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { useAccountPreference } from "./useAccountPreference.ts";
 import { applyAppearance } from "../features/preferences/appearance.ts";
+import { defaultPaletteLevel } from "../features/preferences/palette.ts";
 import {
   loadSeeds,
   loadTheme,
+  seedSettings,
   themeSetting,
   type Seeds,
   type Theme,
@@ -20,23 +22,55 @@ export function useTheme() {
     "palette.accent",
     local.seeds.accent,
   );
+  const [sidebar, setSidebar] = useAccountPreference(
+    "palette.sidebar",
+    local.seeds.sidebar ?? "auto",
+  );
+  const [textTone, setTextTone] = useAccountPreference(
+    "palette.text_tone",
+    String(local.seeds.textTone ?? defaultPaletteLevel),
+  );
+  const [borderStrength, setBorderStrength] = useAccountPreference(
+    "palette.border_strength",
+    String(local.seeds.borderStrength ?? defaultPaletteLevel),
+  );
   const theme = themeSetting(choice);
+  const seeds = useMemo(
+    () =>
+      seedSettings({
+        base,
+        accent,
+        sidebar,
+        textTone: Number(textTone),
+        borderStrength: Number(borderStrength),
+      }),
+    [base, accent, sidebar, textTone, borderStrength],
+  );
   useEffect(() => {
     const system = window.matchMedia("(prefers-color-scheme: dark)");
-    const sync = () => applyAppearance(theme, system.matches, { base, accent });
+    const sync = () => applyAppearance(theme, system.matches, seeds);
     sync();
     if (theme !== "system") return;
     system.addEventListener("change", sync);
     return () => system.removeEventListener("change", sync);
-  }, [theme, base, accent]);
-  const seeds = useMemo(() => ({ base, accent }), [base, accent]);
+  }, [theme, seeds]);
   return {
     theme,
     setTheme: (value: Theme) => setChoice(value),
     seeds,
-    setSeeds: (value: Seeds) => {
-      setBase(value.base);
-      setAccent(value.accent);
+    setSeeds: ({
+      base,
+      accent,
+      sidebar,
+      textTone,
+      borderStrength,
+    }: Partial<Seeds>) => {
+      if (base !== undefined) setBase(base);
+      if (accent !== undefined) setAccent(accent);
+      if (sidebar !== undefined) setSidebar(sidebar);
+      if (textTone !== undefined) setTextTone(String(textTone));
+      if (borderStrength !== undefined)
+        setBorderStrength(String(borderStrength));
     },
   };
 }

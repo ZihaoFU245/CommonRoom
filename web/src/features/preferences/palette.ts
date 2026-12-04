@@ -59,6 +59,22 @@ const HEX = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
 type Rgb = [number, number, number];
 
 export const defaultSeeds = { base: "#181c26", accent: "#cc7d5e" };
+export const defaultPaletteLevel = 50;
+
+export interface PaletteTuning {
+  sidebar?: string;
+  textTone?: number;
+  borderStrength?: number;
+}
+
+export function paletteLevel(value: unknown): number {
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= 100
+    ? value
+    : defaultPaletteLevel;
+}
 
 const clamp = (value: number, low: number, high: number) =>
   Math.min(high, Math.max(low, value));
@@ -208,6 +224,7 @@ export interface DerivedPalette {
 export function derivePalette(
   baseSeed: unknown,
   accentSeed: unknown,
+  tuning: PaletteTuning = {},
 ): DerivedPalette {
   const base = parseHex(baseSeed) ?? defaultSeeds.base;
   const accent = parseHex(accentSeed) ?? defaultSeeds.accent;
@@ -234,7 +251,15 @@ export function derivePalette(
   };
 
   const paper = base;
-  const sidebar = surface(-0.03);
+  const sidebarSeed = parseHex(tuning.sidebar);
+  const sidebarHsl = sidebarSeed && hslOf(sidebarSeed);
+  // Keep the sidebar readable with the same foreground as the chat.
+  const sidebar =
+    sidebarSeed && sidebarHsl
+      ? contrast(foreground, sidebarSeed) >= 6
+        ? sidebarSeed
+        : fitContrast(foreground, 6, !dark, sidebarHsl.h, sidebarHsl.s)
+      : surface(-0.03);
   const sidebarModule = surface(dark ? 0.038 : -0.07);
   const wash = surface(dark ? 0.055 : -0.035);
   const field = surface(dark ? 0.038 : 0.018);
@@ -256,14 +281,21 @@ export function derivePalette(
   const textSat = Math.min(baseHsl.s * 0.5, 0.12);
   const text = (target: number) => solve(target, dark, baseHsl.h, textSat);
 
-  const line = edge(1.32);
-  const hairline = edge(1.95);
+  const border = paletteLevel(tuning.borderStrength) / 100;
+  const line = edge(
+    border <= 0.5 ? 1.32 - (0.5 - border) * 0.44 : 1.32 + (border - 0.5) * 3.36,
+  );
+  const hairline = edge(
+    border <= 0.5 ? 1.95 - (0.5 - border) * 1.2 : 1.95 + (border - 0.5) * 3.1,
+  );
 
-  const ink = text(12.5);
+  const tone = paletteLevel(tuning.textTone) / 100;
+  const ink = text(6 + 13 * tone);
   /* The incumbent light theme treats its secondary label as full-strength ink;
      dark needs a genuine second tier, so the split mirrors the built-in themes. */
-  const muted = dark ? text(7) : ink;
-  const subtle = text(dark ? 5.6 : 5.5);
+  const mutedTarget = 5 + 4 * tone;
+  const muted = dark ? text(mutedTarget) : ink;
+  const subtle = text(dark ? Math.min(5.6, mutedTarget) : 5.5);
   const placeholder = text(4.8);
 
   const danger = solve(4.6, dark, 8, 0.62);

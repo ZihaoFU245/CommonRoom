@@ -373,7 +373,8 @@ is an ordinary room message visible to all authorized readers.
 Settings opens Account with `/user rename` and `/user passwd` forms. Appearance controls
 light/dark/system/custom palettes, fonts, chat text (14–24px), and UI text
 (12–18px); preferences sync across devices through the account metadata root. Reset restores defaults. Theme
-applies before rendering, and palette text contrast is at least 4.5:1.
+applies before rendering. Custom lets you tune the surface, accent, sidebar,
+text tone, and border strength. The PWA title bar uses the resolved sidebar color.
 Preferences provides Enable Markdown (the same sending preference as
 `/markdown on|off`) and Enable LaTeX math. Markdown defaults to enabled.
 Both sync across devices.
