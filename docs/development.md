@@ -243,8 +243,12 @@ tiles and messages to avoid blank glyphs in downloaded color fonts. The
 mixed-text Noto face excludes ordinary arrows, digits and spaces, so decorative
 login text does not request an emoji font. The picker and
 its catalogue load on demand. A blocking same-origin appearance
-bootstrap applies the saved theme, custom palette and font sizes before styles
-paint; keep it ahead of the stylesheet in the emitted HTML. Editable fields on
+bootstrap applies the saved theme and font sizes before styles paint. Keep it
+ahead of the stylesheet in the emitted HTML. Built-in palettes live in
+`web/src/features/preferences/presetPalettes.ts`. Vite emits their semantic
+tokens as CSS custom properties. The appearance bootstrap uses the active
+sidebar token for the PWA window color. Custom palettes override the same
+properties. Editable fields on
 coarse pointers stay at least 16px. At normal zoom the chat shell follows the
 VisualViewport's top offset and the conversation uses its visible height. The
 sidebar keeps its layout height while the composer stays above the keyboard.

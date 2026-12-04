@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootAppearance } from "../src/features/preferences/appearance.ts";
+import {
+  applyAppearance,
+  bootAppearance,
+} from "../src/features/preferences/appearance.ts";
 import { derivePalette } from "../src/features/preferences/palette.ts";
 
 test("appearance bootstrap applies saved fonts and custom palette before render", (t) => {
   const properties = new Map();
+  let browserColor;
   const root = {
     dataset: {},
     style: {
@@ -19,7 +23,18 @@ test("appearance bootstrap applies saved fonts and custom palette before render"
     ["commonroom-palette", '{"base":"#123456","accent":"#abcdef"}'],
   ]);
   for (const [key, value] of Object.entries({
-    document: { documentElement: root, querySelector: () => null },
+    document: {
+      documentElement: root,
+      querySelector(selector) {
+        assert.equal(selector, 'meta[name="theme-color"]');
+        return {
+          setAttribute(name, value) {
+            assert.equal(name, "content");
+            browserColor = value;
+          },
+        };
+      },
+    },
     window: { matchMedia: () => ({ matches: true }) },
     localStorage: { getItem: (key) => entries.get(key) ?? null },
   })) {
@@ -36,6 +51,7 @@ test("appearance bootstrap applies saved fonts and custom palette before render"
   assert.equal(properties.get("--ui-font-size"), "18px");
   const palette = derivePalette("#123456", "#abcdef");
   assert.equal(root.dataset.theme, palette.polarity);
+  assert.equal(browserColor, palette.tokens.sidebar);
   for (const [key, value] of Object.entries(palette.tokens))
     assert.equal(properties.get(`--${key}`), value);
   globalThis.localStorage.getItem = (key) => {
@@ -53,5 +69,10 @@ test("appearance bootstrap applies saved fonts and custom palette before render"
   assert.equal(root.dataset.theme, "dark");
   assert.equal(properties.get("--chat-font-size"), "16px");
   assert.equal(properties.get("--ui-font-size"), "14px");
-  assert.equal(properties.has("--paper"), false);
+  assert.equal(properties.has("--sidebar"), false);
+  assert.equal(browserColor, "#000000");
+
+  applyAppearance("light", true, { base: "#123456", accent: "#abcdef" });
+  assert.equal(root.dataset.theme, "light");
+  assert.equal(browserColor, "#f4f4f5");
 });

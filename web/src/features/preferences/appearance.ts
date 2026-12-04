@@ -1,5 +1,6 @@
 import { controlMotion } from "./motion.ts";
 import { defaultSeeds, derivePalette, paletteTokens } from "./palette.ts";
+import { presetPalettes } from "./presetPalettes.ts";
 import {
   defaultTheme,
   defaultFonts,
@@ -13,15 +14,6 @@ import {
   type Theme,
 } from "./settings.ts";
 
-/* Kept in step with --paper in styles/base.css so the browser chrome matches. */
-const surfaces = { light: "#ffffff", dark: "#0a0a0a" };
-
-function setBrowserColor(color: string) {
-  document
-    .querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", color);
-}
-
 /** Writes a resolved appearance onto the document. */
 export function applyAppearance(
   theme: Theme,
@@ -34,21 +26,21 @@ export function applyAppearance(
     `${controlMotion.duration}ms`,
   );
   root.style.setProperty("--control-motion-easing", controlMotion.easing);
-  if (theme === "custom") {
-    const { polarity, tokens } = derivePalette(seeds.base, seeds.accent);
-    /* Inline properties outrank the themed blocks, so the generated palette
-       replaces the built-in one without the stylesheet knowing about it. */
-    for (const token of paletteTokens) {
-      root.style.setProperty(`--${token}`, tokens[token]);
-    }
-    root.dataset["theme"] = polarity;
-    setBrowserColor(tokens.paper);
-    return;
+  const custom =
+    theme === "custom" ? derivePalette(seeds.base, seeds.accent) : null;
+  const polarity =
+    custom?.polarity ?? (resolvesToDark(theme, systemDark) ? "dark" : "light");
+  for (const token of paletteTokens) {
+    if (custom) root.style.setProperty(`--${token}`, custom.tokens[token]);
+    else root.style.removeProperty(`--${token}`);
   }
-  for (const token of paletteTokens) root.style.removeProperty(`--${token}`);
-  const dark = resolvesToDark(theme, systemDark);
-  root.dataset["theme"] = dark ? "dark" : "light";
-  setBrowserColor(dark ? surfaces.dark : surfaces.light);
+  root.dataset["theme"] = polarity;
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute(
+      "content",
+      custom?.tokens.sidebar ?? presetPalettes[polarity].sidebar,
+    );
 }
 
 /**

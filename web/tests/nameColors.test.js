@@ -9,6 +9,7 @@ import {
   sameColors,
   scopedColors,
 } from "../src/features/preferences/nameColors.ts";
+import { presetPalettes } from "../src/features/preferences/presetPalettes.ts";
 
 test("room overrides replace global colors only for the names they cover", () => {
   const global = { alice: "red", bob: "blue" };
@@ -32,14 +33,10 @@ test("name colors fall back to the default for unknown or missing entries", () =
 });
 
 test("every palette name has a light and dark shade and matches the server", () => {
-  const css = ["base", "name-colors"]
-    .map((name) =>
-      readFileSync(
-        new URL(`../src/styles/${name}.css`, import.meta.url),
-        "utf8",
-      ),
-    )
-    .join("\n");
+  const css = readFileSync(
+    new URL("../src/styles/name-colors.css", import.meta.url),
+    "utf8",
+  );
   const rust = readFileSync(
     new URL("../../server/src/engine/colors.rs", import.meta.url),
     "utf8",
@@ -49,7 +46,13 @@ test("every palette name has a light and dark shade and matches the server", () 
   ].map((match) => match[1]);
   assert.deepEqual(server, [...nameColors]);
   for (const color of nameColors) {
-    assert.equal(css.split(`--name-${color}:`).length, 3, color);
+    for (const [mode, palette] of Object.entries(presetPalettes)) {
+      assert.match(
+        palette[`name-${color}`],
+        /^#[0-9a-f]{6}$/u,
+        `${mode} ${color}`,
+      );
+    }
     assert.ok(css.includes(`[data-name-color="${color}"]`), color);
   }
 });

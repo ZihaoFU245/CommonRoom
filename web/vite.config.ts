@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { frameCsp } from "./src/features/conversation/framePolicy.ts";
+import { presetPalettes } from "./src/features/preferences/presetPalettes.ts";
 import { fileURLToPath } from "node:url";
 import {
   build,
@@ -255,6 +256,19 @@ function appearanceBoot(): Plugin {
   let filename = "";
   return {
     name: "appearance-boot",
+    enforce: "pre",
+    transform(css, id) {
+      if (!id.split("?")[0]?.endsWith("/src/style.css")) return;
+      const presets = Object.entries(presetPalettes).map(([name, tokens]) => {
+        const selector =
+          name === "light" ? ":root" : `:root[data-theme="${name}"]`;
+        const declarations = Object.entries(tokens)
+          .map(([token, value]) => `  --${token}: ${value};`)
+          .join("\n");
+        return `${selector} {\n${declarations}\n}`;
+      });
+      return `${css}\n${presets.join("\n")}\n`;
+    },
     async configResolved() {
       const result = await build({
         configFile: false,

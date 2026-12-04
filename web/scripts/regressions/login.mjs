@@ -29,7 +29,7 @@ export async function loginRegressions() {
       );
       root.dataset.theme = "dark";
       check(
-        getComputedStyle(brand).color === "rgb(250, 250, 250)" &&
+        getComputedStyle(brand).color === "rgb(224, 224, 224)" &&
           getComputedStyle(mark).color === getComputedStyle(brand).color,
         "the logo and wordmark use the dark theme foreground",
       );
