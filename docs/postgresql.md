@@ -109,6 +109,8 @@ The command:
    one transaction. It retains accounts/password hashes, sessions, policy, bots,
    message JSON, reactions, revisions, global sequences, read positions, both
    kinds of retry receipts, audit/authentication events and media metadata.
+   Each message timestamp must be a nonnegative JSON integer within PostgreSQL
+   bigint range. A failed check identifies the conversation and message sequence.
 4. Rebuilds account references and retained-message counters using PostgreSQL
    triggers, and compares row counts plus typed, ordered checksums for all 18
    application tables. Restores authentication/audit identity sequences.

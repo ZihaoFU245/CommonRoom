@@ -44,6 +44,10 @@ export function ExternalImage({
     height: number;
   }>();
   const size = loaded?.href === url.href ? loaded : dimensions.get(url.href);
+  const imageLayout = size && {
+    aspectRatio: `${size.width} / ${size.height}`,
+    width: `min(${size.width}px, calc(var(--message-image-max-height, 500px) * ${size.width / size.height}))`,
+  };
   const [failed, setFailed] = useState<string>();
   const [previewed, setPreviewed] = useState<string>();
   const preview = previewFile?.content_type.startsWith("image/")
@@ -105,12 +109,7 @@ export function ExternalImage({
           src={file.url}
           width={size?.width}
           height={size?.height}
-          style={
-            size && {
-              // Keep a visible box for a partly scrolled-off lazy remount.
-              width: `min(${size.width}px, calc(var(--message-image-max-height, 500px) * ${size.width / size.height}))`,
-            }
-          }
+          style={imageLayout}
           onLoad={({ currentTarget: image }) => {
             const { naturalWidth: width, naturalHeight: height } = image;
             if (!width || !height) return;
@@ -151,7 +150,12 @@ export function ExternalImage({
           )}
       </>
     ) : (
-      <span role="status" data-layout-pending="">
+      <span
+        role="status"
+        data-layout-pending=""
+        class={size ? "message-image-loading" : undefined}
+        style={imageLayout}
+      >
         Loading image…
       </span>
     );

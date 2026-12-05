@@ -1344,6 +1344,11 @@ button.conversation-appearance-action:hover:enabled,
   outline-offset: 1px;
 }
 .profile-sticker-thumbnail {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  aspect-ratio: 1;
+  overflow: hidden;
   color: var(--muted);
   font-size: 0.8rem;
   text-align: center;
@@ -1352,5 +1357,6 @@ button.conversation-appearance-action:hover:enabled,
 .profile-sticker-thumbnail img {
   display: block;
   inline-size: 100%;
-  block-size: auto;
+  block-size: 100%;
+  object-fit: contain;
 }

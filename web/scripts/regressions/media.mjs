@@ -13,7 +13,10 @@ import {
   RecentMedia,
   useAttachmentFeed,
 } from "../../src/components/ConversationMedia.tsx";
-import { ConversationMediaViewer } from "../../src/components/ConversationMediaViewer.tsx";
+import {
+  ConversationMediaViewer,
+  MediaThumbnail,
+} from "../../src/components/ConversationMediaViewer.tsx";
 import { ExternalImage } from "../../src/components/ExternalImage.tsx";
 import { MarkdownContent } from "../../src/components/MarkdownContent.tsx";
 import { markdownNodes } from "../../src/features/conversation/markdown.ts";
@@ -271,6 +274,70 @@ export async function mediaRegressions() {
       render(null, host);
       host.remove();
       api.attachmentShares = original;
+    }
+  });
+
+  await test("media thumbnails reserve space and request images on intersection", async () => {
+    const host = document.createElement("div");
+    const content = document.createElement("div");
+    host.style.cssText = "width: 120px; height: 150px; overflow: auto";
+    content.style.paddingTop = "1000px";
+    host.append(content);
+    document.body.append(host);
+    const worker = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    const load = httpImageCache.load;
+    let reads = 0;
+    try {
+      Object.defineProperty(navigator, "serviceWorker", {
+        configurable: true,
+        value: undefined,
+      });
+      httpImageCache.load = async () => {
+        reads++;
+        return URL.createObjectURL(
+          new Blob(
+            [
+              '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"/>',
+            ],
+            { type: "image/svg+xml" },
+          ),
+        );
+      };
+      render(
+        h(MediaThumbnail, {
+          file: {
+            media_id: "d5cd8a44-d8b7-4c63-91fe-3cc63f106178",
+            filename: "Photo.png",
+            content_type: "image/png",
+          },
+          onOpen() {},
+        }),
+        content,
+      );
+      const tile = content.querySelector("button");
+      const before = tile.getBoundingClientRect();
+      await sleep(100);
+      check(
+        before.height > 0 && reads === 0,
+        "the offscreen tile reserves space without a request",
+      );
+      host.scrollTop = content.scrollHeight;
+      const image = () => tile.querySelector("img");
+      await until(() => image()?.naturalWidth === 120);
+      const after = image().getBoundingClientRect();
+      check(
+        reads === 1 &&
+          image().loading !== "lazy" &&
+          before.width === after.width &&
+          before.height === after.height,
+        "one visible image request fills the reserved space",
+      );
+    } finally {
+      render(null, content);
+      host.remove();
+      httpImageCache.load = load;
+      if (worker) Object.defineProperty(navigator, "serviceWorker", worker);
+      else delete navigator.serviceWorker;
     }
   });
 

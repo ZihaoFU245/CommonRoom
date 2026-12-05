@@ -204,7 +204,13 @@ pub(crate) fn transfer_sqlite(
                         record.push(Value::Text(if table.name == "entities" {
                             super::entity_projection(&raw)?
                         } else {
-                            super::message_projection(&raw)?
+                            let conversation: String = row.get(0)?;
+                            let sequence: i64 = row.get(1)?;
+                            super::message_projection(&raw).map_err(|error| {
+                                Error::InvalidData(format!(
+                                    "Cannot migrate message {sequence} in conversation {conversation:?}: {error}."
+                                ))
+                            })?
                         }));
                     }
                     sink(record)

@@ -312,7 +312,6 @@ export function MediaThumbnail({
         <img
           src={media.url}
           alt=""
-          loading="lazy"
           decoding="async"
           {...(media.crossOrigin ? { crossOrigin: media.crossOrigin } : {})}
           referrerPolicy="no-referrer"

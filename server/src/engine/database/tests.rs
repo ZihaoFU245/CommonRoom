@@ -220,6 +220,36 @@ fn populate(e: &mut Engine) -> crate::bots::models::MessageInput {
 }
 
 #[test]
+fn sqlite_history_preserves_bot_flags_after_reopen() {
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("chat.sqlite");
+    let mut engine = Engine::open(&path).unwrap();
+    let bot_message = populate(&mut engine);
+    let mention = "@helper can you look at this?";
+    engine
+        .execute(Some("alice"), Some("lobby"), mention)
+        .unwrap();
+    drop(engine);
+
+    let engine = Engine::open(&path).unwrap();
+    let history = engine.history("alice", "lobby").unwrap();
+    let bot = history
+        .messages
+        .iter()
+        .find(|msg| msg.text == bot_message.text)
+        .unwrap();
+    assert!(bot.from_bot);
+    assert!(!bot.mentions_bot);
+    let mention = history
+        .messages
+        .iter()
+        .find(|msg| msg.text == mention)
+        .unwrap();
+    assert!(!mention.from_bot);
+    assert!(mention.mentions_bot);
+}
+
+#[test]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 fn postgres_sqlite_migration_preserves_every_table_and_retries() {
     assert_eq!(SQLITE_SCHEMA_VERSION, 21);
@@ -233,7 +263,7 @@ fn postgres_sqlite_migration_preserves_every_table_and_retries() {
     e.execute(
         Some("alice"),
         Some("lobby"),
-        &format!("![sticker](/api/media/{}/file)", library.id),
+        &format!("@helper ![sticker](/api/media/{}/file)", library.id),
     )
     .unwrap();
     let room = e.data.rooms["lobby"].id.clone();
@@ -317,6 +347,13 @@ fn postgres_sqlite_migration_preserves_every_table_and_retries() {
         .unwrap()
         .remove("version");
     assert_eq!(actual_history, expected_history);
+    assert!(
+        actual_history["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["mentions_bot"] == true)
+    );
     assert_eq!(pg.session("persisted-session").as_deref(), Some("bob"));
     assert!(
         pg.send_bot_message("helper", &request, Some("send-key"))
@@ -557,6 +594,59 @@ fn postgres_failed_transfer_leaves_empty_target_and_unchanged_source() {
             .execute("UPDATE retention SET count=count-1", [])
             .unwrap();
     }
+    assert!(Engine::migrate_sqlite(&path, &fixture.url).is_ok());
+}
+
+#[test]
+#[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
+fn postgres_transfer_reports_invalid_message_timestamps_and_can_retry() {
+    let fixture = PostgresFixture::new();
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("chat.sqlite");
+    let mut engine = Engine::open(&path).unwrap();
+    populate(&mut engine);
+    drop(engine);
+    let (conversation, sequence, json): (String, i64, String) = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT conversation,sequence,json FROM messages ORDER BY sequence LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let destination = Connection::postgres(&fixture.url, false).unwrap();
+    for invalid_time in [r#""not-a-time""#, "9223372036854775808", "null"] {
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE messages SET json=json_set(json,'$.time',json(?1)) WHERE sequence=?2",
+                params![invalid_time, sequence],
+            )
+            .unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let error = Engine::migrate_sqlite(&path, &fixture.url).unwrap_err();
+        assert_eq!(
+            error.message(),
+            format!(
+                "Cannot migrate message {sequence} in conversation {conversation:?}: Message time must be a nonnegative integer in PostgreSQL bigint range."
+            )
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(
+            !destination
+                .query_row("SELECT to_regclass('chat_schema') IS NOT NULL", [], |row| {
+                    row.get::<_, bool>(0)
+                })
+                .unwrap()
+        );
+    }
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE messages SET json=?1 WHERE sequence=?2",
+            params![json, sequence],
+        )
+        .unwrap();
     assert!(Engine::migrate_sqlite(&path, &fixture.url).is_ok());
 }
 

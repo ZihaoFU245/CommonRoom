@@ -145,16 +145,21 @@ async fn bot_body_budget_preserves_unicode_under_a_base_path() {
             "/chat/api/bot/v1/body",
             post(|body: Bytes| async move { body }),
         )
+        .route(
+            "/chat/api/bot/v1/messages",
+            post(|| async { StatusCode::OK }),
+        )
         .layer(middleware::from_fn_with_state(app, http));
-    for (size, status) in [
-        (16000, StatusCode::OK),
-        (32768, StatusCode::OK),
-        (32769, StatusCode::PAYLOAD_TOO_LARGE),
+    for (path, size, status) in [
+        ("body", 32768, StatusCode::OK),
+        ("body", 32769, StatusCode::PAYLOAD_TOO_LARGE),
+        ("messages", 65536, StatusCode::OK),
+        ("messages", 65537, StatusCode::PAYLOAD_TOO_LARGE),
     ] {
         let response = router
             .clone()
             .oneshot(
-                Request::post("/chat/api/bot/v1/body")
+                Request::post(format!("/chat/api/bot/v1/{path}"))
                     .body(Body::from(vec![b'x'; size]))
                     .unwrap(),
             )

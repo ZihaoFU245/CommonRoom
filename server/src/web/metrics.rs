@@ -295,10 +295,18 @@ pub(crate) async fn http(
         None
     };
     let bot_base = format!("{}api/bot/v1", app.config.base_url);
-    let bot =
-        request.uri().path() == bot_base || request.uri().path().starts_with(&(bot_base + "/"));
+    let bot_path = request
+        .uri()
+        .path()
+        .strip_prefix(&bot_base)
+        .filter(|path| path.is_empty() || path.starts_with('/'));
+    let bot = bot_path.is_some();
     let body_limit = if drop {
         super::client_metrics::BODY_BYTES
+    } else if request.method() == axum::http::Method::POST
+        && matches!(bot_path, Some("/messages" | "/commands"))
+    {
+        crate::limits::BOT_TEXT_BODY_BYTES
     } else if bot {
         crate::limits::BOT_BODY_BYTES
     } else {

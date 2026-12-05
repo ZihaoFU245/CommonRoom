@@ -540,7 +540,7 @@ an error category; only repeat operations whose recovery rule permits it.
 | `conflict`                        | 409                 | Revision changed or room exists; rescan/retry desired-state operations, inspect creation conflicts |
 | `idempotency_conflict`            | 409                 | Key reused with a different payload                                                                |
 | `message_gone`                    | 410                 | Original send/new read position no longer retained                                                 |
-| `payload_too_large`               | 413                 | HTTP body exceeds 32 KiB                                                                           |
+| `payload_too_large`               | 413                 | HTTP body exceeds 64 KiB for message and command POSTs, or 32 KiB for other requests                |
 | `rate_limited`                    | 429                 | Input budget exhausted                                                                             |
 | `idempotency_capacity`            | 429                 | Receipt capacity exhausted                                                                         |
 | `runtime_rejected`                | 400 (socket object) | Configuration handler already owned                                                                |

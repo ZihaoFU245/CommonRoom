@@ -300,6 +300,8 @@ fn phase<T>(
     ) -> Result<T, crate::engine::EngineError>,
 ) -> Result<T, Error> {
     let (user, view) = command_view(engine, context, &input.conversation_id)?;
+    crate::limits::validate_input(&input.command)
+        .map_err(|error| Error::new(Code::InvalidRequest, error))?;
     let parts: Vec<_> = input.command.split_whitespace().collect();
     let elevated = crate::engine::sudo_command(&input.command)
         .map_err(|e| Error::new(Code::InvalidRequest, e))?;
@@ -307,11 +309,10 @@ fn phase<T>(
         .unwrap_or(&input.command)
         .split_whitespace()
         .collect();
-    if input.command.len() > 4100
-        || input
-            .command
-            .chars()
-            .any(|c| c.is_control() && !c.is_whitespace())
+    if input
+        .command
+        .chars()
+        .any(|c| c.is_control() && !c.is_whitespace())
         || !parts.first().is_some_and(|name| supported_command(name))
         || !inner.first().is_some_and(|name| supported_command(name))
         || inner.starts_with(&["/new", "user"])

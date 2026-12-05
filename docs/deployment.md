@@ -991,7 +991,8 @@ Login uses its own password budget. The oldest socket for an account/profile is
 replaced when that account's socket limit is reached.
 
 Each HTTP/1 header block has an absolute header deadline. Browser request bodies
-are bounded to 4 KiB, bot v1 bodies to 32 KiB. Both are read under an absolute body
+are bounded to 4 KiB. Bot v1 allows 64 KiB for message and command POST requests
+and 32 KiB for other requests. Bodies are read under an absolute body
 deadline, including bytes sent slowly but continuously. Rejected/incomplete bodies close the HTTP connection.
 The request deadline covers body reading, admission and handler work through
 response creation; body/header/request deadline failures return 408 when a response

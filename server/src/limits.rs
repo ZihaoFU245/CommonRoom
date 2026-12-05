@@ -1,6 +1,8 @@
 //! Text limits count Unicode scalar values; storage/header limits count UTF-8 bytes.
 pub(crate) const BROWSER_BODY_BYTES: usize = 4096;
 pub(crate) const BOT_BODY_BYTES: usize = 32768;
+// A supplementary Unicode scalar can occupy 12 bytes as JSON surrogate escapes.
+pub(crate) const BOT_TEXT_BODY_BYTES: usize = 65536;
 
 pub(crate) const MAX_MESSAGE_CHARS: usize = 4_000;
 pub(crate) const MAX_COMMAND_CHARS: usize = 4_100;

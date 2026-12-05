@@ -121,7 +121,7 @@ async fn extractor_limits_throttling_and_production_ingress_obey_the_contract() 
         (
             "POST",
             "/api/bot/v1/messages",
-            json!({"conversation_id":id,"text":"x".repeat(32768)}),
+            json!({"conversation_id":id,"text":"x".repeat(crate::limits::BOT_TEXT_BODY_BYTES)}),
             "payload_too_large",
         ),
         ("POST", "/api/bot/v1/me", json!({}), "method_not_allowed"),
@@ -226,6 +226,67 @@ async fn extractor_limits_throttling_and_production_ingress_obey_the_contract() 
                 .status(),
             status
         );
+    }
+}
+
+#[tokio::test]
+async fn escaped_bot_text_uses_unicode_limits() {
+    let (app, token) = fixture();
+    app.engine()
+        .unwrap()
+        .execute(None, None, "/grant helper admin")
+        .unwrap();
+    let id = conversation(&app);
+    let emoji = r"\ud83d\ude42".repeat(crate::limits::MAX_MESSAGE_CHARS);
+    let padding =
+        crate::limits::MAX_COMMAND_CHARS - crate::limits::MAX_MESSAGE_CHARS - "/tell admin".len();
+    let command = format!("/tell admin{}{emoji}", r"\u0020".repeat(padding));
+    let router = web::router(app.clone());
+    for (path, body, status, message) in [
+        (
+            "messages",
+            format!(r#"{{"conversation_id":"{id}","text":"{emoji}"}}"#),
+            StatusCode::OK,
+            None,
+        ),
+        (
+            "commands",
+            format!(r#"{{"conversation_id":"{id}","command":"{command}"}}"#),
+            StatusCode::OK,
+            None,
+        ),
+        (
+            "messages",
+            format!(r#"{{"conversation_id":"{id}","text":"{emoji}x"}}"#),
+            StatusCode::BAD_REQUEST,
+            Some("Messages support 1–4000 characters."),
+        ),
+        (
+            "commands",
+            format!(r#"{{"conversation_id":"{id}","command":"{command}x"}}"#),
+            StatusCode::BAD_REQUEST,
+            Some(crate::limits::COMMAND_TOO_LONG),
+        ),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/bot/v1/{path}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header("idempotency-key", uuid::Uuid::new_v4().to_string())
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let actual = response.status();
+        let body = to_bytes(response.into_body(), 65536).await.unwrap();
+        let result: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(actual, status, "{result}");
+        if let Some(message) = message {
+            assert_eq!(result["error"]["message"], message);
+        }
     }
 }
 

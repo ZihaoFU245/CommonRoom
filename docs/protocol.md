@@ -124,7 +124,8 @@ server requests remain exempt. Shutdown cancels sockets immediately.
 
 Admission budgets and header/body/socket-write/request deadlines are configured in
 `server`; see [Deployment](deployment.md#http-resource-limits). Browser HTTP bodies
-are bounded to 4 KiB and bot v1 bodies to 32 KiB. Body and handler deadlines return
+are bounded to 4 KiB. Bot v1 allows 64 KiB for message and command POST requests
+and 32 KiB for other requests. Body and handler deadlines return
 408; oversized bodies return 413. Incomplete/rejected bodies close the connection.
 Ordering waits exceeding their deadline return retryable 503 before mutation
 commit. Accepted durable writes still finish commit/publication after HTTP
@@ -194,7 +195,8 @@ The server populates the top-level `reply` field for whole-message replies.
 The optional `mention_all` boolean marks an authorized room-wide mention.
 Individual targets stay in `mentions`.
 Optional `from_bot` and `mentions_bot` booleans record registered bot
-involvement when a message is appended and support browser notification filters.
+involvement when a message is appended. History retains these flags for browser
+notification filters.
 Older messages may omit these optional flags.
 
 Room views contain stable `id`, `name`, `owner`, effective `permissions`, permitted

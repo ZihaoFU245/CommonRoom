@@ -31,7 +31,9 @@ pub(super) fn routes(registry: &mut crate::web::metrics::Registry) -> Router<App
                 .route(path("/conversations"), post(conversation))
                 .route(
                     path("/commands"),
-                    get(super::control::commands).post(super::control::command),
+                    get(super::control::commands).merge(post(super::control::command).layer(
+                        axum::extract::DefaultBodyLimit::max(crate::limits::BOT_TEXT_BODY_BYTES),
+                    )),
                 )
                 .route(
                     path("/commands/receipts/{key}"),
@@ -42,7 +44,12 @@ pub(super) fn routes(registry: &mut crate::web::metrics::Registry) -> Router<App
                     get(super::control::message_context),
                 )
                 .route(path("/history"), get(history))
-                .route(path("/messages"), post(message))
+                .route(
+                    path("/messages"),
+                    post(message).layer(axum::extract::DefaultBodyLimit::max(
+                        crate::limits::BOT_TEXT_BODY_BYTES,
+                    )),
+                )
                 .route(path("/read"), post(read))
                 .route(path("/reactions"), put(react))
                 .route(path("/ws"), get(upgrade))

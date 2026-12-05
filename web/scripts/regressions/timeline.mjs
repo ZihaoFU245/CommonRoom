@@ -159,6 +159,9 @@ export async function timelineRegressions() {
       viewport.scrollTop = 0;
       await until(loaded, describe);
       await sleep(250);
+      const originalImage = anchor()
+        .querySelector("img.message-image")
+        .getBoundingClientRect();
       check(
         anchor().getBoundingClientRect().height > 150,
         "the viewport can start inside the sticker",
@@ -171,8 +174,16 @@ export async function timelineRegressions() {
       delay = true;
       pick("a");
       await until(
-        () => anchor()?.querySelector("[data-layout-pending]"),
+        () => anchor()?.querySelector(".message-image-loading"),
         describe,
+      );
+      const reserved = anchor()
+        .querySelector(".message-image-loading")
+        .getBoundingClientRect();
+      check(
+        Math.abs(reserved.width - originalImage.width) < 1 &&
+          Math.abs(reserved.height - originalImage.height) < 1,
+        "the loading sticker reserves its measured dimensions",
       );
       await sleep(350);
       check(

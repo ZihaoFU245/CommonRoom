@@ -67,6 +67,10 @@ struct MessageRecord<'a> {
     mentions: &'a BTreeSet<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     mention_all: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    from_bot: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    mentions_bot: bool,
 }
 pub(super) fn serialize(message: &Message) -> Result<String> {
     serde_json::to_string(&MessageRecord {
@@ -83,6 +87,8 @@ pub(super) fn serialize(message: &Message) -> Result<String> {
         reply: &message.reply,
         mentions: &message.mentions,
         mention_all: message.mention_all,
+        from_bot: message.from_bot,
+        mentions_bot: message.mentions_bot,
     })
     .map_err(|_| Error::Conversion("Cannot serialize stored message"))
 }

@@ -12,7 +12,15 @@ import { useMediaUploads } from "../../src/hooks/useMediaUploads.ts";
 import { httpImageCache } from "../../src/features/conversation/httpImageCache.ts";
 import { api, ApiError } from "../../src/api/client.ts";
 import { serverBaseUrl } from "../../src/api/server.ts";
-import { test, tests, until, check, sleep, empty } from "./harness.mjs";
+import {
+  test,
+  tests,
+  until,
+  check,
+  sleep,
+  empty,
+  deferred,
+} from "./harness.mjs";
 import { id, sticker, page, click, manage } from "./library-fixtures.mjs";
 
 function quotaProfile(account = empty.username, screen = "index") {
@@ -24,6 +32,53 @@ function quotaProfile(account = empty.username, screen = "index") {
 }
 
 export async function libraryOwnershipRegressions() {
+  await test("Settings sticker thumbnails keep their size while loading", async () => {
+    const library = api.library;
+    const load = httpImageCache.load;
+    const worker = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    const pending = deferred();
+    const bytes = new Blob(
+      ['<svg xmlns="http://www.w3.org/2000/svg" width="180" height="90"/>'],
+      { type: "image/svg+xml" },
+    );
+    try {
+      Object.defineProperty(navigator, "serviceWorker", {
+        configurable: true,
+        value: undefined,
+      });
+      api.library = async () => page([sticker]);
+      httpImageCache.load = async () => {
+        await pending.promise;
+        return URL.createObjectURL(bytes);
+      };
+      render(
+        h(ProfileStickers, { account: "sticker-size", heading: createRef() }),
+        tests,
+      );
+      const thumbnail = () => tests.querySelector(".profile-sticker-thumbnail");
+      await until(thumbnail);
+      const tile = thumbnail();
+      const before = tile.getBoundingClientRect();
+      check(
+        before.width > 0 && before.height === before.width,
+        "Settings reserves a square before loading",
+      );
+      pending.resolve();
+      await until(() => tile.querySelector("img")?.naturalWidth === 180);
+      const after = tile.getBoundingClientRect();
+      check(
+        after.width === before.width && after.height === before.height,
+        "a landscape sticker fits without reflow",
+      );
+    } finally {
+      render(null, tests);
+      api.library = library;
+      httpImageCache.load = load;
+      if (worker) Object.defineProperty(navigator, "serviceWorker", worker);
+      else delete navigator.serviceWorker;
+    }
+  });
+
   await test("profile stickers manage owned items hidden from the picker", async () => {
     let owned = { ...sticker, saved: false, owner_count: 1 };
     const changes = [];
