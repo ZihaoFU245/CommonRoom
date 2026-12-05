@@ -719,7 +719,7 @@ const SYSTEM: &str = r#"# /system
 
 - `/system` lists its subcommands.
 - `/system configs` shows active configuration in a Markdown JSON block. Restart after changing configuration. Database URLs and credentials are environment-only.
-- `/system metrics` shows cumulative server cache and database counters, worker and connection capacity, HTTP latency, ETag revalidation, ordering waits and sampled client metrics.
+- `/system metrics` shows cumulative server cache and database counters, worker and connection capacity, HTTP latency, ETag revalidation, ordering waits, Web Push outcomes and sampled client metrics.
 - Counters start at server startup and survive cache eviction/recovery. Rates use cumulative counts; concurrent observations are approximate. No lookups shows n/a.
 - A coalesced page request counts as a hit; snapshot reuse includes callers sharing an in-progress build. Full/incremental unread counters describe database calculations after unread-cache misses.
 - Collection uses integer counters on existing cache/pool paths. Reports are formatted only when requested; no periodic profiling or metric logging runs in the background.

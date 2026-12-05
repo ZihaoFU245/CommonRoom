@@ -241,6 +241,25 @@ occupies request/job capacity. Host CPU, process RSS and detailed S3 phase timin
 are outside this report. Backend route timing includes awaited S3 work. The client
 section reports selected browser workflows.
 
+## Web Push metrics
+
+The **Web Push** section in both report formats shows total and per-provider
+requests for FCM (including Chromium's staging endpoint), APNs, and Mozilla.
+Attempts count outbound HTTP requests as they start. Accepted requests returned
+2xx. Failed requests include expired subscriptions (404 or 410), other HTTP
+rejections, and transport failures. The success rate divides accepted requests
+by completed requests and displays `n/a` before the first completion. Provider
+acceptance confirms handoff. The server does not observe browser receipt or
+notification display.
+
+Event counters include queue admissions, queue drops, expiry before dispatch,
+selection failures, and events without candidates. Recipient counters track
+connected sessions, mute, other eligibility checks, and failures preparing or
+revalidating a delivery. These counters count decisions per event or per
+recipient session. Skips before the HTTP request do not contribute to the
+provider success rate. The report uses process-lifetime counters without
+subscription endpoints or account identifiers.
+
 ## Client metrics
 
 The server sets the browser sampling percentage with
@@ -282,6 +301,16 @@ appear in more than one category, such as an API timeout during an upload.
 Browser notifications about deferred resize callbacks count once per sampled
 session and appear separately from uncaught script errors. Use the counts as
 sampled observations rather than a count of affected users.
+
+**Service worker push** counts sampled push events whose notification API call
+resolved or rejected. The worker stores capped counts in the browser so they
+survive tab closure and worker restarts. A later sampled page with the same
+signed-in session drains them into its regular client batch. The encrypted
+push carries the existing browser session ID to bind local counts to that
+session. The metrics batch contains only counts and its normal coarse cohort.
+Provider delivery without a worker event, including worker-free declarative
+push, is outside these observations. An accepted Notification API call does
+not confirm that the operating system displayed a banner.
 
 History reports locally available conversation windows and fetched windows
 committed to the view. Managed media reports cache-served and fetched responses,

@@ -53,12 +53,23 @@ impl Command {
         }
     }
     pub(crate) async fn execute(self, app: &App) -> Result<String, EngineError> {
-        let history = app
-            .inspect_engine(|engine, _| Ok::<_, EngineError>(engine.history_store().clone()))
+        let report_metrics = matches!(self, Self::Metrics | Self::MetricsText);
+        let (history, web_push) = app
+            .inspect_engine(move |engine, _| {
+                Ok::<_, EngineError>((
+                    engine.history_store().clone(),
+                    report_metrics.then(|| {
+                        engine
+                            .push
+                            .as_ref()
+                            .map_or_else(|| json!({"enabled": false}), crate::push::Runtime::stats)
+                    }),
+                ))
+            })
             .await?;
         history.ensure_available_async().await?;
         match self {
-            Self::Help => Ok("# System\n\n- `/system configs` — active configuration; changes require restart.\n- `/system metrics` — cumulative cache and database metrics since startup; add `--txt` for a shareable text code block.\n\nRequires a global `/system` command grant (included for su). Stdin and authorized `/sudo` are supported.".into()),
+            Self::Help => Ok("# System\n\n- `/system configs` — active configuration; changes require restart.\n- `/system metrics` — cumulative operational metrics since startup, including Web Push; add `--txt` for a shareable text code block.\n\nRequires a global `/system` command grant (included for su). Stdin and authorized `/sudo` are supported.".into()),
             Self::Configs => Ok(format!("# System configuration\n\nSettings take effect after restart. Credentials and database URLs remain environment-only.\n\n```json\n{}\n```", app.config.display().map_err(EngineError::Invalid)?)),
             Self::Metrics | Self::MetricsText => {
                 let mut cache = history.stats_async().await?;
@@ -72,10 +83,11 @@ impl Command {
                     "collected_at_unix_seconds":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
                     "admission":app.admission.stats()?, "ordering":app.mutations.stats()});
                 let client = app.admission.client.stats();
+                let web_push = web_push.unwrap_or(Value::Null);
                 Ok(if self == Self::MetricsText {
-                    render_metrics_text(&cache, &pools, &snapshots, &runtime, &client)
+                    render_metrics_text(&cache, &pools, &snapshots, &runtime, &client, &web_push)
                 } else {
-                    render_metrics(&cache, &pools, &snapshots, &runtime, &client)
+                    render_metrics(&cache, &pools, &snapshots, &runtime, &client, &web_push)
                 })
             }
         }
@@ -286,8 +298,9 @@ fn render_metrics(
     snapshots: &Value,
     runtime: &Value,
     client: &Value,
+    web_push: &Value,
 ) -> String {
-    render_report(cache, pools, snapshots, runtime, client, false)
+    render_report(cache, pools, snapshots, runtime, client, web_push, false)
 }
 fn render_report(
     cache: &Value,
@@ -295,6 +308,7 @@ fn render_report(
     snapshots: &Value,
     runtime: &Value,
     client: &Value,
+    web_push: &Value,
     plain: bool,
 ) -> String {
     let heading = if plain { "" } else { "# " };
@@ -493,6 +507,7 @@ fn render_report(
             plain,
         );
     }
+    render_web_push_metrics(&mut text, web_push, plain);
     render_client_metrics(&mut text, client, plain);
     text.push_str("\n\nLatency measures backend response creation/upgrade, including body receipt, admission, security and awaited work. It excludes header receipt, proxy buffering before Rust, response transfer and subsequent S3 downloads. Histogram p95 is a bucket upper bound, not an exact percentile; n/a means no samples. Percentages use lifetime totals, not a recent window. Concurrent counter reads may briefly disagree.");
     section(&mut text, "History and unread caches", cache, plain);
@@ -504,7 +519,84 @@ fn render_report(
     text
 }
 
-fn client_table(
+fn render_web_push_metrics(text: &mut String, stats: &Value, plain: bool) {
+    let heading = if plain { "" } else { "## " };
+    let enabled = if stats["enabled"] == true {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    text.push_str(&format!(
+        "\n\n{heading}Web Push\n\nBackground delivery is {enabled}. Success means the provider accepted the request. The rate uses completed attempts. Browser receipt is unknown to the server."
+    ));
+
+    let row = |name: &str, [attempted, accepted, gone, rejected, failed]: [u64; 5]| {
+        let failures = gone.saturating_add(rejected).saturating_add(failed);
+        vec![
+            name.into(),
+            attempted.to_string(),
+            accepted.to_string(),
+            failures.to_string(),
+            percentage(accepted, accepted.saturating_add(failures)),
+            gone.to_string(),
+            rejected.to_string(),
+            failed.to_string(),
+        ]
+    };
+    let mut totals = [0u64; 5];
+    let mut providers = Vec::new();
+    for (name, key) in [("FCM", "fcm"), ("APNs", "apns"), ("Mozilla", "mozilla")] {
+        let counts = [
+            "attempted",
+            "accepted",
+            "subscription_gone",
+            "rejected",
+            "transport_failed",
+        ]
+        .map(|field| number(&stats["providers"][key], field));
+        for (total, count) in totals.iter_mut().zip(counts) {
+            *total = total.saturating_add(count);
+        }
+        providers.push(row(name, counts));
+    }
+    providers.insert(0, row("All providers", totals));
+    metric_table(
+        text,
+        "Provider requests",
+        &[
+            "Provider",
+            "Attempted",
+            "Accepted",
+            "Failed",
+            "Success rate",
+            "Subscription gone",
+            "Other rejections",
+            "Transport failures",
+        ],
+        providers,
+        plain,
+    );
+    if stats.get("events").is_some() {
+        metric_table(
+            text,
+            "Events and recipient decisions",
+            &["Metric", "Count"],
+            ["events", "recipients"]
+                .into_iter()
+                .flat_map(|group| {
+                    stats[group]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(move |(key, value)| vec![format!("{group}.{key}"), value.to_string()])
+                })
+                .collect(),
+            plain,
+        );
+    }
+}
+
+fn metric_table(
     text: &mut String,
     title: &str,
     headers: &[&str],
@@ -571,7 +663,7 @@ fn render_client_metrics(text: &mut String, client: &Value, plain: bool) {
             number(client, "batches.ingress_limited"),
         ),
     ];
-    client_table(
+    metric_table(
         text,
         "Batch delivery",
         &["Outcome", "Count"],
@@ -581,9 +673,26 @@ fn render_client_metrics(text: &mut String, client: &Value, plain: bool) {
             .collect(),
         plain,
     );
+    metric_table(
+        text,
+        "Service worker push",
+        &["Outcome", "Count"],
+        [
+            ("Push events received", "push.received.count"),
+            (
+                "Notification API accepted",
+                "push.notification_accepted.count",
+            ),
+            ("Notification API failed", "push.notification_failed.count"),
+        ]
+        .into_iter()
+        .map(|(label, name)| vec![label.into(), number(client, name).to_string()])
+        .collect(),
+        plain,
+    );
     let summary = &client["summary"];
     let timing_headers = &["Milestone", "Samples", "Median bound", "p95 bound"];
-    client_table(
+    metric_table(
         text,
         "First events",
         timing_headers,
@@ -591,14 +700,14 @@ fn render_client_metrics(text: &mut String, client: &Value, plain: bool) {
         plain,
     );
     text.push_str("\n\nSend and upload timings start with the action. Image and sticker display require a loaded image in view.");
-    client_table(
+    metric_table(
         text,
         "Other workflow timings",
         &["Workflow", "Samples", "Median bound", "p95 bound"],
         client_rows(&summary["timings"]),
         plain,
     );
-    client_table(
+    metric_table(
         text,
         "Reported failures",
         &["Outcome", "Count"],
@@ -623,21 +732,21 @@ fn render_client_metrics(text: &mut String, client: &Value, plain: bool) {
             grouped_timings.push(timing);
         }
     }
-    client_table(
+    metric_table(
         text,
         "Client coverage",
         &["Device · engine · app mode", "Batches"],
         coverage,
         plain,
     );
-    client_table(
+    metric_table(
         text,
         "Failures by client",
         &["Device · engine · app mode", "Outcome", "Count"],
         grouped_errors,
         plain,
     );
-    client_table(
+    metric_table(
         text,
         "First events by client",
         &[
@@ -689,7 +798,7 @@ fn render_client_metrics(text: &mut String, client: &Value, plain: bool) {
             &["library.fetched"][..],
         ),
     ];
-    client_table(
+    metric_table(
         text,
         "Browser cache reuse",
         &["Cache", "Reused", "Observations", "Reuse rate"],
@@ -714,7 +823,7 @@ fn render_client_metrics(text: &mut String, client: &Value, plain: bool) {
             .collect(),
         plain,
     );
-    client_table(
+    metric_table(
         text,
         "Connection and upload outcomes",
         &["Outcome", "Count"],
@@ -753,10 +862,11 @@ fn render_metrics_text(
     snapshots: &Value,
     runtime: &Value,
     client: &Value,
+    web_push: &Value,
 ) -> String {
     format!(
         "```text\n{}\n```",
-        render_report(cache, pools, snapshots, runtime, client, true)
+        render_report(cache, pools, snapshots, runtime, client, web_push, true)
     )
 }
 

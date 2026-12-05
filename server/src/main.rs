@@ -105,6 +105,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::load_for_database(Path::new(&data_dir), &database)?;
     let (push_runtime, push_receiver) =
         push::Runtime::new(push_sender.as_ref().map(push::Sender::public_key));
+    let push_metrics = push_runtime.metrics.clone();
     engine.push = Some(push_runtime);
     engine
         .history_store()
@@ -156,7 +157,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let listener = tokio::net::TcpListener::bind(&app.config.bind).await?;
     if let Some(sender) = push_sender {
-        push::start(app.clone(), sender, push_receiver);
+        push::start(app.clone(), sender, push_metrics, push_receiver);
     }
     console::start(app.clone());
     web::media::start_cleanup(app.clone());

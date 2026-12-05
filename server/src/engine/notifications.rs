@@ -3,6 +3,12 @@ use super::{
     *,
 };
 use crate::push::{Event, Subscription};
+use std::sync::atomic::Ordering::Relaxed;
+
+enum NotificationSkip {
+    Muted,
+    Ineligible,
+}
 
 impl Engine {
     pub(crate) fn push_subscription(&self, digest: &str) -> Option<&Subscription> {
@@ -23,16 +29,22 @@ impl Engine {
         self.data
             .sessions
             .iter()
-            .filter(|(digest, session)| {
+            .filter(|(_, session)| {
                 session.push.is_some()
                     && session.expires > at
-                    && !runtime.connected(digest)
                     && (!event.private
                         || target
                             .strip_prefix("@private:")
                             .and_then(|key| helpers::private_peer(key, &session.username))
                             .and_then(|peer| self.data.users.get(peer))
                             .is_some_and(|peer| peer.id == event.author))
+            })
+            .filter(|(digest, _)| {
+                let connected = runtime.connected(digest);
+                if connected {
+                    runtime.metrics.recipients.connected.fetch_add(1, Relaxed);
+                }
+                !connected
             })
             .map(|(digest, _)| digest.clone())
             .collect()
@@ -44,20 +56,54 @@ impl Engine {
         event: &Event,
     ) -> Option<(Subscription, String)> {
         let runtime = self.push.as_ref()?;
-        if runtime.connected(digest) || event.expired() {
+        let metrics = &runtime.metrics.recipients;
+        if runtime.connected(digest) {
+            metrics.connected.fetch_add(1, Relaxed);
             return None;
         }
-        let session = self.data.sessions.get(digest)?;
-        let subscription = session.push.as_ref()?;
-        if session.expires <= now() {
+        if event.expired() {
+            metrics.expired.fetch_add(1, Relaxed);
             return None;
         }
-        let view = self.notification_view(&session.username, event)?;
-        Some((subscription.clone(), view))
+        let Some((session, subscription)) = self
+            .data
+            .sessions
+            .get(digest)
+            .filter(|session| session.expires > now())
+            .and_then(|session| {
+                session
+                    .push
+                    .as_ref()
+                    .map(|subscription| (session, subscription))
+            })
+        else {
+            metrics.session_unavailable.fetch_add(1, Relaxed);
+            return None;
+        };
+        match self.notification_decision(&session.username, event) {
+            Ok(view) => Some((subscription.clone(), view)),
+            Err(reason) => {
+                let counter = match reason {
+                    NotificationSkip::Muted => &metrics.muted,
+                    NotificationSkip::Ineligible => &metrics.ineligible,
+                };
+                counter.fetch_add(1, Relaxed);
+                None
+            }
+        }
     }
 
     pub(crate) fn notification_view(&self, user: &str, event: &Event) -> Option<String> {
-        let account = self.data.users.get(user)?;
+        self.notification_decision(user, event).ok()
+    }
+
+    fn notification_decision(&self, user: &str, event: &Event) -> Result<String, NotificationSkip> {
+        use NotificationSkip::{Ineligible, Muted};
+
+        let account = self.data.users.get(user).ok_or(Ineligible)?;
+        if account.disabled || account.id == event.author || event.expired() {
+            return Err(Ineligible);
+        }
         let preferences = account.metadata.get("@global");
         let pref = |key: &str| {
             preferences
@@ -68,18 +114,22 @@ impl Engine {
             || pref("preferences.notifications") == Some("false"),
             |value| value == "true",
         );
-        if account.disabled || account.id == event.author || event.expired() || muted {
-            return None;
+        if muted {
+            return Err(Muted);
         }
         let reply_author = event.reply_author.as_deref().filter(|id| !id.is_empty());
         let replied = reply_author == Some(account.id.as_str());
-        let target = self.bot_index.conversations.get(&event.conversation)?;
+        let target = self
+            .bot_index
+            .conversations
+            .get(&event.conversation)
+            .ok_or(Ineligible)?;
         let (view, cursor, scope, room_wide) = if event.private {
-            let key = target.strip_prefix("@private:")?;
-            let peer = helpers::private_peer(key, user)?;
+            let key = target.strip_prefix("@private:").ok_or(Ineligible)?;
+            let peer = helpers::private_peer(key, user).ok_or(Ineligible)?;
             // Only the recipient of this append can get a direct notification.
-            if self.data.users.get(peer)?.id != event.author {
-                return None;
+            if self.data.users.get(peer).ok_or(Ineligible)?.id != event.author {
+                return Err(Ineligible);
             }
             (
                 format!("@direct:{peer}"),
@@ -89,7 +139,7 @@ impl Engine {
             )
         } else {
             let name = target;
-            let room = self.data.rooms.get(name)?;
+            let room = self.data.rooms.get(name).ok_or(Ineligible)?;
             (
                 name.clone(),
                 format!("room:{name}"),
@@ -100,7 +150,7 @@ impl Engine {
         if !self.allows(Some(user), &scope, Action::Read)
             || self.read_position(user, &cursor) >= event.sequence
         {
-            return None;
+            return Err(Ineligible);
         }
         let mentioned = event.mentions.contains(&account.id);
         let matches = match pref(&format!("preferences.notification.{}", event.conversation))
@@ -149,6 +199,6 @@ impl Engine {
                 )
             }),
         };
-        matches.then_some(view)
+        matches.then_some(view).ok_or(Ineligible)
     }
 }

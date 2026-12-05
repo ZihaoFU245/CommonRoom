@@ -1,6 +1,7 @@
 import {
   recordClientMetric,
   applyClientMetricsPolicy,
+  collectPushOutcomes,
 } from "./clientMetrics.ts";
 import { metric } from "./clientMetricSchema.ts";
 import { mediaConfigCache } from "./mediaConfigCache.ts";
@@ -552,7 +553,7 @@ export const api = {
     );
     if (serverBaseUrl() === base) {
       mediaConfigCache.observeInstance(base, result.sync?.instance);
-      if (expires)
+      if (expires) {
         await beginOfflineAccount(
           base,
           boundSnapshot(result),
@@ -560,6 +561,9 @@ export const api = {
           sessionId,
           cacheRevision,
         );
+        if (sessionId)
+          void collectPushOutcomes(base, sessionId).catch(() => {});
+      }
     }
     return result;
   },

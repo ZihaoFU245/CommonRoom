@@ -29,7 +29,7 @@ mod read_position;
 mod session_write;
 pub(crate) use read_position::CursorWrite;
 pub(crate) use session_write::AuthStore;
-pub(crate) use session_write::browser_session_id;
+pub(crate) use session_write::{browser_session_id, browser_session_id_from_digest};
 mod history;
 mod history_write;
 pub(crate) mod media;

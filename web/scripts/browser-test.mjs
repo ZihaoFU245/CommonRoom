@@ -132,7 +132,9 @@ try {
       "--no-first-run",
       "--no-default-browser-check",
       // Disabling background networking also blocks CDP push delivery.
-      ...(pushWorker ? [] : ["--disable-background-networking"]),
+      ...(pushWorker
+        ? ["--disable-features=NativeNotifications"]
+        : ["--disable-background-networking"]),
       ...(remote
         ? [
             // Broad certificate-error overrides disable preflight caching.
@@ -268,11 +270,11 @@ try {
       { service: "notifications" },
       sessionId,
     );
-    async function evaluate(expression) {
+    async function evaluate(expression, targetSession = sessionId) {
       const result = await command(
         "Runtime.evaluate",
         { expression, awaitPromise: true, returnByValue: true },
-        sessionId,
+        targetSession,
       );
       assert.equal(result.exceptionDetails, undefined);
       return result.result.value;
@@ -315,6 +317,13 @@ try {
       );
     }
     if (pushWorker) {
+      await waitFor(
+        () =>
+          evaluate(
+            `location.origin === ${JSON.stringify(origin)} && Boolean(navigator.serviceWorker)`,
+          ).catch(() => false),
+        "push probe navigation",
+      );
       await evaluate(
         "navigator.serviceWorker.register('/media-cache.js', { type: 'module', scope: '/push-chat/' })",
       );
@@ -326,11 +335,35 @@ try {
         ),
       );
       const chat = await command("Target.createTarget", { url: scope });
+      const { sessionId: chatSession } = await command(
+        "Target.attachToTarget",
+        {
+          targetId: chat.targetId,
+          flatten: true,
+        },
+      );
+      const metricsSession = "a".repeat(64);
       const chatIsOpen = async () =>
         (await command("Target.getTargets")).targetInfos.some(
           ({ targetId, url }) => targetId === chat.targetId && url === scope,
         );
       await waitFor(chatIsOpen);
+      const chatReady = (targetSession) =>
+        evaluate(
+          `location.href === ${JSON.stringify(scope)} && Boolean(globalThis.indexedDB)`,
+          targetSession,
+        ).catch(() => false);
+      await waitFor(() => chatReady(chatSession), "recipient page navigation");
+      await evaluate(
+        `
+        import("/src/api/offlineAccount.ts").then(({ beginOfflineAccount }) =>
+          beginOfflineAccount(${JSON.stringify(scope)},
+            { account_access: { id: "bob" }, policy_revision: 0 },
+            Date.now() + 60000, ${JSON.stringify(metricsSession)})
+        )
+      `,
+        chatSession,
+      );
       await command("Target.closeTarget", { targetId: chat.targetId });
       await waitFor(async () => !(await chatIsOpen()));
       await command(
@@ -343,6 +376,7 @@ try {
             view: "@direct:bob",
             title: "bob",
             body: "Hello from the closed-tab test!",
+            metrics_session: metricsSession,
           }),
         },
         sessionId,
@@ -363,8 +397,36 @@ try {
         body: "Hello from the closed-tab test!",
         data: { id: "closed-tab", view: "@direct:bob" },
       });
+      const reopened = await command("Target.createTarget", { url: scope });
+      try {
+        const { sessionId: reopenedSession } = await command(
+          "Target.attachToTarget",
+          { targetId: reopened.targetId, flatten: true },
+        );
+        await waitFor(
+          () => chatReady(reopenedSession),
+          "reopened recipient page navigation",
+        );
+        const read = (id) =>
+          evaluate(
+            `
+          import("/src/api/offlineAccount.ts").then(({ takePushOutcomes }) =>
+            takePushOutcomes(${JSON.stringify(scope)}, ${JSON.stringify(id)})
+          )
+        `,
+            reopenedSession,
+          );
+        assert.equal(await read("b".repeat(64)), undefined);
+        assert.deepEqual(await waitFor(() => read(metricsSession)), {
+          accepted: 1,
+          failed: 0,
+        });
+        assert.equal(await read(metricsSession), undefined);
+      } finally {
+        await command("Target.closeTarget", { targetId: reopened.targetId });
+      }
       console.log(
-        "PASS the service worker shows the sender and preview with the chat tab closed",
+        "PASS the service worker shows the notification with the chat tab closed and records its outcome for the same session",
       );
     }
     await command("Runtime.enable", {}, sessionId);

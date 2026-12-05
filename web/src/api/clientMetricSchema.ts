@@ -65,6 +65,9 @@ export const metric = {
   mediaPlaybackReady: 62,
   uploadRejected: 63,
   browserResizeNotice: 64,
+  pushReceived: 65,
+  pushNotificationAccepted: 66,
+  pushNotificationFailed: 67,
 } as const;
 
 export type ClientMetric = (typeof metric)[keyof typeof metric];

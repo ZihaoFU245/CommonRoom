@@ -1,6 +1,7 @@
 import { isSnapshot, type Snapshot } from "./protocol.ts";
 import type { FileInfo } from "../features/conversation/mediaAccess.ts";
 import type { CachedHistory } from "../features/conversation/historyCache.ts";
+import { maxMetricCount } from "./clientMetricSchema.ts";
 
 interface OfflineAccount {
   server: string;
@@ -105,6 +106,51 @@ async function access<T>(
 
 function clearResources(store: IDBObjectStore, key: string) {
   store.delete(IDBKeyRange.bound([key], [key, []]));
+}
+
+type PushCounts = { accepted: number; failed: number };
+
+export async function savePushOutcome(
+  appScope: string,
+  sessionId: string,
+  outcome: keyof PushCounts,
+) {
+  const key = [appScope, "push-metrics"];
+  await access(
+    "readwrite",
+    (saved, store, resource) => {
+      if (saved?.sessionId !== sessionId || saved.expires <= Date.now()) return;
+      const counts = (resource as PushCounts | undefined) ?? {
+        accepted: 0,
+        failed: 0,
+      };
+      if (counts.accepted + counts.failed >= maxMetricCount) return;
+      counts[outcome]++;
+      store.put(counts, key);
+    },
+    appScope,
+    key,
+  );
+}
+
+export function takePushOutcomes(server: string, sessionId: string) {
+  const appScope = scope();
+  const key = [appScope, "push-metrics"];
+  return access(
+    "readwrite",
+    (saved, store, resource) => {
+      if (
+        !isActive(saved, server) ||
+        saved.sessionId !== sessionId ||
+        !resource
+      )
+        return;
+      store.delete(key);
+      return resource as PushCounts;
+    },
+    appScope,
+    key,
+  );
 }
 
 function snapshotForOffline(snapshot: Snapshot) {

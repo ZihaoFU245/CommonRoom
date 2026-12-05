@@ -34,7 +34,7 @@ const COHORTS: usize = 48;
 type Counts = [[u64; BUCKETS]; SERIES.len()];
 
 // The versioned wire indices and duration bounds match web/src/api/clientMetrics.ts.
-const SERIES: [(&str, bool); 65] = [
+const SERIES: [(&str, bool); 68] = [
     ("upload.prepare", true),
     ("upload.allocate", true),
     ("upload.put", true),
@@ -100,6 +100,9 @@ const SERIES: [(&str, bool); 65] = [
     ("media.playback_ready", true),
     ("error.upload_rejected", false),
     ("browser.resize_notice", false),
+    ("push.received", false),
+    ("push.notification_accepted", false),
+    ("push.notification_failed", false),
 ];
 const LIMITS_MS: [u64; BUCKETS - 1] = [10, 50, 100, 250, 1_000, 5_000, 30_000];
 
@@ -597,7 +600,7 @@ mod tests {
             )
         };
         let origin = "http://localhost:5173";
-        let batch = json!({"v":1,"id":42,"rows":[[20,[1,0,0,0,0,0,0,0]],[22,[2,0,0,0,0,0,0,0]],[23,[0,1,0,0,0,0,0,0]]]});
+        let batch = json!({"v":2,"c":16,"id":42,"rows":[[20,[1,0,0,0,0,0,0,0]],[22,[2,0,0,0,0,0,0,0]],[23,[0,1,0,0,0,0,0,0]],[65,[3]],[66,[2]],[67,[1]]]});
         assert_eq!(
             post(batch.to_string(), "https://example.invalid", token)
                 .await
@@ -667,6 +670,9 @@ mod tests {
         );
         let report = crate::system::Command::Metrics.execute(&app).await.unwrap();
         assert!(report.contains("## Client metrics"));
+        assert!(report.contains("| Push events received | 3 |"));
+        assert!(report.contains("| Notification API accepted | 2 |"));
+        assert!(report.contains("| Notification API failed | 1 |"));
         assert!(report.contains("| Media bytes | 2 | 3 | 66.67% |"));
         let report = crate::system::Command::MetricsText
             .execute(&app)

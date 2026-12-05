@@ -5,12 +5,12 @@ const REMEMBERED_SESSION_SECONDS: u32 = 400 * 24 * 60 * 60;
 const COOKIE_RENEW_INTERVAL: u64 = 24 * 60 * 60;
 const SESSION_ACTIVITY_INTERVAL: u64 = 60 * 60;
 
-fn device_id(digest: &str) -> String {
+pub(crate) fn browser_session_id_from_digest(digest: &str) -> String {
     session_digest(&format!("browser-device:{digest}"))
 }
 
 pub(crate) fn browser_session_id(token: &str) -> String {
-    device_id(&session_digest(token))
+    browser_session_id_from_digest(&session_digest(token))
 }
 
 #[derive(serde::Serialize)]
@@ -124,7 +124,7 @@ impl Engine {
             .iter()
             .filter(|(_, session)| session.username == user && session.expires > at)
             .map(|(digest, session)| SignedInDevice {
-                id: device_id(digest),
+                id: browser_session_id_from_digest(digest),
                 label: session.device.clone().unwrap_or_else(|| "Browser".into()),
                 last_active_at: session.last_active_at,
                 current: *digest == current,
@@ -141,12 +141,9 @@ impl Engine {
         id: &str,
         event: AuthEvent,
     ) -> Result<Option<SessionWrite>, EngineError> {
-        let Some((digest, _)) = self
-            .data
-            .sessions
-            .iter()
-            .find(|(digest, session)| session.username == user && device_id(digest) == id)
-        else {
+        let Some((digest, _)) = self.data.sessions.iter().find(|(digest, session)| {
+            session.username == user && browser_session_id_from_digest(digest) == id
+        }) else {
             return Ok(None);
         };
         if *digest == session_digest(current_token) {

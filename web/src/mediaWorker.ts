@@ -9,7 +9,7 @@ import { MediaCache } from "./features/conversation/mediaCache.ts";
 import { mediaFileUrl, mediaRequestUrl } from "./api/mediaFile.ts";
 import { inlinePdf } from "./api/pdfPreview.ts";
 import { offlineShell } from "./offlineShell.ts";
-import { forgetOfflineMedia } from "./api/offlineAccount.ts";
+import { forgetOfflineMedia, savePushOutcome } from "./api/offlineAccount.ts";
 import {
   isPushPayload,
   notificationTagPrefix,
@@ -71,18 +71,32 @@ self.addEventListener("push", (event) => {
     // A malformed payload can still produce a generic notification.
   }
   const payload = isPushPayload(data) ? data : undefined;
-  event.waitUntil(
-    self.registration.showNotification(
-      payload?.title || "CommonRoom",
-      payload
-        ? {
-            body: payload.body || "New message",
-            tag: notificationTagPrefix + payload.id,
-            data: { id: payload.id, view: payload.view },
-          }
-        : { body: "New message", tag: notificationTagPrefix },
-    ),
+  const metricsSession =
+    payload &&
+    "metrics_session" in payload &&
+    typeof payload.metrics_session === "string" &&
+    /^[a-f0-9]{64}$/u.test(payload.metrics_session)
+      ? payload.metrics_session
+      : undefined;
+  const notification = self.registration.showNotification(
+    payload?.title || "CommonRoom",
+    {
+      body: payload?.body || "New message",
+      tag: notificationTagPrefix + (payload?.id ?? ""),
+      ...(payload && { data: { id: payload.id, view: payload.view } }),
+    },
   );
+  event.waitUntil(notification);
+  if (metricsSession) {
+    const record = (outcome: "accepted" | "failed") =>
+      savePushOutcome(self.registration.scope, metricsSession, outcome);
+    event.waitUntil(
+      notification.then(
+        () => record("accepted"),
+        () => record("failed"),
+      ),
+    );
+  }
 });
 
 self.addEventListener("notificationclick", (event) => {

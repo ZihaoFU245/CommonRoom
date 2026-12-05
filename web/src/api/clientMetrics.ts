@@ -1,4 +1,5 @@
 import { clientCohort } from "./clientEnvironment.ts";
+import { takePushOutcomes } from "./offlineAccount.ts";
 import {
   type ClientMetric,
   durationBucket,
@@ -295,6 +296,29 @@ export function recordClientMetric(metric: ClientMetric): void {
   const state = tab;
   if (!state) return;
   increment(state, metric, 0, 1, 1);
+  schedule(state);
+}
+
+export async function collectPushOutcomes(base: string, sessionId: string) {
+  const state = tab;
+  if (state?.base !== base) return;
+  const counts = await takePushOutcomes(base, sessionId);
+  if (!counts || tab !== state) return;
+  // Keep the receipt and its outcome together at the batch limits.
+  const capacity = Math.min(
+    maxMetricCount - (state.rows.get(metric.pushReceived)?.count ?? 0),
+    Math.floor((maxBatchCount - state.count) / 2),
+  );
+  const received = Math.min(counts.accepted + counts.failed, capacity);
+  if (!received) return;
+  const accepted = Math.round(
+    (counts.accepted * received) / (counts.accepted + counts.failed),
+  );
+  const failed = received - accepted;
+  increment(state, metric.pushReceived, 0, 1, received);
+  if (accepted)
+    increment(state, metric.pushNotificationAccepted, 0, 1, accepted);
+  if (failed) increment(state, metric.pushNotificationFailed, 0, 1, failed);
   schedule(state);
 }
 

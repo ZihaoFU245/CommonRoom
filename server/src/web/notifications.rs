@@ -462,6 +462,8 @@ mod tests {
                 expected
             );
         }
+        assert_eq!(runtime.stats()["recipients"]["muted"], 1);
+        assert_eq!(runtime.stats()["recipients"]["connected"], 1);
         let dm_key = format!("notification.{}", dm.conversation);
         for (mode, expected) in [(json!("off"), None), (json!(null), Some("@direct:alice"))] {
             assert_eq!(

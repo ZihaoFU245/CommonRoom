@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::{Semaphore, mpsc};
@@ -69,7 +72,7 @@ impl Subscription {
         })
     }
 
-    fn builder(&self) -> Option<WebPushBuilder> {
+    fn builder(&self) -> Option<(Provider, WebPushBuilder)> {
         if self.endpoint.len() > 4096 || self.keys.p256dh.len() != 87 || self.keys.auth.len() != 22
         {
             return None;
@@ -78,35 +81,42 @@ impl Subscription {
         let host = endpoint.host_str()?;
         // The server performs an outbound request. Restrict it to supported
         // providers and disable redirects on the HTTP client.
-        let chromium_staging = host == "jmt17.google.com"
-            && endpoint.query().is_none()
-            && endpoint
-                .path()
-                .strip_prefix("/fcm/send/")
-                .is_some_and(|token| !token.is_empty() && !token.contains('/'));
         if endpoint.scheme() != "https"
             || endpoint.port().is_some()
             || !endpoint.username().is_empty()
             || endpoint.password().is_some()
             || endpoint.fragment().is_some()
-            || !(matches!(
-                host,
-                "fcm.googleapis.com" | "updates.push.services.mozilla.com"
-            ) || host.ends_with(".push.apple.com")
-                || chromium_staging)
         {
             return None;
         }
+        let provider = match host {
+            "fcm.googleapis.com" => Provider::Fcm,
+            "updates.push.services.mozilla.com" => Provider::Mozilla,
+            host if host.ends_with(".push.apple.com") => Provider::Apns,
+            "jmt17.google.com"
+                if endpoint.query().is_none()
+                    && endpoint
+                        .path()
+                        .strip_prefix("/fcm/send/")
+                        .is_some_and(|token| !token.is_empty() && !token.contains('/')) =>
+            {
+                Provider::Fcm
+            }
+            _ => return None,
+        };
         let public_key = URL_SAFE_NO_PAD.decode(&self.keys.p256dh).ok()?;
         let auth: [u8; 16] = URL_SAFE_NO_PAD
             .decode(&self.keys.auth)
             .ok()?
             .try_into()
             .ok()?;
-        Some(WebPushBuilder::new(
-            endpoint.as_str().parse().ok()?,
-            PublicKey::from_sec1_bytes(&public_key).ok()?,
-            Auth::from(auth),
+        Some((
+            provider,
+            WebPushBuilder::new(
+                endpoint.as_str().parse().ok()?,
+                PublicKey::from_sec1_bytes(&public_key).ok()?,
+                Auth::from(auth),
+            ),
         ))
     }
 }
@@ -148,7 +158,91 @@ pub(crate) struct Runtime {
     live: tokio::sync::broadcast::Sender<Arc<Event>>,
     queue: mpsc::Sender<Arc<Event>>,
     sockets: Arc<Mutex<BTreeMap<String, usize>>>,
+    pub(crate) metrics: Arc<Metrics>,
 }
+
+#[derive(Default)]
+pub(crate) struct Metrics {
+    events: EventMetrics,
+    pub(crate) recipients: RecipientMetrics,
+    providers: ProviderMetrics,
+}
+
+enum Provider {
+    Fcm,
+    Apns,
+    Mozilla,
+}
+
+#[derive(Default, Serialize)]
+struct ProviderMetrics {
+    fcm: RequestMetrics,
+    apns: RequestMetrics,
+    mozilla: RequestMetrics,
+}
+
+impl ProviderMetrics {
+    fn for_provider(&self, provider: Provider) -> &RequestMetrics {
+        match provider {
+            Provider::Fcm => &self.fcm,
+            Provider::Apns => &self.apns,
+            Provider::Mozilla => &self.mozilla,
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+struct EventMetrics {
+    queued: AtomicU64,
+    queue_full: AtomicU64,
+    queue_closed: AtomicU64,
+    expired: AtomicU64,
+    selection_failed: AtomicU64,
+    no_candidates: AtomicU64,
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct RecipientMetrics {
+    pub(crate) connected: AtomicU64,
+    pub(crate) muted: AtomicU64,
+    pub(crate) ineligible: AtomicU64,
+    pub(crate) session_unavailable: AtomicU64,
+    pub(crate) expired: AtomicU64,
+    recheck_failed: AtomicU64,
+    message_unavailable: AtomicU64,
+    invalid_subscription: AtomicU64,
+    preparation_failed: AtomicU64,
+    cleanup_failed: AtomicU64,
+}
+
+#[derive(Default, Serialize)]
+struct RequestMetrics {
+    attempted: AtomicU64,
+    accepted: AtomicU64,
+    subscription_gone: AtomicU64,
+    rejected: AtomicU64,
+    transport_failed: AtomicU64,
+}
+
+impl RequestMetrics {
+    fn finish(&self, status: Option<u16>) -> bool {
+        let (counter, gone) = match status {
+            Some(404 | 410) => (&self.subscription_gone, true),
+            Some(200..=299) => (&self.accepted, false),
+            Some(status) => {
+                tracing::warn!(status, "Web Push provider rejected a notification");
+                (&self.rejected, false)
+            }
+            None => {
+                tracing::warn!("Web Push provider request failed");
+                (&self.transport_failed, false)
+            }
+        };
+        counter.fetch_add(1, Relaxed);
+        gone
+    }
+}
+
 impl Runtime {
     pub(crate) fn new(public_key: Option<String>) -> (Self, mpsc::Receiver<Arc<Event>>) {
         let (queue, events) = mpsc::channel(256);
@@ -158,6 +252,7 @@ impl Runtime {
                 live: tokio::sync::broadcast::channel(128).0,
                 queue,
                 sockets: Default::default(),
+                metrics: Default::default(),
             },
             events,
         )
@@ -166,11 +261,27 @@ impl Runtime {
     pub(crate) fn enqueue(&self, event: Event) {
         let event = Arc::new(event);
         let _ = self.live.send(event.clone());
-        if self.public_key.is_some()
-            && let Err(mpsc::error::TrySendError::Full(_)) = self.queue.try_send(event)
-        {
-            tracing::warn!("Web Push queue full");
+        if self.public_key.is_none() {
+            return;
         }
+        let counter = match self.queue.try_send(event) {
+            Ok(()) => &self.metrics.events.queued,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!("Web Push queue full");
+                &self.metrics.events.queue_full
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => &self.metrics.events.queue_closed,
+        };
+        counter.fetch_add(1, Relaxed);
+    }
+
+    pub(crate) fn stats(&self) -> serde_json::Value {
+        serde_json::json!({
+            "enabled": self.public_key.is_some(),
+            "events": self.metrics.events,
+            "recipients": self.metrics.recipients,
+            "providers": self.metrics.providers,
+        })
     }
 
     pub(crate) fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Arc<Event>> {
@@ -284,6 +395,7 @@ impl Sender {
         event: &Event,
         view: String,
         scope: Option<&url::Url>,
+        metrics_session: Option<&str>,
     ) -> Option<Request<Vec<u8>>> {
         let remaining = TTL.saturating_sub(event.queued.elapsed());
         if remaining.as_secs() == 0 {
@@ -301,6 +413,9 @@ impl Sender {
             "title": title,
             "body": body,
         });
+        if let Some(session) = metrics_session {
+            payload["metrics_session"] = session.into();
+        }
         if let Some(scope) = scope {
             let mut navigate = scope.clone();
             let hash = url::form_urlencoded::Serializer::new(String::new())
@@ -326,40 +441,52 @@ impl Sender {
         Some(request)
     }
 
-    async fn send(&self, subscription: &Subscription, event: &Event, view: String) -> bool {
-        let Some(builder) = subscription.builder() else {
+    async fn send(
+        &self,
+        metrics: &Metrics,
+        subscription: &Subscription,
+        event: &Event,
+        view: String,
+        metrics_session: Option<&str>,
+    ) -> bool {
+        let Some((provider, builder)) = subscription.builder() else {
+            metrics
+                .recipients
+                .invalid_subscription
+                .fetch_add(1, Relaxed);
             return true;
         };
-        let Some(request) = self.request(builder, event, view, subscription.scope.as_ref()) else {
+        let Some(request) = self.request(
+            builder,
+            event,
+            view,
+            subscription.scope.as_ref(),
+            metrics_session,
+        ) else {
+            metrics.recipients.preparation_failed.fetch_add(1, Relaxed);
             tracing::warn!("Could not prepare a Web Push notification");
             return false;
         };
         let (parts, body) = request.into_parts();
-        match self
+        let requests = metrics.providers.for_provider(provider);
+        requests.attempted.fetch_add(1, Relaxed);
+        let response = self
             .client
             .request(parts.method, parts.uri.to_string())
             .headers(parts.headers)
             .body(body)
             .send()
-            .await
-        {
-            Ok(response) => match response.status().as_u16() {
-                404 | 410 => true,
-                200..=299 => false,
-                status => {
-                    tracing::warn!(status, "Web Push provider rejected a notification");
-                    false
-                }
-            },
-            Err(_) => {
-                tracing::warn!("Web Push provider request failed");
-                false
-            }
-        }
+            .await;
+        requests.finish(response.ok().map(|response| response.status().as_u16()))
     }
 }
 
-pub(crate) fn start(app: App, sender: Sender, mut events: mpsc::Receiver<Arc<Event>>) {
+pub(crate) fn start(
+    app: App,
+    sender: Sender,
+    metrics: Arc<Metrics>,
+    mut events: mpsc::Receiver<Arc<Event>>,
+) {
     tokio::spawn(async move {
         let permits = Semaphore::new(8);
         let mut active = FuturesUnordered::new();
@@ -375,8 +502,10 @@ pub(crate) fn start(app: App, sender: Sender, mut events: mpsc::Receiver<Arc<Eve
                 Some(()) = active.next(), if !active.is_empty() => {},
                 event = events.recv(), if active.len() < 4 => {
                     let Some(event) = event else { break };
-                    if !event.expired() {
-                        active.push(dispatch_event(&app, &sender, &permits, event));
+                    if event.expired() {
+                        metrics.events.expired.fetch_add(1, Relaxed);
+                    } else {
+                        active.push(dispatch_event(&app, &sender, &metrics, &permits, event));
                     }
                 }
             }
@@ -384,7 +513,13 @@ pub(crate) fn start(app: App, sender: Sender, mut events: mpsc::Receiver<Arc<Eve
     });
 }
 
-async fn dispatch_event(app: &App, sender: &Sender, permits: &Semaphore, event: Arc<Event>) {
+async fn dispatch_event(
+    app: &App,
+    sender: &Sender,
+    metrics: &Metrics,
+    permits: &Semaphore,
+    event: Arc<Event>,
+) {
     let candidate = event.clone();
     let Ok((sessions, history)) = app
         .inspect_engine(move |engine, _| {
@@ -395,8 +530,13 @@ async fn dispatch_event(app: &App, sender: &Sender, permits: &Semaphore, event: 
         })
         .await
     else {
+        metrics.events.selection_failed.fetch_add(1, Relaxed);
         return;
     };
+    if sessions.is_empty() {
+        metrics.events.no_candidates.fetch_add(1, Relaxed);
+        return;
+    }
     let existence = tokio::sync::Mutex::new(None);
     stream::iter(sessions)
         .for_each_concurrent(4, |digest| {
@@ -407,16 +547,37 @@ async fn dispatch_event(app: &App, sender: &Sender, permits: &Semaphore, event: 
                 let Ok(_permit) = permits.acquire().await else {
                     return;
                 };
-                if event.expired() || !message_exists(history, event, existence).await {
+                if event.expired() {
+                    metrics.recipients.expired.fetch_add(1, Relaxed);
                     return;
                 }
-                let Some((subscription, view)) = delivery_target(app, event, &digest).await else {
+                if !message_exists(history, event, existence).await {
+                    metrics.recipients.message_unavailable.fetch_add(1, Relaxed);
                     return;
+                }
+                let (subscription, view) = match delivery_target(app, event, &digest).await {
+                    Ok(Some(target)) => target,
+                    Ok(None) => return,
+                    Err(_) => {
+                        metrics.recipients.recheck_failed.fetch_add(1, Relaxed);
+                        return;
+                    }
                 };
-                if sender.send(&subscription, event, view).await
+                let metrics_session = (app.config.client_metrics_sample_percent() > 0)
+                    .then(|| crate::engine::browser_session_id_from_digest(&digest));
+                if sender
+                    .send(
+                        metrics,
+                        &subscription,
+                        event,
+                        view,
+                        metrics_session.as_deref(),
+                    )
+                    .await
                     && let Err(error) =
                         crate::web::notifications::clear_gone(app, digest, subscription).await
                 {
+                    metrics.recipients.cleanup_failed.fetch_add(1, Relaxed);
                     tracing::warn!(%error, "Could not remove an expired Web Push subscription");
                 }
             }
@@ -449,12 +610,11 @@ async fn delivery_target(
     app: &App,
     event: &Arc<Event>,
     digest: &str,
-) -> Option<(Subscription, String)> {
+) -> Result<Option<(Subscription, String)>, EngineError> {
     let event = event.clone();
     let digest = digest.to_owned();
     app.inspect_engine(move |engine, _| Ok::<_, EngineError>(engine.push_delivery(&digest, &event)))
         .await
-        .ok()?
 }
 
 #[cfg(test)]
@@ -462,6 +622,45 @@ async fn delivery_target(
 mod tests {
     use super::*;
     use web_push_native::p256::{SecretKey, elliptic_curve::sec1::ToEncodedPoint};
+
+    #[tokio::test]
+    async fn web_push_metrics_report_provider_outcomes_in_both_formats() {
+        let app = crate::web::media::tests::app(
+            crate::engine::Engine::open(std::path::Path::new(":memory:")).unwrap(),
+        );
+        let (runtime, _events) = Runtime::new(Some("test-key".into()));
+        for (provider, statuses) in [
+            (Provider::Fcm, vec![Some(201), Some(410), Some(403), None]),
+            (Provider::Apns, vec![Some(201)]),
+            (Provider::Mozilla, vec![Some(202)]),
+        ] {
+            let requests = runtime.metrics.providers.for_provider(provider);
+            for status in statuses {
+                requests.attempted.fetch_add(1, Relaxed);
+                assert_eq!(requests.finish(status), status == Some(410));
+            }
+        }
+        // The FCM request still in flight counts as attempted.
+        runtime
+            .metrics
+            .providers
+            .fcm
+            .attempted
+            .fetch_add(1, Relaxed);
+        app.engine().unwrap().push = Some(runtime);
+        let report = crate::system::Command::Metrics.execute(&app).await.unwrap();
+        assert!(report.contains("## Web Push"));
+        assert!(report.contains("| All providers | 7 | 3 | 3 | 50.00% | 1 | 1 | 1 |"));
+        assert!(report.contains("| FCM | 5 | 1 | 3 | 25.00% | 1 | 1 | 1 |"));
+        assert!(report.contains("| APNs | 1 | 1 | 0 | 100.00% |"));
+        assert!(report.contains("| Mozilla | 1 | 1 | 0 | 100.00% |"));
+        let plain = crate::system::Command::MetricsText
+            .execute(&app)
+            .await
+            .unwrap();
+        assert!(plain.contains("\nWeb Push\n"));
+        assert!(plain.contains("FCM  ·  5  ·  1  ·  3  ·  25.00%"));
+    }
 
     #[tokio::test]
     async fn queued_push_is_dropped_after_retraction() {
@@ -503,7 +702,12 @@ mod tests {
                 .unwrap();
         }
         let event = events.try_recv().unwrap();
-        assert!(delivery_target(&app, &event, &digest).await.is_some());
+        assert!(
+            delivery_target(&app, &event, &digest)
+                .await
+                .unwrap()
+                .is_some()
+        );
         app.engine()
             .unwrap()
             .execute(
@@ -550,13 +754,10 @@ mod tests {
             bot_mention: false,
             queued: Instant::now(),
         };
+        let (provider, builder) = subscription.builder().unwrap();
+        assert!(matches!(provider, Provider::Apns));
         let first = sender
-            .request(
-                subscription.builder().unwrap(),
-                &event,
-                "lobby".into(),
-                None,
-            )
+            .request(builder, &event, "lobby".into(), None, None)
             .unwrap();
         let auth = first.headers()[header::AUTHORIZATION].clone();
         assert!(
@@ -585,10 +786,11 @@ mod tests {
         assert!(!subscription.valid_scope(Some("https://other.example")));
         let same = sender
             .request(
-                subscription.builder().unwrap(),
+                subscription.builder().unwrap().1,
                 &event,
                 "@direct:bob".into(),
                 subscription.scope.as_ref(),
+                Some("browser-session"),
             )
             .unwrap();
         assert_eq!(same.headers()[header::AUTHORIZATION], auth);
@@ -597,6 +799,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(payload["web_push"], 8030);
+        assert_eq!(payload["metrics_session"], "browser-session");
         assert_eq!(payload["view"], "@direct:bob");
         assert_eq!(
             payload["notification"]["navigate"],
@@ -605,9 +808,10 @@ mod tests {
         subscription.endpoint = "https://fcm.googleapis.com/test".into();
         let other = sender
             .request(
-                subscription.builder().unwrap(),
+                subscription.builder().unwrap().1,
                 &event,
                 "lobby".into(),
+                None,
                 None,
             )
             .unwrap();
