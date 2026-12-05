@@ -566,6 +566,16 @@ export async function timelineRegressions() {
     const text = preview.querySelector("p");
     const viewport = list.getBoundingClientRect();
     const y = (viewport.top + viewport.bottom) / 2;
+    function badgeIsCentered() {
+      const bounds = row.getBoundingClientRect();
+      const top = list.getBoundingClientRect().top + list.clientTop;
+      const midpoint =
+        (Math.max(bounds.top, top) +
+          Math.min(bounds.bottom, top + list.clientHeight)) /
+        2;
+      const badge = parseFloat(getComputedStyle(row, "::before").top);
+      return Math.abs(bounds.top + badge - midpoint) < 1;
+    }
     function pointer(type, dx = 0) {
       text.dispatchEvent(
         new PointerEvent(type, {
@@ -587,8 +597,12 @@ export async function timelineRegressions() {
         );
         pointer("pointerdown");
         if (index === 0) {
-          pointer("pointermove", 20);
+          pointer("pointermove", 28);
           check(row.hasAttribute("data-reply-swiping"), "the swipe begins");
+          check(
+            badgeIsCentered(),
+            "the badge centers in the visible part of a tall message",
+          );
         }
         const previousScrolls = scrolls;
         const previousTop = list.scrollTop;
@@ -596,17 +610,24 @@ export async function timelineRegressions() {
         await until(
           () => scrolls > previousScrolls && list.scrollTop < previousTop,
         );
-        if (index === 0)
+        if (index === 0) {
           check(
-            row.style.getPropertyValue("--reply-swipe-x") === "20px",
+            row.style.getPropertyValue("--reply-swipe-x") === "28px",
             "the row does not snap back when the timeline scrolls",
           );
-        pointer("pointermove", 85 * direction);
+          await until(
+            badgeIsCentered,
+            () => "the badge follows the visible slice during a layout scroll",
+          );
+        }
+        pointer("pointermove", 104 * direction);
         check(
-          row.hasAttribute("data-reply-ready") && replies === index,
+          row.hasAttribute("data-reply-ready") &&
+            replies === index &&
+            badgeIsCentered(),
           "collapse scrolls do not cancel a horizontal swipe before release",
         );
-        pointer("pointerup", 85 * direction);
+        pointer("pointerup", 104 * direction);
         check(replies === index + 1, "release opens one reply");
       }
     } finally {

@@ -1,10 +1,13 @@
 import type { JSX, VNode } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { useEvent } from "../hooks/useEvent.ts";
-import { canSwipeInPage } from "../features/preferences/inputFocus.ts";
+import {
+  canSwipeInPage,
+  rowSwipeAxis,
+} from "../features/preferences/inputFocus.ts";
 
-const swipeWidth = 64;
-const commitDistance = 48;
+const swipeWidth = 88;
+const commitDistance = 68;
 type SwipeAction = "read" | "unread";
 
 export function ChatActionIcon({
@@ -33,7 +36,7 @@ export function ChatActionIcon({
   );
 }
 
-/** The browser owns horizontal panning and snapping back to the chat button. */
+/** Reveal an action only after the gesture locks to the horizontal axis. */
 export function ChatSwipeRow({
   canRead,
   enabled,
@@ -51,7 +54,7 @@ export function ChatSwipeRow({
   const gesture = useRef<{
     x: number;
     y: number;
-    horizontal: boolean;
+    axis: ReturnType<typeof rowSwipeAxis>;
     eligible: boolean;
   }>();
   const suppressClick = useRef(false);
@@ -79,10 +82,9 @@ export function ChatSwipeRow({
     };
   }, [enabled, chatOrder]);
 
-  function readyAction(element: HTMLElement): SwipeAction | undefined {
-    const offset = element.scrollLeft - swipeWidth;
-    if (canRead && offset <= -commitDistance) return "read";
-    if (!canRead && offset >= commitDistance) return "unread";
+  function readyAction(displacement: number): SwipeAction | undefined {
+    if (canRead && displacement >= commitDistance) return "read";
+    if (!canRead && displacement <= -commitDistance) return "unread";
     return undefined;
   }
 
@@ -159,13 +161,27 @@ export function ChatSwipeRow({
     }
     gesture.current = undefined;
     element.removeAttribute("data-chat-swipe-dragging");
-    if (!settling.current && Math.abs(element.scrollLeft - swipeWidth) < 1)
-      return;
+    const touch = event.changedTouches[0];
     const action =
-      completed && start?.eligible && start.horizontal
-        ? readyAction(element)
+      completed && start?.eligible && start.axis === "horizontal" && touch
+        ? readyAction(touch.clientX - start.x)
         : undefined;
+    if (
+      !action &&
+      !settling.current &&
+      Math.abs(element.scrollLeft - swipeWidth) < 1
+    )
+      return;
     returnToCenter(element, action);
+  }
+
+  function rejectSwipe(element: HTMLDivElement) {
+    const start = gesture.current;
+    if (start) start.eligible = false;
+    if (settling.current) return;
+    element.scrollLeft = swipeWidth;
+    element.removeAttribute("data-chat-swipe-ready");
+    element.removeAttribute("data-chat-swipe-dragging");
   }
 
   const icon = (action: SwipeAction) => (
@@ -180,20 +196,20 @@ export function ChatSwipeRow({
       style={{ "--chat-swipe-width": `${swipeWidth}px` }}
       ref={track}
       onTouchStart={(event) => {
+        const element = event.currentTarget;
         const touch = event.touches[0];
-        const activeGesture = gesture.current;
-        if (activeGesture && event.touches.length > 1) {
-          activeGesture.eligible = false;
-          if (!settling.current)
-            event.currentTarget.removeAttribute("data-chat-swipe-ready");
+        if (gesture.current && event.touches.length > 1) {
+          rejectSwipe(element);
           return;
         }
         suppressClick.current = Boolean(settling.current);
+        if (settling.current)
+          element.scrollTo({ left: element.scrollLeft, behavior: "instant" });
         gesture.current = touch
           ? {
               x: touch.clientX,
               y: touch.clientY,
-              horizontal: false,
+              axis: undefined,
               eligible:
                 enabled &&
                 !settling.current &&
@@ -205,32 +221,41 @@ export function ChatSwipeRow({
       onTouchMove={(event) => {
         const start = gesture.current;
         const touch = event.touches[0];
-        if (!start || !touch) return;
-        const x = Math.abs(touch.clientX - start.x);
-        const y = Math.abs(touch.clientY - start.y);
-        if (x > 10 && x > y) {
-          start.horizontal = true;
-          suppressClick.current = true;
-          event.currentTarget.setAttribute("data-chat-swipe-dragging", "");
-        }
-      }}
-      onScroll={(event) => {
+        if (!start?.eligible || !touch) return;
         const element = event.currentTarget;
-        const start = gesture.current;
-        if (!start) {
-          if (settling.current) completeReturn(element);
-          // A late native scroll can arrive after the touch or menu closes.
-          else if (
-            element.clientWidth &&
-            Math.abs(element.scrollLeft - swipeWidth) >= 1
-          )
-            returnToCenter(element);
+        if (event.touches.length !== 1) {
+          rejectSwipe(element);
           return;
         }
-        if (!start.eligible || !start.horizontal) return;
-        const action = readyAction(element);
+        const dx = touch.clientX - start.x;
+        const dy = touch.clientY - start.y;
+        start.axis ??= rowSwipeAxis(dx, dy);
+        if (start.axis !== "horizontal") return;
+        // WebKit can start scrolling if a horizontal touch later drifts vertically.
+        if (event.cancelable) event.preventDefault();
+        suppressClick.current = true;
+        element.setAttribute("data-chat-swipe-dragging", "");
+        element.scrollLeft =
+          swipeWidth - Math.max(-swipeWidth, Math.min(swipeWidth, dx));
+        const action = readyAction(dx);
         if (action) element.dataset.chatSwipeReady = action;
         else element.removeAttribute("data-chat-swipe-ready");
+      }}
+      onPointerCancel={(event) => {
+        // The browser has claimed this touch for scrolling or zooming.
+        if (event.pointerType === "touch" && gesture.current)
+          rejectSwipe(event.currentTarget);
+      }}
+      onScroll={(event) => {
+        if (gesture.current) return;
+        const element = event.currentTarget;
+        if (settling.current) completeReturn(element);
+        // Focus may scroll the clipped track outside a gesture.
+        else if (
+          element.clientWidth &&
+          Math.abs(element.scrollLeft - swipeWidth) >= 1
+        )
+          returnToCenter(element);
       }}
       onTouchEnd={(event) => release(event, true)}
       onTouchCancel={(event) => release(event, false)}

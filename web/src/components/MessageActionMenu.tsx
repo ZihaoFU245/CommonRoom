@@ -5,6 +5,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
   canSwipeInPage,
   focusControl,
+  rowSwipeAxis,
   touchControls,
 } from "../features/preferences/inputFocus.ts";
 import { useEvent } from "../hooks/useEvent.ts";
@@ -12,7 +13,10 @@ import { useEvent } from "../hooks/useEvent.ts";
 const interactive =
   "a, button, summary, input, textarea, select, video, audio, iframe, pre, code, [contenteditable], [role='button']";
 const messageImage = ".message-image, a:has(.message-image)";
-const replyDistance = 64;
+const replyQuote = "button.reply-quote";
+const replyDistance = 92;
+const replyTravel = 116;
+const replyIndicatorStart = 52;
 
 type MenuPosition = {
   x: number;
@@ -29,6 +33,25 @@ export const StickerActionsContext = createContext<
   | undefined
 >(undefined);
 
+function positionReplyBadge(row: HTMLElement, history: HTMLElement) {
+  const message = row.getBoundingClientRect();
+  const viewport = window.visualViewport;
+  const viewportTop = viewport?.offsetTop ?? 0;
+  const historyTop = history.getBoundingClientRect().top + history.clientTop;
+  const top = Math.max(message.top, historyTop, viewportTop);
+  const bottom = Math.min(
+    message.bottom,
+    historyTop + history.clientHeight,
+    viewportTop + (viewport?.height ?? window.innerHeight),
+  );
+  if (bottom > top)
+    row.style.setProperty(
+      "--reply-swipe-y",
+      `${(top + bottom) / 2 - message.top}px`,
+    );
+  else row.style.removeProperty("--reply-swipe-y");
+}
+
 export function useMessageActionMenu(
   enabled: boolean,
   onSwipeReply?: () => void,
@@ -38,7 +61,8 @@ export function useMessageActionMenu(
   const [stickers] = useState(
     () => new WeakMap<HTMLElement, MessageAction | undefined>(),
   );
-  const heldMedia = useRef<Element>();
+  const suppressTouchClick = useRef<Element>();
+  const badgeResize = useRef<ResizeObserver>();
   const press = useRef<{
     id: number;
     x: number;
@@ -46,6 +70,7 @@ export function useMessageActionMenu(
     timer: number;
     target: Element;
     replyRow: HTMLElement | undefined;
+    replyHistory: HTMLElement | null | undefined;
     held: boolean;
     swiping: boolean;
   }>();
@@ -70,7 +95,10 @@ export function useMessageActionMenu(
     active.replyRow?.removeAttribute("data-reply-swiping");
     active.replyRow?.removeAttribute("data-reply-ready");
     active.replyRow?.style.removeProperty("--reply-swipe-x");
+    active.replyRow?.style.removeProperty("--reply-swipe-y");
     active.replyRow?.style.removeProperty("--reply-swipe-progress");
+    badgeResize.current?.disconnect();
+    badgeResize.current = undefined;
     window.removeEventListener("scroll", onPressScroll, true);
     press.current = undefined;
   });
@@ -85,6 +113,8 @@ export function useMessageActionMenu(
     // Dismiss the hold; pointer cancellation handles native touch scrolling.
     clearTimeout(active.timer);
     active.target.removeAttribute("data-touch-held");
+    if (active.swiping && active.replyHistory)
+      positionReplyBadge(active.replyRow, active.replyHistory);
   });
 
   useLayoutEffect(() => {
@@ -102,6 +132,27 @@ export function useMessageActionMenu(
     return sticker && stickers.has(sticker) ? sticker : undefined;
   }
 
+  function lockReplySwipe(
+    start: NonNullable<typeof press.current>,
+    dx: number,
+    dy: number,
+  ) {
+    if (start.swiping) return true;
+    if (start.timer && Math.hypot(dx, dy) > 10) {
+      clearTimeout(start.timer);
+      start.timer = 0;
+      start.target.removeAttribute("data-touch-held");
+    }
+    const axis = rowSwipeAxis(dx, dy);
+    if (!axis) return false;
+    if (axis !== "horizontal" || !start.replyRow || start.held) {
+      cancelPress();
+      return false;
+    }
+    start.swiping = true;
+    return true;
+  }
+
   return {
     trigger,
     registerSticker,
@@ -114,7 +165,7 @@ export function useMessageActionMenu(
     gesture: {
       onPointerDown(event: JSX.TargetedPointerEvent<HTMLElement>) {
         cancelPress();
-        heldMedia.current = undefined;
+        suppressTouchClick.current = undefined;
         if (
           !enabled ||
           position ||
@@ -137,6 +188,7 @@ export function useMessageActionMenu(
         const replyRow =
           onSwipeReply &&
           (!interactiveTarget ||
+            interactiveTarget.matches(replyQuote) ||
             (interactiveTarget === image && image.matches("img"))) &&
           canSwipeInPage(x)
             ? event.currentTarget
@@ -146,7 +198,7 @@ export function useMessageActionMenu(
           ? 0
           : window.setTimeout(() => {
               if (press.current) press.current.held = true;
-              if (media) heldMedia.current = media;
+              if (media) suppressTouchClick.current = media;
               else if (control) target.setAttribute("data-touch-held", "");
               if (!control)
                 setPosition({
@@ -165,6 +217,7 @@ export function useMessageActionMenu(
           timer,
           target,
           replyRow,
+          replyHistory: replyRow?.closest<HTMLElement>(".message-list"),
           held: false,
           swiping: false,
         };
@@ -179,18 +232,19 @@ export function useMessageActionMenu(
         const dx = event.clientX - start.x;
         const dy = event.clientY - start.y;
         const row = start.replyRow;
-        if (!start.swiping) {
-          if (Math.hypot(dx, dy) <= 10) return;
-          if (!row || start.held || Math.abs(dx) <= Math.abs(dy) * 1.4) {
-            cancelPress();
-            return;
+        if (!lockReplySwipe(start, dx, dy) || !row) return;
+        const history = start.replyHistory;
+        if (history && !row.hasAttribute("data-reply-swiping")) {
+          const place = () => positionReplyBadge(row, history);
+          place();
+          if (typeof ResizeObserver === "function") {
+            const resize = new ResizeObserver(place);
+            badgeResize.current = resize;
+            resize.observe(row);
+            resize.observe(history);
           }
-          start.swiping = true;
-          clearTimeout(start.timer);
-          start.target.removeAttribute("data-touch-held");
         }
-        if (!row) return;
-        const offset = Math.max(-88, Math.min(88, dx));
+        const offset = Math.max(-replyTravel, Math.min(replyTravel, dx));
         row.dataset.replySwiping = offset < 0 ? "left" : "right";
         row.toggleAttribute("data-reply-ready", Math.abs(dx) >= replyDistance);
         row.style.setProperty("--reply-swipe-x", `${offset}px`);
@@ -199,23 +253,47 @@ export function useMessageActionMenu(
           String(
             Math.max(
               0,
-              Math.min(1, (Math.abs(offset) - 26) / (replyDistance - 26)),
+              Math.min(
+                1,
+                (Math.abs(offset) - replyIndicatorStart) /
+                  (replyDistance - replyIndicatorStart),
+              ),
             ),
           ),
         );
       },
+      onTouchMove(event: JSX.TargetedTouchEvent<HTMLElement>) {
+        const start = press.current;
+        if (!start?.replyRow) return;
+        const touch = event.touches[0];
+        if (event.touches.length !== 1 || !touch) {
+          cancelPress();
+          return;
+        }
+        // Keep WebKit from starting a vertical pan midway through a reply swipe.
+        if (
+          lockReplySwipe(
+            start,
+            touch.clientX - start.x,
+            touch.clientY - start.y,
+          ) &&
+          event.cancelable
+        )
+          event.preventDefault();
+      },
       onPointerUp(event: JSX.TargetedPointerEvent<HTMLElement>) {
         const start = press.current;
-        if (
-          start?.id === event.pointerId &&
-          start.swiping &&
-          start.target.matches(".message-image")
-        )
-          heldMedia.current = start.target;
+        if (start?.id !== event.pointerId) return;
+        const dx = event.clientX - start.x;
+        const dy = event.clientY - start.y;
+        // A fast flick can cross the threshold between the last move and release.
         const reply =
-          start?.id === event.pointerId &&
+          Math.abs(dx) >= replyDistance && lockReplySwipe(start, dx, dy);
+        if (
           start.swiping &&
-          Math.abs(event.clientX - start.x) >= replyDistance;
+          start.target.matches(`.message-image, ${replyQuote}`)
+        )
+          suppressTouchClick.current = start.target;
         cancelPress();
         if (reply && onSwipeReply) {
           onSwipeReply();
@@ -225,16 +303,16 @@ export function useMessageActionMenu(
       onPointerCancel: cancelPress,
       onLostPointerCapture: cancelPress,
       onClickCapture(event: JSX.TargetedMouseEvent<HTMLElement>) {
-        const media = heldMedia.current;
-        if (!event.detail || !media || !(event.target instanceof Element))
+        const target = suppressTouchClick.current;
+        if (!event.detail || !target || !(event.target instanceof Element))
           return;
         if (
-          !media.contains(event.target) &&
-          event.target !== media.closest(interactive)
+          !target.contains(event.target) &&
+          event.target !== target.closest(interactive)
         )
           return;
-        heldMedia.current = undefined;
-        // Completing a hold or swipe must not activate the image underneath.
+        suppressTouchClick.current = undefined;
+        // The touch gesture has already acted on this control.
         event.preventDefault();
         event.stopPropagation();
       },

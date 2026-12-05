@@ -354,9 +354,16 @@ priority for the preview. Desktop rows show the name, icon and unread badge
 on one line. Unread badges indicate the full count on both layouts.
 Right-click a desktop chat, open its row chevron, or hold a mobile row to
 open chat actions. A mobile long press highlights the row until the menu closes.
-On mobile, swipe right to mark a chat as read or left to mark it as unread.
-Both directions can be dragged. An unavailable action stays outlined, and
-the row returns to center before a completed action updates the chat list.
+On mobile, swipe right on a chat row to mark it as read or left to mark it as
+unread. Swipe either way on a message row to reply. Small and ambiguous diagonal
+movements leave the row still. A clear horizontal swipe moves the row, while a
+vertical start scrolls the list or conversation. The gesture keeps that
+direction until release, and the viewport edges remain available for browser
+navigation. The action icon fills at the threshold. The swipe distance at release
+determines whether the action commits. A chat row returns to center before
+updating its read state. While swiping to reply, the badge centers
+on the visible part of the message. Swiping across a quote replies to the message
+that contains it. Tapping the quote jumps to the quoted text.
 Both actions are also available in the chat menu on desktop and mobile. Marking a chat as read
 acknowledges its latest known message without opening it.
 Pins and manual unread marks are saved per account and server in this browser.

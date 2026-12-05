@@ -411,17 +411,8 @@
 .chat-swipe-track {
   display: grid;
   grid-template-columns: var(--chat-swipe-width) 100% var(--chat-swipe-width);
-  overflow: auto hidden;
-  overscroll-behavior-x: none;
-  scrollbar-width: none;
-  scroll-snap-type: x mandatory;
-}
-.chat-swipe-track::-webkit-scrollbar {
-  display: none;
-}
-.chat-swipe-track > .room-link {
-  scroll-snap-align: start;
-  scroll-initial-target: nearest;
+  overflow: hidden;
+  touch-action: pan-y pinch-zoom;
 }
 .chat-swipe-track > .room-link:focus-visible {
   outline-offset: -2px;
@@ -432,8 +423,8 @@
   color: var(--accent-indicator, var(--accent));
 }
 .chat-swipe-action .chat-action-icon {
-  width: 24px;
-  height: 24px;
+  width: 30px;
+  height: 30px;
 }
 .chat-swipe-track[data-chat-swipe="read"] [data-action="unread"],
 .chat-swipe-track[data-chat-swipe="unread"] [data-action="read"] {

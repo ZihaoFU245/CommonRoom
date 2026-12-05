@@ -1,6 +1,7 @@
 import type { JSX, RefObject } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { useEvent } from "./useEvent.ts";
+import { rowSwipeAxis } from "../features/preferences/inputFocus.ts";
 
 type ListPointer = JSX.TargetedPointerEvent<HTMLElement>;
 const slop = 10;
@@ -90,8 +91,9 @@ export function useShortChatScroll(
       const dx = Math.abs(event.clientX - start.x);
       const dy = event.clientY - start.y;
       if (!suppressClick.current) {
-        if (Math.abs(dy) <= slop && dx <= slop) return;
-        if (dx >= Math.abs(dy)) {
+        const axis = rowSwipeAxis(dx, dy);
+        if (!axis) return;
+        if (axis === "horizontal") {
           release();
           return;
         }

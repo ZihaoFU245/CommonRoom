@@ -473,27 +473,51 @@ button:focus-visible {
       var(--control-motion-easing);
   }
 }
-.chat-message[data-reply-swiping]::before {
+.chat-message[data-reply-swiping]::before,
+.chat-message[data-reply-swiping]::after {
   position: absolute;
-  top: 50%;
-  left: calc(8px - var(--reply-swipe-x));
-  width: 20px;
-  height: 20px;
+  top: var(--reply-swipe-y, 50%);
+  left: calc(12px - var(--reply-swipe-x));
+  width: 46px;
+  height: 46px;
   translate: 0 -50%;
-  scale: -1 1;
-  background: var(--accent);
-  mask: url("../assets/reply.svg") center / contain no-repeat;
   opacity: var(--reply-swipe-progress);
   pointer-events: none;
   content: "";
 }
-.chat-message[data-reply-swiping="left"]::before {
-  right: calc(8px + var(--reply-swipe-x));
+.chat-message[data-reply-swiping="left"]::before,
+.chat-message[data-reply-swiping="left"]::after {
+  right: calc(12px + var(--reply-swipe-x));
   left: auto;
+}
+.chat-message[data-reply-swiping]::before {
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 15%, var(--wash));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 48%, transparent);
+}
+.chat-message[data-reply-swiping]::after {
+  scale: -1 1;
+  background: var(--accent);
+  mask: url("../assets/reply.svg") center / 32px no-repeat;
+}
+.chat-message[data-reply-swiping="left"]::after {
   scale: 1;
 }
 .chat-message[data-reply-ready]::before {
+  background: var(--accent);
+}
+.chat-message[data-reply-ready]::after {
+  background: var(--accent-contrast);
   mask-image: url("../assets/reply-filled.svg");
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chat-message[data-reply-swiping]::before {
+    transition: scale var(--control-motion-duration)
+      var(--control-motion-easing);
+  }
+  .chat-message[data-reply-ready]::before {
+    scale: 1.08;
+  }
 }
 .chat-message > .user-avatar,
 .chat-message > .avatar-trigger {

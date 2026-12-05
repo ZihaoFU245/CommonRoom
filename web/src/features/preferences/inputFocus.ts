@@ -10,6 +10,15 @@ export function canSwipeInPage(x: number) {
   return (!viewport || viewport.scale === 1) && x > left + 24 && x < right - 24;
 }
 
+/** Leave jitter and ambiguous diagonal motion undecided. */
+export function rowSwipeAxis(dx: number, dy: number) {
+  const horizontal = Math.abs(dx);
+  const vertical = Math.abs(dy);
+  if (horizontal >= 24 && horizontal >= vertical * 1.5) return "horizontal";
+  if (vertical >= 24 && vertical >= horizontal * 1.25) return "vertical";
+  return undefined;
+}
+
 const textInputTypes = new Set([
   "email",
   "number",

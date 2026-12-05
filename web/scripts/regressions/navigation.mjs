@@ -1071,41 +1071,47 @@ export async function navigationRegressions() {
       [...document.querySelectorAll(".message-action-items button")].find(
         (item) => item.textContent.trim() === label,
       );
-    const touch = (element, type, x, otherTarget) => {
-      const event = new Event(type, { bubbles: true });
-      Object.defineProperty(event, "touches", {
-        value: [
-          ...(x === undefined
-            ? []
-            : [{ clientX: x, clientY: 100, target: element }]),
-          ...(otherTarget ? [{ target: otherTarget }] : []),
-        ],
+    const restingOffset = 88;
+    const touch = (element, type, x, y = 100, otherTarget) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      const point =
+        x === undefined ? [] : [{ clientX: x, clientY: y, target: element }];
+      const ending = type === "touchend" || type === "touchcancel";
+      Object.defineProperties(event, {
+        touches: {
+          value: [
+            ...(ending ? [] : point),
+            ...(otherTarget ? [{ target: otherTarget }] : []),
+          ],
+        },
+        changedTouches: { value: point },
       });
-      element.dispatchEvent(event);
+      return element.dispatchEvent(event);
     };
     const swipe = async (
       name,
       delta,
-      offset,
       ready,
-      { end = "touchend", interruptReturn = false, startX = 150 } = {},
+      { end = "touchend", interruptReturn = false, releaseDelta = delta } = {},
     ) => {
       const track = row(name).querySelector(".chat-swipe-track");
+      const offset =
+        restingOffset -
+        Math.max(-restingOffset, Math.min(restingOffset, delta));
       const action = delta > 0 ? "read" : "unread";
       const shape = track.querySelector(
         `[data-action="${action}"] .chat-action-shape`,
       );
       check(
-        track.scrollLeft === 64 &&
+        track.scrollLeft === restingOffset &&
           !track.hasAttribute("data-chat-swipe-settling") &&
           getComputedStyle(shape).fill === "none",
         "the scroll track rests on the chat and its action starts outlined",
       );
-      track.style.scrollSnapType = "none";
+      const bounds = track.getBoundingClientRect();
+      const startX = (bounds.left + bounds.right) / 2;
       touch(track, "touchstart", startX);
       touch(track, "touchmove", startX + delta);
-      track.scrollLeft = offset;
-      track.dispatchEvent(new Event("scroll"));
       check(
         track.scrollLeft === offset &&
           track.hasAttribute("data-chat-swipe-ready") === ready &&
@@ -1116,7 +1122,7 @@ export async function navigationRegressions() {
       const beforeRelease = reads.length;
       const previousBadge = badge(name);
       const previousDot = dot(name);
-      touch(track, end);
+      touch(track, end, startX + releaseDelta);
       check(
         reads.length === beforeRelease &&
           track.hasAttribute("data-chat-swipe-settling") &&
@@ -1125,7 +1131,6 @@ export async function navigationRegressions() {
           track.scrollLeft === offset,
         "releasing a swipe starts the return before mutating the chat",
       );
-      track.style.removeProperty("scroll-snap-type");
       track.querySelector(".room-link").dispatchEvent(
         new MouseEvent("click", {
           bubbles: true,
@@ -1135,21 +1140,19 @@ export async function navigationRegressions() {
       );
       check(!location.hash, "a swipe does not open the conversation");
       if (interruptReturn) {
-        touch(track, "touchstart", 150);
-        touch(track, "touchmove", 215);
-        track.style.scrollSnapType = "none";
-        track.scrollLeft = 8;
+        touch(track, "touchstart", startX);
+        touch(track, "touchmove", startX + delta);
+        const pausedOffset = track.scrollLeft;
         await sleep(550);
         check(
-          reads.length === beforeRelease && track.scrollLeft === 8,
+          reads.length === beforeRelease && track.scrollLeft === pausedOffset,
           "a second touch can interrupt the return without applying an action",
         );
-        touch(track, "touchend", undefined, row("alpha"));
-        track.style.removeProperty("scroll-snap-type");
+        touch(track, "touchend", undefined, 100, row("alpha"));
       }
       await until(
         () =>
-          track.scrollLeft === 64 &&
+          track.scrollLeft === restingOffset &&
           !track.hasAttribute("data-chat-swipe-settling"),
       );
     };
@@ -1209,29 +1212,79 @@ export async function navigationRegressions() {
       reorder.observe(tests.querySelector(".conversation-list"), {
         childList: true,
       });
-      await swipe("alpha", 55, 10, false);
-      await swipe("beta", -65, 120, false);
-      check(
-        badge("beta")?.textContent === "2",
-        "swiping left on unread leaves its count intact",
-      );
-      await swipe("beta", 55, 10, false, { startX: 8 });
+      await swipe("alpha", 55, false);
+      await swipe("beta", -96, false);
+      await swipe("beta", 67, false);
+      await swipe("beta", 86, true, { releaseDelta: 60 });
       check(
         reads.length === 0 && badge("beta")?.textContent === "2",
-        "a swipe from the browser edge never acknowledges messages",
+        "an unavailable action or release under the threshold leaves the unread count intact",
       );
-      await swipe("beta", 55, 10, true, { end: "touchcancel" });
+      const betaTrack = row("beta").querySelector(".chat-swipe-track");
+      const betaBounds = betaTrack.getBoundingClientRect();
+      const centerX = (betaBounds.left + betaBounds.right) / 2;
+      const staysCentered = () =>
+        betaTrack.scrollLeft === restingOffset &&
+        !betaTrack.hasAttribute("data-chat-swipe-settling") &&
+        !betaTrack.hasAttribute("data-chat-swipe-dragging") &&
+        !betaTrack.hasAttribute("data-chat-swipe-ready");
+      for (const [x, dx, dy] of [
+        [8, 70, 0],
+        [centerX, 15, -45],
+        [centerX, 25, 45],
+      ]) {
+        touch(betaTrack, "touchstart", x);
+        check(
+          touch(betaTrack, "touchmove", x + dx, 100 + dy) &&
+            touch(betaTrack, "touchmove", x + 70) &&
+            staysCentered(),
+          "browser-edge and vertical gestures leave native scrolling available and never reveal an action",
+        );
+        touch(betaTrack, "touchend");
+      }
+      touch(betaTrack, "touchstart", centerX);
+      check(
+        touch(betaTrack, "touchmove", centerX + 3, 83) &&
+          touch(betaTrack, "touchmove", centerX + 19, 94) &&
+          touch(betaTrack, "touchmove", centerX + 36, 67) &&
+          staysCentered(),
+        "small movement and ambiguous diagonals leave the row still",
+      );
+      check(
+        !touch(betaTrack, "touchmove", centerX + 56, 83) &&
+          !touch(betaTrack, "touchmove", centerX + 56, 20) &&
+          betaTrack.scrollLeft === restingOffset - 56,
+        "an upward start can still become a horizontal drag and stay locked",
+      );
+      touch(betaTrack, "touchcancel", centerX + 56, 20);
+      await until(staysCentered);
+      touch(betaTrack, "touchstart", centerX);
+      touch(betaTrack, "touchmove", centerX + 55);
+      touch(betaTrack, "touchmove", centerX + 60, 100, row("alpha"));
+      check(
+        staysCentered(),
+        "a second finger on another row clears the action",
+      );
+      touch(betaTrack, "touchend", centerX + 60);
+      check(
+        reads.length === 0 && badge("beta")?.textContent === "2",
+        "rejected gestures never acknowledge messages",
+      );
+      await swipe("beta", 68, true, { end: "touchcancel" });
       check(
         reads.length === 0,
         "cancelling the gesture cannot acknowledge messages",
       );
-      await swipe("beta", 55, 10, true, { interruptReturn: true });
+      await swipe("beta", 60, false, {
+        releaseDelta: 86,
+        interruptReturn: true,
+      });
       await until(() => !badge("beta"));
       check(
         JSON.stringify(reads) === JSON.stringify([["beta", 6]]),
-        "swiping right acknowledges the latest received message without opening the chat",
+        "crossing the read threshold on release acknowledges the chat without opening it",
       );
-      await swipe("beta", -55, 118, true);
+      await swipe("beta", -60, false, { releaseDelta: -86 });
       await until(() => dot("beta"));
       check(
         reorderOffsets.size === 0,
@@ -1250,15 +1303,13 @@ export async function navigationRegressions() {
       readGate.resolve();
       await until(() => !badge("gamma"));
       const track = row("beta").querySelector(".chat-swipe-track");
-      track.style.scrollSnapType = "none";
       track.scrollLeft = 0;
       track.dispatchEvent(new Event("scroll"));
       await until(
         () =>
-          track.scrollLeft === 64 &&
+          track.scrollLeft === restingOffset &&
           !track.hasAttribute("data-chat-swipe-settling"),
       );
-      track.style.removeProperty("scroll-snap-type");
       check(
         JSON.stringify(reads) ===
           JSON.stringify([
@@ -1290,7 +1341,7 @@ export async function navigationRegressions() {
       await until(() => reorderOffsets.get("gamma,alpha,beta"));
       check(
         ["alpha,beta,gamma", "gamma,alpha,beta"].every((order) =>
-          reorderOffsets.get(order).every((offset) => offset === 64),
+          reorderOffsets.get(order).every((offset) => offset === restingOffset),
         ),
         "incoming and own messages move the chat to the top with centered swipe tracks",
       );

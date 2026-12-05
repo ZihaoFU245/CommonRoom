@@ -557,8 +557,9 @@ export async function composerRegressions() {
     );
     const row = tests.querySelector(".chat-message");
     const body = row.querySelector(".message-body");
-    const x = innerWidth / 2;
-    const start = row.getBoundingClientRect().left;
+    const bounds = row.getBoundingClientRect();
+    const start = bounds.left;
+    const x = (bounds.left + bounds.right) / 2;
     const original = Object.getOwnPropertyDescriptor(navigator, "vibrate");
     const pulses = [];
     Object.defineProperty(navigator, "vibrate", {
@@ -576,29 +577,39 @@ export async function composerRegressions() {
           clientY,
         }),
       );
+    function touchMove(clientX, clientY) {
+      const event = new Event("touchmove", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "touches", {
+        value: [{ clientX, clientY }],
+      });
+      return body.dispatchEvent(event);
+    }
     try {
       for (const direction of [1, -1]) {
         pointer("pointerdown", x);
-        pointer("pointermove", x + direction * 63);
-        const outline = getComputedStyle(row, "::before").maskImage;
-        pointer("pointermove", x + direction * 64);
+        pointer("pointermove", x + direction * 91);
+        const outline = getComputedStyle(row, "::after").maskImage;
+        const tint = getComputedStyle(row, "::before").backgroundColor;
+        pointer("pointermove", x + direction * 92);
         check(
           row.hasAttribute("data-reply-ready") &&
-            getComputedStyle(row, "::before").maskImage !== outline,
-          "the reply icon fills at the trigger distance",
+            getComputedStyle(row, "::after").maskImage !== outline &&
+            getComputedStyle(row, "::before").backgroundColor !== tint,
+          "the reply badge and glyph fill at the trigger distance",
         );
-        pointer("pointermove", x + direction * 63);
+        pointer("pointermove", x + direction * 91);
         check(
           !row.hasAttribute("data-reply-ready") &&
-            getComputedStyle(row, "::before").maskImage === outline,
+            getComputedStyle(row, "::after").maskImage === outline,
           "the reply icon returns to its outline below the trigger distance",
         );
-        pointer("pointermove", x + direction * 70);
-        const icon = getComputedStyle(row, "::before");
+        pointer("pointermove", x + direction * 104);
+        const icon = getComputedStyle(row, "::after");
         check(
-          Math.abs(row.getBoundingClientRect().left - start - direction * 70) <
+          Math.abs(row.getBoundingClientRect().left - start - direction * 104) <
             1 &&
             icon.opacity === "1" &&
+            Number.parseFloat(icon.maskSize) === 32 &&
             Number.parseFloat(icon.scale) === -direction,
           "the row follows the touch and the reply icon points toward the message",
         );
@@ -606,7 +617,13 @@ export async function composerRegressions() {
           replies === pulses.length && replies === (direction === 1 ? 0 : 1),
           "dragging does not commit before release",
         );
-        pointer("pointerup", x + direction * 70);
+        pointer("pointermove", x + direction * 104, 235);
+        check(
+          row.hasAttribute("data-reply-ready") &&
+            !touchMove(x + direction * 104, 235),
+          "a horizontal reply swipe stays locked through vertical drift",
+        );
+        pointer("pointerup", x + direction * 104, 235);
         check(!row.hasAttribute("data-reply-ready"), "release clears the fill");
         await until(
           () => Math.abs(row.getBoundingClientRect().left - start) < 0.5,
@@ -618,24 +635,46 @@ export async function composerRegressions() {
       );
 
       pointer("pointerdown", x);
-      pointer("pointermove", x + 35);
-      pointer("pointerup", x + 35);
-      pointer("pointerdown", x);
-      pointer("pointermove", x + 75, 190);
-      pointer("pointerup", x + 75, 190);
+      pointer("pointermove", x + 3, 83);
+      pointer("pointermove", x + 19, 94);
+      pointer("pointermove", x + 36, 67);
+      check(
+        !row.hasAttribute("data-reply-swiping"),
+        "small movement and ambiguous diagonals leave the row still",
+      );
+      pointer("pointermove", x + 91, 83);
+      check(
+        row.hasAttribute("data-reply-swiping") &&
+          !row.hasAttribute("data-reply-ready"),
+        "an upward start can still become a horizontal drag without triggering a reply below threshold",
+      );
+      pointer("pointerup", x + 91, 83);
+      for (const [dx, dy] of [
+        [15, -45],
+        [25, 45],
+      ]) {
+        pointer("pointerdown", x);
+        pointer("pointermove", x + dx, 100 + dy);
+        pointer("pointermove", x + 104);
+        check(
+          touchMove(x + 104, 100) && !row.hasAttribute("data-reply-swiping"),
+          "a vertical start never becomes a reply swipe",
+        );
+        pointer("pointerup", x + 104);
+      }
       pointer("pointerdown", 5);
-      pointer("pointermove", 85);
-      pointer("pointerup", 85);
+      pointer("pointermove", 110);
+      pointer("pointerup", 110);
       const link = document.createElement("a");
       link.href = "#swipe-test";
       body.append(link);
       pointer("pointerdown", x, 100, link);
-      pointer("pointermove", x + 75, 100, link);
-      pointer("pointerup", x + 75, 100, link);
+      pointer("pointermove", x + 104, 100, link);
+      pointer("pointerup", x + 104, 100, link);
       pointer("pointerdown", x);
-      pointer("pointermove", x + 80);
-      pointer("pointercancel", x + 80);
-      pointer("pointerup", x + 80);
+      pointer("pointermove", x + 104);
+      pointer("pointercancel", x + 104);
+      pointer("pointerup", x + 104);
       check(
         replies === 2 &&
           pulses.length === 2 &&
@@ -649,9 +688,12 @@ export async function composerRegressions() {
       image.setAttribute("role", "button");
       image.setAttribute("aria-haspopup", "dialog");
       body.append(image);
+      await until(
+        () => Math.abs(row.getBoundingClientRect().left - start) < 0.5,
+      );
       pointer("pointerdown", x, 100, image);
-      pointer("pointermove", x + 75, 100, image);
-      pointer("pointerup", x + 75, 100, image);
+      pointer("pointermove", x + 104, 100, image);
+      pointer("pointerup", x + 104, 100, image);
       const click = new MouseEvent("click", {
         bubbles: true,
         cancelable: true,
@@ -665,6 +707,102 @@ export async function composerRegressions() {
       if (original) Object.defineProperty(navigator, "vibrate", original);
       else delete navigator.vibrate;
     }
+  });
+
+  await test("fast and slow swipes on selective reply quotes reply to the containing message", async () => {
+    const sent = {
+      ...message(2),
+      markdown: true,
+      text: "> [bob](#message-m-1:1:0)\n>\n> Quoted words\n\nMy answer.",
+    };
+    const replies = [];
+    const jumps = [];
+    render(
+      h(ConsoleMessage, {
+        message: sent,
+        self: "alice",
+        date: messageDate(2),
+        grouped: true,
+        canReply: true,
+        canSelectReply: true,
+        onReply: ({ id }) => replies.push(id),
+        onJumpToReply: (target) => jumps.push(target),
+        onExpandedChange() {},
+      }),
+      tests,
+    );
+    const row = tests.querySelector(".chat-message");
+    await until(() => row.querySelector(".reply-quote > span"));
+    const quote = row.querySelector(".reply-quote > span");
+    const x = window.innerWidth / 2;
+    const y = quote.getBoundingClientRect().top + 8;
+    const pointer = (type, dx = 0, dy = 0) =>
+      quote.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          isPrimary: true,
+          pointerId: 1,
+          pointerType: "touch",
+          clientX: x + dx,
+          clientY: y + dy,
+        }),
+      );
+    const clickQuote = () =>
+      quote.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          detail: 1,
+        }),
+      );
+
+    pointer("pointerdown");
+    pointer("pointerup");
+    check(
+      clickQuote() &&
+        jumps.length === 1 &&
+        jumps[0].excerpt.text === "Quoted words",
+      "a tap still jumps to the quoted excerpt",
+    );
+
+    pointer("pointerdown");
+    pointer("pointerup", 104, 7);
+    check(
+      replies.length === 1 &&
+        replies[0] === sent.id &&
+        !clickQuote() &&
+        jumps.length === 1,
+      "a fast flick that crosses the threshold on release replies once and suppresses the quote jump",
+    );
+
+    pointer("pointerdown");
+    pointer("pointermove", -45, 4);
+    check(
+      row.hasAttribute("data-reply-swiping") &&
+        !row.hasAttribute("data-reply-ready"),
+      "a slower swipe reveals the row action before the threshold",
+    );
+    pointer("pointermove", -104, 8);
+    check(
+      row.hasAttribute("data-reply-ready"),
+      "the quote can arm the swipe-to-reply action",
+    );
+    pointer("pointerup", -104, 8);
+    check(
+      replies.length === 2 &&
+        replies[1] === sent.id &&
+        !clickQuote() &&
+        jumps.length === 1,
+      "a slower swipe replies to the containing message and skips the quote jump",
+    );
+
+    pointer("pointerdown");
+    pointer("pointermove", 8, 41);
+    pointer("pointerup", 104, 41);
+    check(
+      replies.length === 2 && !row.hasAttribute("data-reply-swiping"),
+      "a scroll starting on the quote cannot later become a reply",
+    );
   });
 
   for (const view of ["team", "@command", "@direct:bob"]) {
