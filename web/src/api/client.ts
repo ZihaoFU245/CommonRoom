@@ -342,6 +342,11 @@ export const api = {
       values: {},
       pin_contact: username,
     }),
+  movePin: (id: string, neighbor: string, direction: "up" | "down") =>
+    request("preferences", isPreferences, {
+      values: {},
+      move_pin: { id, neighbor, direction },
+    }),
   resetNotificationFilters: () =>
     request("preferences", isPreferences, {
       values: {},

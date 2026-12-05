@@ -14,11 +14,18 @@ import {
   conversationPreview,
 } from "../features/conversation/conversationList.ts";
 import { messageDate } from "../features/conversation/messages.ts";
+import { focusControl } from "../features/preferences/inputFocus.ts";
 import { useSettingsMotion as useConversationListMotion } from "../hooks/useSettingsMotion.ts";
 import type { useChatListPreferences } from "../hooks/useChatListPreferences.ts";
 import { useChatRowMenu } from "../hooks/useChatRowMenu.ts";
 import { useShortChatScroll } from "../hooks/useShortChatScroll.ts";
-import { useId, useMemo, useState } from "preact/hooks";
+import {
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "preact/hooks";
 
 const relativeDate = new Intl.RelativeTimeFormat(undefined, {
   numeric: "auto",
@@ -75,17 +82,16 @@ export function Sidebar({
   notifications,
   logout,
 }: Props) {
-  const conversations = useMemo(() => {
-    const pinPosition = (view: string) =>
-      preferences.pinPosition(view) ?? Number.MAX_SAFE_INTEGER;
-    return conversationList(
-      state.rooms,
-      peers,
-      state.unread,
-      state.display_names,
-      preferences.isMarkedUnread,
-    ).sort((a, b) => pinPosition(a.view) - pinPosition(b.view));
-  }, [state.rooms, peers, state.unread, state.display_names, preferences]);
+  const conversations = useMemo(
+    () =>
+      conversationList(
+        state.rooms,
+        peers,
+        state.unread,
+        state.display_names,
+      ).sort((a, b) => preferences.comparePins(a.view, b.view)),
+    [state.rooms, peers, state.unread, state.display_names, preferences],
+  );
   const activity = useMemo(
     () =>
       mobile
@@ -121,28 +127,70 @@ export function Sidebar({
   const yesterdayKey = messageDate(today.getTime() / 1000).key;
   const list = useConversationListMotion<HTMLOListElement>();
   const chatMenu = useChatRowMenu(mobile, active);
+  const { menu, close: closeMenu, trigger: menuTrigger } = chatMenu;
   const menuId = useId();
-  const menuView =
-    active &&
-    chatMenu.menu &&
-    conversations.some(({ view }) => view === chatMenu.menu?.view)
-      ? chatMenu.menu.view
+  const menuRow = menu
+    ? conversations.findIndex(({ view }) => view === menu.view)
+    : -1;
+  const menuView = active && menuRow >= 0 ? menu?.view : undefined;
+  const previousMenu = useRef<{
+    menu: NonNullable<typeof menu>;
+    row: number;
+    hasHeading: boolean;
+  }>();
+  useLayoutEffect(() => {
+    const previous = previousMenu.current;
+    previousMenu.current = menu
+      ? { menu, row: menuRow, hasHeading: showPinnedHeading }
       : undefined;
-  const pinned =
-    menuView !== undefined && preferences.pinPosition(menuView) !== undefined;
+    if (
+      !menu ||
+      previous?.menu !== menu ||
+      (previous.row === menuRow && previous.hasHeading === showPinnedHeading)
+    )
+      return;
+    // The menu opens at a point in the viewport. Close it if its row moves.
+    if (menuRow >= 0 && menu.position.keyboard)
+      focusControl(menuTrigger.current, { preventScroll: true });
+    closeMenu();
+  }, [menu, menuRow, showPinnedHeading, closeMenu, menuTrigger]);
+  const pinnedChats = conversations.filter(
+    ({ view }) => preferences.pinPosition(view) !== undefined,
+  );
+  const pinIndex = pinnedChats.findIndex(({ view }) => view === menuView);
+  const pinned = pinIndex >= 0;
   const marked = menuView !== undefined && preferences.isMarkedUnread(menuView);
   const menuUnread = Boolean(menuView && state.unread[menuView]?.count);
-  const [readStatus, setReadStatus] = useState<{
+  const [actionStatus, setActionStatus] = useState<{
     text: string;
     error?: true;
   }>();
+  const [movingPin, setMovingPin] = useState(false);
+  function runPinMove(
+    view: string,
+    neighbor: string,
+    direction: "up" | "down",
+  ) {
+    setMovingPin(true);
+    setActionStatus(undefined);
+    void preferences.movePin(view, neighbor, direction).then(
+      () => {
+        setMovingPin(false);
+        setActionStatus({ text: `Pinned chat moved ${direction}.` });
+      },
+      (error: unknown) => {
+        setMovingPin(false);
+        setActionStatus({ text: errorMessage(error), error: true });
+      },
+    );
+  }
   function runReadAction(view: string, read: boolean) {
     if (read) {
-      setReadStatus(undefined);
+      setActionStatus(undefined);
       void markRead(view).then(
-        () => setReadStatus({ text: "Chat marked as read." }),
+        () => setActionStatus({ text: "Chat marked as read." }),
         (error: unknown) =>
-          setReadStatus({
+          setActionStatus({
             text: errorMessage(error),
             error: true,
           }),
@@ -152,7 +200,7 @@ export function Sidebar({
       !preferences.isMarkedUnread(view)
     ) {
       preferences.change("unread", view, true);
-      setReadStatus({ text: "Chat marked as unread." });
+      setActionStatus({ text: "Chat marked as unread." });
     }
   }
   const shortScroll = useShortChatScroll(
@@ -357,18 +405,18 @@ export function Sidebar({
       </nav>
       <p
         role="status"
-        class={readStatus?.error ? "no-rooms" : "visually-hidden"}
+        class={actionStatus?.error ? "no-rooms" : "visually-hidden"}
       >
-        {readStatus?.text}
+        {actionStatus?.text}
       </p>
-      {menuView && chatMenu.menu && (
+      {menuView && menu && (
         <MessageActionMenu
           className={mobile ? "" : "chat-action-menu"}
           id={menuId}
           label="Chat actions"
-          position={chatMenu.menu.position}
-          trigger={chatMenu.trigger}
-          onClose={chatMenu.close}
+          position={menu.position}
+          trigger={menuTrigger}
+          onClose={closeMenu}
           actions={[
             {
               label: pinned ? "Remove from pinned" : "Pin Chat",
@@ -377,6 +425,27 @@ export function Sidebar({
               disabled: false,
               run: () => preferences.change("pinned", menuView, !pinned),
             },
+            ...(pinned
+              ? (["up", "down"] as const).map((direction) => {
+                  const label = direction === "up" ? "Move up" : "Move down";
+                  const neighbor =
+                    pinnedChats[pinIndex + (direction === "up" ? -1 : 1)]?.view;
+                  return {
+                    label,
+                    accessibleLabel: label,
+                    icon: <ChatActionIcon kind={direction} />,
+                    disabled:
+                      movingPin ||
+                      neighbor === undefined ||
+                      !preferences.pinIsSaved(menuView) ||
+                      !preferences.pinIsSaved(neighbor),
+                    run: () => {
+                      if (neighbor !== undefined)
+                        runPinMove(menuView, neighbor, direction);
+                    },
+                  };
+                })
+              : []),
             {
               label: "Mark as read",
               accessibleLabel: "Mark as read",

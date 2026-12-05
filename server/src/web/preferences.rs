@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine::preferences::PinDirection;
 use axum::{extract::State, http::HeaderMap};
 use std::collections::BTreeMap;
 
@@ -12,6 +13,16 @@ pub(crate) struct Input {
     reset_notification_filters: bool,
     #[serde(default)]
     pin_contact: Option<String>,
+    #[serde(default)]
+    move_pin: Option<PinMove>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinMove {
+    id: String,
+    neighbor: String,
+    direction: PinDirection,
 }
 
 pub(crate) async fn set(
@@ -20,14 +31,13 @@ pub(crate) async fn set(
     Json(input): Json<Input>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     security::check_origin(&app, &headers)?;
-    if (input.reset_notification_filters || input.pin_contact.is_some())
-        && (input.initialize
-            || !input.values.is_empty()
-            || (input.reset_notification_filters && input.pin_contact.is_some()))
-    {
+    let actions = usize::from(input.reset_notification_filters)
+        + usize::from(input.pin_contact.is_some())
+        + usize::from(input.move_pin.is_some());
+    if actions > 1 || (actions == 1 && (input.initialize || !input.values.is_empty())) {
         return Err(error(
             StatusCode::BAD_REQUEST,
-            "Update notification filters or contact pins in a separate request.",
+            "Update notification filters or pins in a separate request.",
         ));
     }
     let permit = app.io_permit()?;
@@ -40,6 +50,9 @@ pub(crate) async fn set(
                 media::verify_identity(&identity, engine)?;
                 if let Some(peer) = input.pin_contact {
                     return Ok(engine.prepare_contact_pin(&identity.user, &peer)?);
+                }
+                if let Some(action) = input.move_pin {
+                    return Ok(engine.prepare_pin_move(&identity.user, &action.id, &action.neighbor, action.direction)?);
                 }
                 let values = if input.reset_notification_filters {
                     engine.preferences(&identity.user).into_keys()

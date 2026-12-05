@@ -335,13 +335,15 @@ matching again. Filter dropdowns use viewport-positioned overlays so they can
 extend beyond a small dialog without clipping, with keyboard and reduced-motion
 support. Browser Back and Forward restore the
 chat, info page, and settings subpages.
-Rooms and private chats share one list. Chats with unread messages appear
-first below any pinned chats, ordered by their latest message sequence.
-Pins sync across devices through private account metadata, retaining their order
-and stable conversation identities. Existing local pins import on login without
-overwriting server choices; manual unread marks remain local to the browser.
-The remaining rooms and private chats share one alphabetical order by displayed name.
-Chats without messages follow the same alphabetical order.
+Rooms and private chats share one list. Below the pinned chats, the latest sent
+or received message determines the order. Chats with no messages appear last in
+alphabetical order by displayed name. Read and unread actions update the badge
+without moving the chat.
+Choose Move up or Move down from a pinned chat's chevron menu (long-press the
+chat on mobile) to move it one position within the pinned group. Pins and their
+order sync across devices through private account metadata with stable conversation
+identities. Existing local pins import on login without overwriting server choices.
+Manual unread marks remain local to the browser.
 On mobile, a short chat list follows a downward swipe and settles back on
 release. Longer lists scroll natively, and reduced motion disables the effect.
 On narrow screens the Chats list uses taller rows with avatars on the left.

@@ -3,6 +3,13 @@ use super::*;
 
 pub(crate) const PREFIX: &str = "preferences.";
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PinDirection {
+    Up,
+    Down,
+}
+
 pub(crate) fn validate(key: &str, value: &str) -> Result<(), EngineError> {
     if pin_id(key).is_some() {
         return if value == "false"
@@ -119,6 +126,84 @@ pub(super) fn metadata_full(entries: &BTreeMap<String, String>, key: &str) -> bo
 }
 
 impl Engine {
+    fn can_read_preference_conversation(&self, user: &str, id: &str) -> bool {
+        use authorization::{Action, Scope};
+        let scope = self
+            .data
+            .rooms
+            .values()
+            .find(|room| room.id == id)
+            .map(|_| Scope::Room(id.to_owned()))
+            .or_else(|| {
+                self.data
+                    .private
+                    .iter()
+                    .find(|(key, chat)| chat.id == id && helpers::private_peer(key, user).is_some())
+                    .map(|_| Scope::Private(id.to_owned()))
+            });
+        scope.is_some_and(|scope| self.allows(Some(user), &scope, Action::Read))
+    }
+
+    pub(crate) fn prepare_pin_move(
+        &mut self,
+        user: &str,
+        id: &str,
+        neighbor: &str,
+        direction: PinDirection,
+    ) -> Result<Option<metadata_write::PendingMetadata>, EngineError> {
+        if !self.active(user)
+            || !self.can_read_preference_conversation(user, id)
+            || !self.can_read_preference_conversation(user, neighbor)
+        {
+            return Err(EngineError::Forbidden("Conversation unavailable.".into()));
+        }
+        let values = self.preferences(user);
+        let mut pins: Vec<_> = values
+            .iter()
+            .filter_map(|(key, value)| Some((value.parse::<u64>().ok()?, pin_id(key)?)))
+            .collect();
+        pins.sort_unstable();
+        let changed =
+            || EngineError::Conflict("Pinned chats changed. Try moving the chat again.".into());
+        let from = pins
+            .iter()
+            .position(|&(_, pin)| pin == id)
+            .ok_or_else(changed)?;
+        let to = pins
+            .iter()
+            .position(|&(_, pin)| pin == neighbor)
+            .ok_or_else(changed)?;
+        let moving_up = matches!(direction, PinDirection::Up);
+        if from == to || (from > to) != moving_up {
+            // A retry after a successful move should leave the resulting order alone.
+            return Ok(None);
+        }
+        if pins[from.min(to) + 1..from.max(to)]
+            .iter()
+            .any(|&(_, pin)| self.can_read_preference_conversation(user, pin))
+        {
+            return Err(changed());
+        }
+        pins.swap(from, to);
+        // Reassign ranks in one commit, including any pins with duplicate ranks.
+        // Pins for inaccessible chats stay recorded with their stable identities.
+        let before = MetadataChange::accounts(&self.data, [user.to_owned()], false);
+        let result = (|| {
+            let account = self
+                .data
+                .users
+                .get_mut(user)
+                .ok_or("Account unavailable.")?;
+            let root = account.metadata.entry("@global".into()).or_default();
+            for (position, (_, pin)) in pins.into_iter().enumerate() {
+                root.insert(format!("{PREFIX}pinned.{pin}"), position.to_string());
+            }
+            self.capture_metadata(&before, vec![]).map(Some)
+        })();
+        before.restore(&mut self.data);
+        result
+    }
+
     pub(crate) fn preference_sync(&self) -> SyncVersion {
         SyncVersion {
             instance: self.instance.clone(),
@@ -170,26 +255,9 @@ impl Engine {
             if let Some(id) = notification_id(key)
                 .or_else(|| pin_id(key).filter(|_| value.as_deref().is_some_and(|v| v != "false")))
                 .filter(|_| value.is_some())
+                && !self.can_read_preference_conversation(user, id)
             {
-                use authorization::{Action, Scope};
-                let scope = self
-                    .data
-                    .rooms
-                    .values()
-                    .find(|room| room.id == id)
-                    .map(|_| Scope::Room(id.to_owned()))
-                    .or_else(|| {
-                        self.data
-                            .private
-                            .iter()
-                            .find(|(key, chat)| {
-                                chat.id == id && helpers::private_peer(key, user).is_some()
-                            })
-                            .map(|_| Scope::Private(id.to_owned()))
-                    });
-                if !scope.is_some_and(|scope| self.allows(Some(user), &scope, Action::Read)) {
-                    return Err(EngineError::Forbidden("Conversation unavailable.".into()));
-                }
+                return Err(EngineError::Forbidden("Conversation unavailable.".into()));
             }
         }
         let before = MetadataChange::accounts(&self.data, [user.to_owned()], false);

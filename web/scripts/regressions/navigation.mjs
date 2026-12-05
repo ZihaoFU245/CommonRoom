@@ -27,6 +27,7 @@ import {
   deferred,
   test,
   empty,
+  message,
   dismissDialogBackdrop,
 } from "./harness.mjs";
 
@@ -228,6 +229,7 @@ export async function navigationRegressions() {
   });
 
   await test("account pins follow remote updates and retain stable identities across renames", async () => {
+    const movePin = api.movePin;
     let revision = 0;
     let values = {};
     const save = async (patch, initialize) => {
@@ -238,6 +240,21 @@ export async function navigationRegressions() {
         values: { ...values },
         sync: { instance: "pin-fixture", revision: ++revision },
       };
+    };
+    api.movePin = async (id, neighbor, direction) => {
+      check(
+        id === "stable-private" &&
+          neighbor === "stable-room" &&
+          direction === "up",
+        "cloud reordering sends the stable IDs and requested direction",
+      );
+      return save(
+        {
+          "pinned.stable-private": values["pinned.stable-room"],
+          "pinned.stable-room": values["pinned.stable-private"],
+        },
+        false,
+      );
     };
     await connectPreferences("pin-sync-fixture", save);
     let preferences;
@@ -263,6 +280,10 @@ export async function navigationRegressions() {
         "rapid pin actions retain order",
       );
       await flushPreferences();
+      await preferences.movePin("@bob", "old", "up");
+      await until(() => preferences.comparePins("@bob", "old") < 0);
+      render(null, tests);
+      await connectPreferences("pin-sync-fixture", save);
       render(
         h(Probe, {
           snapshot: { ...state, rooms: [{ ...state.rooms[0], name: "new" }] },
@@ -271,8 +292,9 @@ export async function navigationRegressions() {
       );
       await until(() => preferences.pinPosition("new") !== undefined);
       check(
-        preferences.pinPosition("old") === undefined,
-        "rename keeps only the stable conversation pin",
+        preferences.pinPosition("old") === undefined &&
+          preferences.comparePins("@bob", "new") < 0,
+        "pin order survives a new session and a renamed room",
       );
       receivePreferences(await save({ "pinned.stable-room": "false" }, false));
       await until(() => preferences.pinPosition("new") === undefined);
@@ -293,6 +315,7 @@ export async function navigationRegressions() {
     } finally {
       render(null, tests);
       disconnectPreferences();
+      api.movePin = movePin;
     }
   });
   await test("keyboard viewport pan keeps the sidebar anchored and the composer visible", async () => {
@@ -789,7 +812,12 @@ export async function navigationRegressions() {
           "an outside tap clears the mobile chat highlight",
         );
       }
-      (await open("beta", "Pin Chat", true)).click();
+      const pinBeta = await open("beta", "Pin Chat", true);
+      check(
+        !menuAction("Move up") && !menuAction("Move down"),
+        "only pinned chats offer reordering",
+      );
+      pinBeta.click();
       await until(() => tests.querySelector(".pinned-chats-heading"));
       check(
         rows()[0] === findRow("beta"),
@@ -806,17 +834,89 @@ export async function navigationRegressions() {
         findRow("gamma").querySelector(".unread-badge")?.textContent === "2",
         "existing numeric unread badges retain their count",
       );
+      (await open("alpha", "Pin Chat")).click();
+      await until(() => rows()[1] === findRow("alpha"));
+      const alphaActions = findRow("alpha").querySelector(".chat-row-more");
+      if (alphaActions) {
+        alphaActions.focus();
+        alphaActions.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+        );
+        await until(
+          () => document.activeElement === menuAction("Remove from pinned"),
+        );
+      } else {
+        await open("alpha", "Move up");
+      }
+      check(
+        !menuAction("Move up").disabled && menuAction("Move down").disabled,
+        "the last pin can only move up",
+      );
+      menuAction("Move up").click();
+      await until(() => rows()[0] === findRow("alpha"));
+      if (alphaActions)
+        check(
+          document.activeElement === alphaActions,
+          "a keyboard move keeps focus on the moved chat's chevron",
+        );
       render(null, tests);
       mount();
       await until(() => tests.querySelector(".pinned-chats-heading"));
       await sleep(100);
+      check(
+        rows()[0] === findRow("alpha"),
+        "local reordering survives remount",
+      );
+      await open("alpha", "Move down");
+      check(
+        menuAction("Move up").disabled && !menuAction("Move down").disabled,
+        "the first pin can only move down",
+      );
+      menuAction("Move down").click();
+      await until(() => rows()[0] === findRow("beta"));
+      (await open("alpha", "Remove from pinned")).click();
+      await until(() => !findRow("alpha").hasAttribute("data-pinned"));
       (await open("beta", "Remove from pinned")).click();
       await until(() => !tests.querySelector(".pinned-chats-heading"));
       check(
         rows()[0] === findRow("gamma") &&
           getComputedStyle(findRow("gamma"), "::before").blockSize !== "1px",
-        "unpinning restores ordinary unread priority",
+        "unpinning restores latest-message order",
       );
+      const betaActions = findRow("beta").querySelector(".chat-row-more");
+      if (betaActions) {
+        betaActions.focus();
+        betaActions.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+        );
+        await until(() => document.activeElement === menuAction("Pin Chat"));
+      } else {
+        await open("beta", "Pin Chat");
+      }
+      await until(() => socket?.onmessage);
+      socket.onmessage({
+        data: JSON.stringify({
+          kind: "conversation",
+          view: "beta",
+          id: "beta",
+          messages: [message(7)],
+          unread: { count: 0, first: null, oldest: 7, through: 7, revision: 1 },
+        }),
+      });
+      await until(() => rows()[0] === findRow("beta"));
+      await until(
+        () =>
+          !menuAction("Pin Chat") &&
+          !findRow("beta").hasAttribute("data-menu-open"),
+        () => "live activity should dismiss the moved chat's menu",
+      );
+      if (betaActions) {
+        check(
+          document.activeElement === betaActions,
+          "a live reorder returns keyboard focus to the moved chat's chevron",
+        );
+        betaActions.blur();
+      }
       await open("beta", "Pin Chat");
       menuAction("Mark as unread").click();
       await until(() => findRow("beta").querySelector(".chat-unread-dot"));
@@ -1134,13 +1234,8 @@ export async function navigationRegressions() {
       await swipe("beta", -55, 118, true);
       await until(() => dot("beta"));
       check(
-        reorderOffsets
-          .get("gamma,alpha,beta")
-          ?.every((offset) => offset === 64) &&
-          reorderOffsets
-            .get("beta,gamma,alpha")
-            ?.every((offset) => offset === 64),
-        "marking a chat read and then unread keeps each swipe track centered on reorder",
+        reorderOffsets.size === 0,
+        "marking a chat read and then unread leaves its position unchanged",
       );
       await selectRead("beta");
       await until(() => !dot("beta"));
@@ -1171,6 +1266,33 @@ export async function navigationRegressions() {
             ["gamma", 6],
           ]) && !location.hash,
         "the long-press action clears a manual mark or acknowledges real unread messages",
+      );
+      const append = (view, from, sequence, count) => {
+        socket.onmessage({
+          data: JSON.stringify({
+            kind: "conversation",
+            view,
+            id: view,
+            messages: [{ ...message(sequence), from }],
+            unread: {
+              count,
+              first: count ? sequence : null,
+              through: sequence,
+              oldest: sequence,
+              revision: 2,
+            },
+          }),
+        });
+      };
+      append("alpha", "bob", 7, 1);
+      await until(() => reorderOffsets.get("alpha,beta,gamma"));
+      append("gamma", "alice", 8, 0);
+      await until(() => reorderOffsets.get("gamma,alpha,beta"));
+      check(
+        ["alpha,beta,gamma", "gamma,alpha,beta"].every((order) =>
+          reorderOffsets.get(order).every((offset) => offset === 64),
+        ),
+        "incoming and own messages move the chat to the top with centered swipe tracks",
       );
     } finally {
       reorder.disconnect();

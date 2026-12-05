@@ -13,13 +13,12 @@ const chatNames = new Intl.Collator(undefined, {
   numeric: true,
 });
 
-/** Unread chats lead by latest activity. Other chats sort by displayed name. */
+/** Chats with messages lead by recency, then empty chats sort by name. */
 export function conversationList(
   rooms: readonly { name: string; avatar?: string }[],
   peers: readonly string[],
   unread: Readonly<Record<string, Unread>>,
   displayNames?: Readonly<Record<string, string>>,
-  markedUnread?: (view: string) => boolean,
 ): ConversationEntry[] {
   const entries: ConversationEntry[] = [
     ...rooms.map(({ name, avatar }) => ({
@@ -34,19 +33,13 @@ export function conversationList(
       name,
     })),
   ];
-  const unreadActivity = (view: string) => {
-    const status = unread[view];
-    return status?.count || markedUnread?.(view)
-      ? (status?.through ?? 0) + 1
-      : 0;
-  };
   const label = ({ kind, name }: ConversationEntry) =>
     kind === "direct" && displayNames && Object.hasOwn(displayNames, name)
       ? (displayNames[name] ?? name)
       : name;
   return entries.sort(
     (a, b) =>
-      unreadActivity(b.view) - unreadActivity(a.view) ||
+      (unread[b.view]?.through ?? 0) - (unread[a.view]?.through ?? 0) ||
       chatNames.compare(label(a), label(b)) ||
       a.view.localeCompare(b.view),
   );

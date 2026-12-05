@@ -6,12 +6,15 @@ import {
   useState,
 } from "preact/hooks";
 import { readStorageJson, writeStorage } from "../api/browserStorage.ts";
+import { api } from "../api/client.ts";
 import type { Snapshot } from "../api/protocol.ts";
 import { chatListStorageKey } from "../features/preferences/chatPins.ts";
 import {
   changePreference,
   currentPreferences,
   preferenceValue,
+  saveAccountPreferences,
+  savedPreferences,
   subscribePreferences,
 } from "../features/preferences/account.ts";
 import { useEvent } from "./useEvent.ts";
@@ -61,6 +64,16 @@ export function useChatListPreferences(state: Snapshot) {
     },
     [ids],
   );
+  function localPreferences() {
+    return volatile.current?.key === key ? volatile.current.value : load(key);
+  }
+  function saveLocalPreferences(value: Preferences) {
+    const next = { key, value };
+    volatile.current = writeStorage(key, JSON.stringify(value))
+      ? undefined
+      : next;
+    setStored(next);
+  }
   const change = useEvent((flag: Flag, view: string, enable: boolean) => {
     if (flag === "pinned" && state.preferences !== undefined) {
       const id = ids.get(view);
@@ -83,25 +96,50 @@ export function useChatListPreferences(state: Snapshot) {
       );
       return;
     }
-    const current =
-      volatile.current?.key === key ? volatile.current.value : load(key);
+    const current = localPreferences();
     const id = identity(view);
     const items = current[flag];
     if (enable === (items.includes(id) || items.includes(view))) return;
-    const next = {
-      key,
-      value: {
-        ...current,
-        [flag]: enable
-          ? [...items, id]
-          : items.filter((item) => item !== id && item !== view),
-      },
-    };
-    volatile.current = writeStorage(key, JSON.stringify(next.value))
-      ? undefined
-      : next;
-    setStored(next);
+    saveLocalPreferences({
+      ...current,
+      [flag]: enable
+        ? [...items, id]
+        : items.filter((item) => item !== id && item !== view),
+    });
   });
+  const movePin = useEvent(
+    async (view: string, neighbor: string, direction: "up" | "down") => {
+      if (state.preferences !== undefined) {
+        const id = ids.get(view);
+        const neighborId = ids.get(neighbor);
+        if (!id || !neighborId) return;
+        await saveAccountPreferences(() =>
+          api.movePin(id, neighborId, direction),
+        );
+        return;
+      }
+      const current = localPreferences();
+      const pinned = [...current.pinned];
+      const index = (name: string) => {
+        const stable = pinned.lastIndexOf(identity(name));
+        return stable >= 0 ? stable : pinned.lastIndexOf(name);
+      };
+      const from = index(view);
+      const to = index(neighbor);
+      const chat = pinned[from];
+      const adjacent = pinned[to];
+      if (
+        chat === undefined ||
+        adjacent === undefined ||
+        from === to ||
+        from > to !== (direction === "up")
+      )
+        return;
+      pinned[from] = adjacent;
+      pinned[to] = chat;
+      saveLocalPreferences({ ...current, pinned });
+    },
+  );
   const clearUnread = useEvent((view: string) => change("unread", view, false));
   useEffect(() => {
     const sync = (event: StorageEvent) => {
@@ -128,12 +166,40 @@ export function useChatListPreferences(state: Snapshot) {
             }),
           );
     const unread = new Set(value.unread);
+    const pinPosition = (view: string) =>
+      pins.get(identity(view)) ?? pins.get(view);
+    const saved = savedPreferences(state.preferences);
     return {
-      pinPosition: (view: string) => pins.get(identity(view)) ?? pins.get(view),
+      pinPosition,
+      pinIsSaved: (view: string) => {
+        if (state.preferences === undefined) return true;
+        const id = ids.get(view);
+        const rank = id && saved[`pinned.${id}`];
+        return Boolean(rank && rank !== "false");
+      },
+      comparePins: (left: string, right: string) => {
+        const a = pinPosition(left);
+        const b = pinPosition(right);
+        if (a === undefined) return b === undefined ? 0 : 1;
+        if (b === undefined) return -1;
+        const leftId = identity(left);
+        const rightId = identity(right);
+        return a - b || (leftId < rightId ? -1 : leftId > rightId ? 1 : 0);
+      },
       isMarkedUnread: (view: string) =>
         unread.has(identity(view)) || unread.has(view),
       change,
+      movePin,
       clearUnread,
     };
-  }, [value, cloud, state.preferences, identity, change, clearUnread]);
+  }, [
+    value,
+    cloud,
+    state.preferences,
+    ids,
+    identity,
+    change,
+    movePin,
+    clearUnread,
+  ]);
 }

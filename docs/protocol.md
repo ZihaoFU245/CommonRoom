@@ -17,7 +17,7 @@ All paths are relative to the configured `base_url`. Nginx serves web assets and
 | `GET /api/history?view=...` | View + sequence cursors/range + limit | `{view,messages,revision,has_before,has_after,name_colors}` |
 | `POST /api/read` | `{view,through}` | `{ok:true}`; targeted read update if cursor advanced |
 | `POST /api/displayname` | `{value:string|null,room?:string|null}` | `{ok:true,sync}`; self only; omit room for global default; stable room ID requires own/any displayname permission |
-| `POST /api/preferences` | `{values:{key:string|null},initialize?:boolean,reset_notification_filters?:boolean,pin_contact?:string}` | `{values,sync}`; validated own-account settings; initialization fills only absent keys, normal updates patch/unset; reset requires empty values and clears account filter overrides and bot-filter preferences; private metadata notice after commit |
+| `POST /api/preferences` | `{values:{key:string|null},initialize?:boolean,reset_notification_filters?:boolean,pin_contact?:string,move_pin?:{id,neighbor,direction}}` | `{values,sync}`; validated own-account settings; initialization fills only absent keys, normal updates patch/unset; reset requires empty values and clears account filter overrides and bot-filter preferences; private metadata notice after commit |
 | `GET /api/notifications/push` | — | `{public_key:string|null,installed:boolean,subscription_id:string|null}` for the current browser session |
 | `POST /api/notifications/push` | `{subscription:{endpoint,keys:{p256dh,auth},scope?}|null,account_id?}` | `{ok:true}`; attach or remove the current browser session's Web Push subscription. When supplied, `account_id` must match the signed-in account. |
 | `POST /api/color` | `{color,room?}` (palette name or `null`; stable room ID or `null` for `@global`) | `{ok:true}`; own account only; root needs no color grant, room requires `w:account.color.own` or `w:account.color.any`; metadata notice on change |
@@ -840,8 +840,12 @@ whether to display a live frame.
 
 `pinned.<stable conversation ID>` stores pin order as a nonnegative safe integer
 string, or `false` for an explicit unpin. New pins require conversation read access;
-unpinning remains possible after access is lost. Each update patches one key,
-with the existing same-account publication and retry behavior. See
+unpinning remains possible after access is lost. Equal ranks sort by stable
+conversation ID. `{"values":{},"move_pin":{"id":"…","neighbor":"…","direction":"up"}}`
+moves an existing pin one position among readable pinned conversations. Use
+`"down"` to move it the other way. Both IDs must be pinned and readable, and the
+server checks for changes to the requested neighbors before saving the order in
+one update. Repeating an already-applied move leaves the order as saved. See
 [Data](data.md#user-preferences) for migration and bounds.
 
 Browser snapshots include `preferences`, a string map of the viewer's explicit

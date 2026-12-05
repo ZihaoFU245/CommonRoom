@@ -294,9 +294,10 @@ Pinned chats use private root preferences `pinned.<stable conversation ID>`.
 A nonnegative safe integer records pin order; `false` records an explicit unpin.
 Writes to pin a chat require current read access. Up to 2,048 pin entries are
 retained per account, independently of notification settings and ordinary metadata.
-Pin updates patch only the affected conversation and sync through the existing
-same-account snapshots. Stable IDs preserve pins across renames and prevent name
-reuse from inheriting a pin. No database migration is needed.
+Pinning and unpinning patch the affected conversation. A reorder saves the new
+pin ranks together. Both sync through the existing same-account snapshots.
+Stable IDs preserve pins across renames and prevent name reuse from inheriting a
+pin. No database migration is needed.
 On login, visible browser-local pins are imported in their existing order using
 fill-missing initialization, in bounded batches. Established server entries win,
 including explicit unpins, so stale local pins cannot restore them. Unavailable

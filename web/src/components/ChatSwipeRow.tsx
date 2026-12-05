@@ -7,7 +7,11 @@ const swipeWidth = 64;
 const commitDistance = 48;
 type SwipeAction = "read" | "unread";
 
-export function ChatActionIcon({ kind }: { kind: "pin" | "read" | "unread" }) {
+export function ChatActionIcon({
+  kind,
+}: {
+  kind: "pin" | "read" | "unread" | "up" | "down";
+}) {
   return (
     <svg class="chat-action-icon" viewBox="0 0 24 24" aria-hidden="true">
       {kind === "pin" ? (
@@ -18,8 +22,12 @@ export function ChatActionIcon({ kind }: { kind: "pin" | "read" | "unread" }) {
           <circle class="chat-action-shape" cx="20" cy="6" r="2.5" />
           <path class="chat-read-lines" d="M8.5 11h8M8.5 15h5" />
         </>
-      ) : (
+      ) : kind === "unread" ? (
         <circle class="chat-action-shape" cx="12" cy="12" r="5" />
+      ) : (
+        <path
+          d={kind === "up" ? "M12 19V5m-6 6 6-6 6 6" : "M12 5v14m-6-6 6 6 6-6"}
+        />
       )}
     </svg>
   );

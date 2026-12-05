@@ -394,6 +394,102 @@ async fn pinned_chats_are_private_validated_durable_and_keep_unpin_tombstones() 
 }
 
 #[tokio::test]
+async fn moving_pins_saves_one_private_order_and_handles_stale_or_tied_ranks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.db");
+    let app = app(Engine::open(&path).unwrap());
+    let mut ids = {
+        let mut engine = app.engine().unwrap();
+        let mut ids = Vec::new();
+        for name in ["one", "two", "three"] {
+            engine
+                .execute(None, None, &format!("/room new {name}"))
+                .unwrap();
+            engine
+                .execute(None, None, &format!("/room add bob #{name}"))
+                .unwrap();
+            ids.push(engine.data.rooms[name].id.clone());
+        }
+        ids
+    };
+    ids.sort();
+    let (a, b, c) = (&ids[0], &ids[1], &ids[2]);
+    let (key_a, key_b, key_c) = (
+        format!("pinned.{a}"),
+        format!("pinned.{b}"),
+        format!("pinned.{c}"),
+    );
+    let seeded = write(
+        &app,
+        "bob",
+        json!({(&key_a):"7", (&key_b):"7", (&key_c):"8", "theme":"dark"}),
+        false,
+    )
+    .await;
+    assert_eq!(seeded.0, StatusCode::OK);
+    let move_b = json!({"values":{},"move_pin":{"id":b,"neighbor":a,"direction":"up"}});
+    let mut notices = app.changes.subscribe();
+    let (code, response) = request(&app, "bob", "POST", "/api/preferences", move_b.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{response}");
+    let expected = json!({(&key_b):"0", (&key_a):"1", (&key_c):"2", "theme":"dark"});
+    assert_eq!(response["values"], expected);
+    let Change::Metadata(notice) = notices.try_recv().unwrap() else {
+        panic!("missing metadata notice");
+    };
+    {
+        let engine = app.engine_read().unwrap();
+        assert!(notice.targets(engine.account_id("bob").unwrap()));
+        assert!(!notice.targets(engine.account_id("alice").unwrap()));
+        assert_eq!(json!(engine.snapshot("bob").unwrap().preferences), expected);
+    }
+    let retry = request(&app, "bob", "POST", "/api/preferences", move_b).await;
+    assert_eq!(retry.0, StatusCode::OK);
+    assert_eq!(retry.1, response);
+    assert!(notices.try_recv().is_err());
+    let stale = request(
+        &app,
+        "bob",
+        "POST",
+        "/api/preferences",
+        json!({"values":{},"move_pin":{"id":b,"neighbor":c,"direction":"down"}}),
+    )
+    .await;
+    assert_eq!(stale.0, StatusCode::CONFLICT);
+    let moved_down = request(
+        &app,
+        "bob",
+        "POST",
+        "/api/preferences",
+        json!({"values":{},"move_pin":{"id":a,"neighbor":c,"direction":"down"}}),
+    )
+    .await;
+    assert_eq!(moved_down.0, StatusCode::OK);
+    assert_eq!(
+        moved_down.1["values"],
+        json!({(&key_b):"0", (&key_c):"1", (&key_a):"2", "theme":"dark"})
+    );
+    assert_eq!(
+        write(&app, "bob", json!({(&key_b):"false"}), false).await.0,
+        StatusCode::OK
+    );
+    let unpinned = request(
+        &app,
+        "bob",
+        "POST",
+        "/api/preferences",
+        json!({"values":{},"move_pin":{"id":c,"neighbor":b,"direction":"up"}}),
+    )
+    .await;
+    assert_eq!(unpinned.0, StatusCode::CONFLICT);
+    drop(app);
+    let reopened = Engine::open(&path).unwrap();
+    assert_eq!(
+        json!(reopened.preferences("bob")),
+        json!({(&key_b):"false", (&key_c):"1", (&key_a):"2", "theme":"dark"})
+    );
+}
+
+#[tokio::test]
 async fn notification_reset_clears_only_filter_choices() {
     let app = app(Engine::open(std::path::Path::new(":memory:")).unwrap());
     let room = {

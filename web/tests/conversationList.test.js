@@ -16,7 +16,7 @@ const unread = (through) => ({
 
 const views = (...args) => conversationList(...args).map(({ view }) => view);
 
-test("unread rooms and private chats lead by newest activity", () => {
+test("rooms and private chats share one latest-message order", () => {
   assert.deepEqual(
     views([{ name: "lobby" }, { name: "games" }], ["alice", "bob"], {
       lobby: { ...unread(4), count: 2, first: 3 },
@@ -24,33 +24,33 @@ test("unread rooms and private chats lead by newest activity", () => {
       "@direct:alice": unread(7),
       "@direct:bob": { ...unread(6), count: 1, first: 6 },
     }),
-    ["@direct:bob", "lobby", "@direct:alice", "games"],
+    ["games", "@direct:alice", "@direct:bob", "lobby"],
   );
 });
 
-test("read and empty chats share one alphabetical order by displayed name", () => {
+test("chats without messages appear last in alphabetical order by displayed name", () => {
   assert.deepEqual(
     views(
       [{ name: "zebra" }, { name: "beta" }],
       ["Carol", "alice"],
-      { zebra: unread(0), "@direct:alice": unread(3) },
+      { zebra: unread(0), "@direct:Carol": unread(3) },
       { alice: "Zoe" },
     ),
-    ["beta", "@direct:Carol", "zebra", "@direct:alice"],
+    ["@direct:Carol", "beta", "zebra", "@direct:alice"],
   );
 });
 
-test("reading a room returns it to its alphabetical place among private chats", () => {
+test("reading a room preserves its activity order among private chats", () => {
   const rooms = [{ name: "b" }, { name: "a" }];
   const peers = ["alice"];
   const read = { a: unread(3), b: unread(6), "@direct:alice": unread(5) };
-  const alphabetical = ["a", "@direct:alice", "b"];
-  assert.deepEqual(views(rooms, peers, read), alphabetical);
+  const recent = ["b", "@direct:alice", "a"];
+  assert.deepEqual(views(rooms, peers, read), recent);
   assert.deepEqual(
     views(rooms, peers, { ...read, b: { ...read.b, count: 1, first: 6 } }),
-    ["b", "a", "@direct:alice"],
+    recent,
   );
-  assert.deepEqual(views(rooms, peers, read), alphabetical);
+  assert.deepEqual(views(rooms, peers, read), recent);
 });
 
 test("inspected private rooms sort by their displayed pair", () => {
