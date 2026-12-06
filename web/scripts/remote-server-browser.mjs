@@ -785,6 +785,99 @@ export async function runRemoteServer({
       '!document.querySelector(".conversation-media-strip")',
       "conversation info closed",
     );
+    await command(
+      "Emulation.setEmulatedMedia",
+      { features: [{ name: "prefers-color-scheme", value: "dark" }] },
+      sessionId,
+    );
+    assert.equal(
+      await evaluate(`fetch(${JSON.stringify(new URL("api/preferences", fixture.base))}, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({values: {theme: "light"}, initialize: false}),
+      }).then(response => response.status)`),
+      200,
+      "the signed-in account selects a light theme",
+    );
+    const lightChrome =
+      "document.documentElement.dataset.theme === 'light' && document.querySelector('meta[name=theme-color]').content === '#f4f4f5'";
+    await wait(
+      `(${lightChrome}) &&
+        JSON.parse(localStorage.getItem("commonroom-startup-appearance:" + new URL(".", document.baseURI).href))?.theme === "light"`,
+      "the connected app saves the account's light theme for its next startup",
+    );
+
+    const freshShell = new URL(fixture.url);
+    freshShell.searchParams.set("fresh-shell", "1");
+    freshShell.hash = "room=files";
+    fixture.pauseSockets(true);
+    await command(
+      "Network.setBypassServiceWorker",
+      { bypass: true },
+      sessionId,
+    );
+    await command(
+      "Network.setBlockedURLs",
+      { urls: ["*/server/api/me*"] },
+      sessionId,
+    );
+    const appearanceProbe = await command(
+      "Page.addScriptToEvaluateOnNewDocument",
+      {
+        source: `new MutationObserver((_, observer) => {
+        if (!document.documentElement?.dataset.theme) return;
+        window.firstTheme = document.documentElement.dataset.theme;
+        window.firstChrome = document.querySelector('meta[name=theme-color]').content;
+        observer.disconnect();
+      }).observe(document, { subtree: true, attributes: true, childList: true });`,
+      },
+      sessionId,
+    );
+    await command("Page.navigate", { url: freshShell.href }, sessionId);
+    try {
+      await wait(
+        `location.search === "?fresh-shell=1" &&
+          !document.querySelector('meta[name="commonroom-cached-start"]') &&
+          document.querySelector(".message-list")?.textContent.includes("remote-note.txt") &&
+          !document.querySelector(".connection.online") &&
+          !document.querySelector("#app > .loading") &&
+          window.firstTheme === "light" && window.firstChrome === "#f4f4f5" &&
+          (${lightChrome})`,
+        "a network-served shell restores the light chat while both refresh paths are blocked",
+      );
+    } catch (cause) {
+      const observed = await evaluate(`({
+        url: location.href,
+        cachedShell: !!document.querySelector('meta[name=commonroom-cached-start]'),
+        firstTheme: window.firstTheme,
+        firstChrome: window.firstChrome,
+        theme: document.documentElement.dataset.theme,
+        chrome: document.querySelector('meta[name=theme-color]')?.content,
+        chat: !!document.querySelector(".chat-shell"),
+        opening: !!document.querySelector("#app > .loading"),
+        connection: document.querySelector(".connection")?.className,
+        savedAppearance: localStorage.getItem("commonroom-startup-appearance:" + new URL(".", document.baseURI).href),
+      })`);
+      throw new Error(JSON.stringify(observed), { cause });
+    }
+    await command(
+      "Page.removeScriptToEvaluateOnNewDocument",
+      { identifier: appearanceProbe.identifier },
+      sessionId,
+    );
+    await command("Network.setBlockedURLs", { urls: [] }, sessionId);
+    await command(
+      "Network.setBypassServiceWorker",
+      { bypass: false },
+      sessionId,
+    );
+    fixture.pauseSockets(false);
+    await evaluate('window.dispatchEvent(new Event("online"));');
+    await wait(
+      '!!document.querySelector(".connection.online")',
+      "startup cache reconciles with the live chat",
+    );
     const network = (offline) =>
       command(
         "Network.emulateNetworkConditions",
@@ -1358,7 +1451,7 @@ export async function runRemoteServer({
     const dropBatch = (id) =>
       evaluate(`fetch(${JSON.stringify(dropUrl)}, {
       method: "POST", credentials: "include", keepalive: true, priority: "low",
-      body: JSON.stringify({v: 1, id: ${id}, rows: [[26, [1]]]})
+      body: JSON.stringify({v: 2, c: 0, id: ${id}, rows: [[26, [1]]]})
     }).then(response => response.status)`);
     assert.equal(await dropBatch(1), 204);
     assert.equal(
@@ -1380,8 +1473,20 @@ export async function runRemoteServer({
       "small credentialed telemetry submissions require no CORS preflight",
     );
   }
-  // Warm reload must paint the first message even if the socket handshake
-  // cannot complete. The socket should then resume from the HTTP checkpoint.
+  // Without a saved account snapshot, HTTP paints the first message while
+  // the socket is paused, then supplies a checkpoint for the handshake.
+  await evaluate(`new Promise((resolve, reject) => {
+    const scope = new URL(".", document.baseURI).href;
+    const request = indexedDB.open("commonroom-offline", 1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const tx = db.transaction("accounts", "readwrite");
+      tx.objectStore("accounts").delete([scope, "snapshot"]);
+      tx.oncomplete = () => { db.close(); resolve(true); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  })`);
   const eventStart = events.length;
   const apiStart = fixture.apiRequests.length;
   fixture.pauseSockets(true);

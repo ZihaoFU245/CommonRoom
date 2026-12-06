@@ -90,6 +90,26 @@ test("first device seeds defaults and subsequent login preserves cloud settings"
   assert.equal(preferenceValue("message_preview_height", ""), "1024");
 });
 
+test("cached startup restores preferences newer than its conversation snapshot", async (t) => {
+  fixture(t);
+  const transport = cloud();
+  const older = {
+    values: { theme: "dark" },
+    sync: { instance: "server", revision: 1 },
+  };
+  const newer = {
+    values: { theme: "light" },
+    sync: { instance: "server", revision: 2 },
+  };
+  await connectPreferences("alice", transport, newer, false, false);
+  await connectPreferences("alice", transport, older, false, false);
+  assert.equal(preferenceValue("theme", ""), "light");
+  receivePreferences(older);
+  assert.equal(preferenceValue("theme", ""), "light");
+  await connectPreferences("alice", transport, older, true);
+  assert.equal(preferenceValue("theme", ""), "dark");
+});
+
 test("patches retain concurrent device updates, pending edits and reject stale responses", async (t) => {
   fixture(t);
   const transport = cloud();
@@ -139,7 +159,7 @@ test("failed writes remain pending for retry; logout isolates in-flight completi
   await flushPreferences();
   assert.equal(preferenceError(), "");
   assert.equal(
-    JSON.parse(local.get("commonroom-preferences:alice")).theme,
+    JSON.parse(local.get("commonroom-preferences:alice")).values.theme,
     "dark",
   );
   disconnectPreferences();

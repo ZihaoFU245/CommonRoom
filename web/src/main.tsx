@@ -62,12 +62,27 @@ if (
 startMediaCache(new URL(mediaWorkerUrl, document.baseURI));
 const root = document.getElementById("app");
 if (!root) throw new Error("Missing application root.");
+root.replaceChildren();
 render(
   <AppErrorBoundary>
     <App />
   </AppErrorBoundary>,
   root,
 );
+
+// Keep short local restores from flashing a full-page loading message.
+function StartupStatus() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(true), 150);
+    return () => clearTimeout(timer);
+  }, []);
+  return visible ? (
+    <div class="loading" role="status">
+      Opening CommonRoom…
+    </div>
+  ) : null;
+}
 
 function App() {
   useAppViewport();
@@ -167,9 +182,6 @@ function App() {
   useEffect(() => {
     let active = true;
     const server = serverBaseUrl();
-    const warm = Boolean(
-      document.querySelector('meta[name="commonroom-cached-start"]'),
-    );
     const openSaved = async () => {
       const saved = await readOfflineAccount(server);
       if (!active || !saved) return false;
@@ -186,7 +198,7 @@ function App() {
       return true;
     };
     const open = async () => {
-      if (warm && (await openSaved())) return;
+      if (await openSaved()) return;
       if (!active) return;
       if (!navigator.onLine && (await showSavedSignout())) return;
       if (!active) return;
@@ -196,7 +208,7 @@ function App() {
       } catch (error) {
         if (isNetworkFailure(error)) {
           if (await showSavedSignout()) return;
-          if (!warm && (await openSaved())) return;
+          if (await openSaved()) return;
         }
         throw error;
       }
@@ -222,11 +234,7 @@ function App() {
       active = false;
     };
   }, [attempt, endSession]);
-  const loading = (
-    <div class="loading" role="status">
-      Connecting to CommonRoom…
-    </div>
-  );
+  const loading = <StartupStatus />;
   if (bootstrapError)
     return (
       <div class="loading">

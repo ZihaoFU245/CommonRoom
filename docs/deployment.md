@@ -887,8 +887,10 @@ displays the notification if synchronization fails, and foreground reconnect
 always catches up. The worker checks for new builds with a small request. An
 open app stages an available build and offers to refresh. Once the worker has
 cached the complete build, the next normal reload or open uses it immediately,
-even offline. Tabs already open continue running their loaded version until
-they reload.
+even offline. A valid saved conversation can render while the server reconnects,
+including when the browser fetched a fresh app shell. A saved theme is applied
+before the app renders. Tabs already open continue running their loaded version
+until they reload.
 
 ## External agent workers
 

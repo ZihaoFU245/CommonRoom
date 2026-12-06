@@ -521,7 +521,7 @@ export function Chat({
     displaySelection.current = undefined;
     setClientDisplayScope(
       "conversation",
-      displayStart.current ?? clientMetricClock(),
+      displayStart.current ?? performance.now(),
     );
     return () => setClientDisplayScope("conversation");
   }, [selected, conversationDisplayed, room?.id]);

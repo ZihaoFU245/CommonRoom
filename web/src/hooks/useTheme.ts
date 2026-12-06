@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useLayoutEffect, useMemo, useState } from "preact/hooks";
 import { useAccountPreference } from "./useAccountPreference.ts";
-import { applyAppearance } from "../features/preferences/appearance.ts";
+import {
+  applyAppearance,
+  loadStartupAppearance,
+  saveStartupAppearance,
+} from "../features/preferences/appearance.ts";
 import { defaultPaletteLevel } from "../features/preferences/palette.ts";
 import {
-  loadSeeds,
-  loadTheme,
   seedSettings,
   themeSetting,
   type Seeds,
@@ -12,7 +14,7 @@ import {
 } from "../features/preferences/settings.ts";
 
 export function useTheme() {
-  const [local] = useState(() => ({ theme: loadTheme(), seeds: loadSeeds() }));
+  const [local] = useState(loadStartupAppearance);
   const [choice, setChoice] = useAccountPreference("theme", local.theme);
   const [base, setBase] = useAccountPreference(
     "palette.base",
@@ -46,10 +48,11 @@ export function useTheme() {
       }),
     [base, accent, sidebar, textTone, borderStrength],
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     const system = window.matchMedia("(prefers-color-scheme: dark)");
     const sync = () => applyAppearance(theme, system.matches, seeds);
     sync();
+    saveStartupAppearance(theme, seeds);
     if (theme !== "system") return;
     system.addEventListener("change", sync);
     return () => system.removeEventListener("change", sync);

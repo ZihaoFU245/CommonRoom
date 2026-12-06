@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   applyAppearance,
   bootAppearance,
+  saveStartupAppearance,
 } from "../src/features/preferences/appearance.ts";
 import { derivePalette } from "../src/features/preferences/palette.ts";
 
@@ -24,6 +25,7 @@ test("appearance bootstrap applies saved fonts and custom palette before render"
   ]);
   for (const [key, value] of Object.entries({
     document: {
+      baseURI: "https://chat.example/chat/",
       documentElement: root,
       querySelector(selector) {
         assert.equal(selector, 'meta[name="theme-color"]');
@@ -36,7 +38,10 @@ test("appearance bootstrap applies saved fonts and custom palette before render"
       },
     },
     window: { matchMedia: () => ({ matches: true }) },
-    localStorage: { getItem: (key) => entries.get(key) ?? null },
+    localStorage: {
+      getItem: (key) => entries.get(key) ?? null,
+      setItem: (key, value) => entries.set(key, value),
+    },
   })) {
     const original = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { configurable: true, value });
@@ -54,6 +59,11 @@ test("appearance bootstrap applies saved fonts and custom palette before render"
   assert.equal(browserColor, palette.tokens.sidebar);
   for (const [key, value] of Object.entries(palette.tokens))
     assert.equal(properties.get(`--${key}`), value);
+  saveStartupAppearance("light", { base: "#123456", accent: "#abcdef" });
+  bootAppearance();
+  assert.equal(root.dataset.theme, "light");
+  assert.equal(browserColor, "#f4f4f5");
+
   globalThis.localStorage.getItem = (key) => {
     if (key === "commonroom-fonts") throw new Error("Font read failed");
     return entries.get(key) ?? null;

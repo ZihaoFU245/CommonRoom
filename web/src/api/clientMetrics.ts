@@ -47,6 +47,9 @@ let lastFlush = -interval;
 let sending = false;
 let shellReported = false;
 let pendingFirstChat: { base: string; bucket: number } | undefined;
+let samplingKnown = false;
+let pendingConversation:
+  { started: number; candidates: Set<HTMLImageElement> } | undefined;
 const shell =
   typeof document === "undefined" ||
   typeof document.querySelector !== "function" ||
@@ -62,6 +65,9 @@ export function applyClientMetricsPolicy(
   policy: string | null,
   advertisedSeries: string | null,
 ): void {
+  samplingKnown = true;
+  const conversation = pendingConversation;
+  pendingConversation = undefined;
   const match = /^(100|[1-9]?\d), (2|60)$/u.exec(policy ?? "");
   if (
     !match ||
@@ -117,7 +123,7 @@ export function applyClientMetricsPolicy(
     chatStart: signedInAt ?? (openedInForeground ? 0 : performance.now()),
     firstForeground: !document.hidden,
     signedIn: signedInAt !== undefined,
-    conversationStart: undefined,
+    conversationStart: conversation?.started,
     stickerStart: undefined,
     candidates: new Map(),
     dispose: () => {},
@@ -125,6 +131,9 @@ export function applyClientMetricsPolicy(
     timer: undefined,
   };
   tab = state;
+  for (const candidate of conversation?.candidates ?? []) {
+    if (candidate.isConnected) observeFirstClientImage(candidate);
+  }
   recordShellStart(state);
   if (pendingFirstChat?.base === base && !state.signedIn)
     recordFirstChatSample(state, metric.firstChat, pendingFirstChat.bucket);
@@ -212,6 +221,8 @@ function recordShellStart(state: Tab) {
 export function stopClientMetrics() {
   signIn = undefined;
   pendingFirstChat = undefined;
+  pendingConversation = undefined;
+  samplingKnown = false;
   tab?.dispose();
 }
 
@@ -226,7 +237,13 @@ export function setClientDisplayScope(
   started?: number,
 ) {
   const state = tab;
-  if (!state) return;
+  if (!state) {
+    if (kind === "conversation" && !samplingKnown) {
+      pendingConversation =
+        started === undefined ? undefined : { started, candidates: new Set() };
+    }
+    return;
+  }
   const target =
     kind === "conversation" ? metric.firstMedia : metric.firstSticker;
   for (const [element, candidate] of state.candidates) {
@@ -305,7 +322,16 @@ export function observeFirstClientImage(
   sticker = false,
 ) {
   const state = tab;
-  if (!state || typeof IntersectionObserver !== "function") return;
+  if (!state) {
+    if (
+      !sticker &&
+      pendingConversation &&
+      pendingConversation.candidates.size < 32
+    )
+      pendingConversation.candidates.add(element);
+    return;
+  }
+  if (typeof IntersectionObserver !== "function") return;
   const target = sticker ? metric.firstSticker : metric.firstMedia;
   const started = sticker ? state.stickerStart : state.conversationStart;
   if (

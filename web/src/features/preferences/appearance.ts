@@ -1,3 +1,4 @@
+import { readStorageJson, writeStorage } from "../../api/browserStorage.ts";
 import { controlMotion } from "./motion.ts";
 import { defaultSeeds, derivePalette, paletteTokens } from "./palette.ts";
 import { presetPalettes } from "./presetPalettes.ts";
@@ -10,9 +11,32 @@ import {
   loadSeeds,
   loadTheme,
   resolvesToDark,
+  seedSettings,
+  themeSetting,
   type Seeds,
   type Theme,
 } from "./settings.ts";
+
+function startupAppearanceKey() {
+  const scope = new URL(".", document.baseURI).href;
+  return `commonroom-startup-appearance:${scope}`;
+}
+
+export function loadStartupAppearance(): { theme: Theme; seeds: Seeds } {
+  const saved = readStorageJson(startupAppearanceKey());
+  if (typeof saved === "object" && saved !== null && "theme" in saved) {
+    return {
+      theme: themeSetting(saved.theme),
+      seeds: seedSettings("seeds" in saved ? saved.seeds : undefined),
+    };
+  }
+  return { theme: loadTheme(), seeds: loadSeeds() };
+}
+
+/** Keep only presentation choices for the next document's first paint. */
+export function saveStartupAppearance(theme: Theme, seeds: Seeds) {
+  writeStorage(startupAppearanceKey(), JSON.stringify({ theme, seeds }));
+}
 
 /** Writes a resolved appearance onto the document. */
 export function applyAppearance(
@@ -65,7 +89,8 @@ export function bootAppearance() {
       "--ui-font-size",
       `${fonts.ui}px`,
     );
-    applyAppearance(loadTheme(), systemDark, loadSeeds());
+    const { theme, seeds } = loadStartupAppearance();
+    applyAppearance(theme, systemDark, seeds);
   } catch {
     document.documentElement.style.setProperty(
       "--chat-font-size",

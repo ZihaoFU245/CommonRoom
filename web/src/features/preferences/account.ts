@@ -8,6 +8,33 @@ export interface PreferenceState {
   values: Record<string, string>;
   sync: { instance: string; revision: number };
 }
+export function isPreferenceState(value: unknown): value is PreferenceState {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("values" in value) ||
+    !("sync" in value)
+  )
+    return false;
+  const sync = value.sync;
+  return (
+    typeof value.values === "object" &&
+    value.values !== null &&
+    !Array.isArray(value.values) &&
+    Object.values(value.values).every(
+      (item: unknown) => typeof item === "string",
+    ) &&
+    typeof sync === "object" &&
+    sync !== null &&
+    "instance" in sync &&
+    typeof sync.instance === "string" &&
+    "revision" in sync &&
+    typeof sync.revision === "number" &&
+    Number.isSafeInteger(sync.revision) &&
+    sync.revision >= 0
+  );
+}
+
 type Transport = (
   values: Record<string, string | null>,
   initialize: boolean,
@@ -155,7 +182,7 @@ function cacheKey(id: string): string {
 }
 function cache(): void {
   if (!active) return;
-  writeStorage(cacheKey(active.id), JSON.stringify(active.state.values));
+  writeStorage(cacheKey(active.id), JSON.stringify(active.state));
 }
 export function receivePreferences(state: PreferenceState): void {
   if (!active) return;
@@ -245,9 +272,11 @@ export async function connectPreferences(
   disconnectPreferences();
   const attempt = generation;
   const local = defaultPreferences();
-  const cached = readStorageJson(cacheKey(id));
-  if (typeof cached === "object" && cached !== null) {
-    for (const [key, value] of Object.entries(cached)) {
+  const stored = readStorageJson(cacheKey(id));
+  const cached = isPreferenceState(stored) ? stored : undefined;
+  const cachedValues = cached?.values ?? stored;
+  if (typeof cachedValues === "object" && cachedValues !== null) {
+    for (const [key, value] of Object.entries(cachedValues)) {
       if (Object.hasOwn(local, key) && typeof value === "string")
         local[key] = value;
     }
@@ -272,8 +301,18 @@ export async function connectPreferences(
     (seedMissing &&
       Object.keys(local).some((key) => !Object.hasOwn(initial.values, key)));
   const seedInBackground = background && initial !== undefined && needsSeed;
-  const state =
-    initial && (!needsSeed || seedInBackground) ? initial : await seed();
+  // An offline conversation snapshot and a preference acknowledgement can
+  // be saved at different times. Restore the newer values for the same server.
+  const newerCached =
+    !seedMissing &&
+    initial &&
+    cached?.sync.instance === initial.sync.instance &&
+    cached.sync.revision > initial.sync.revision;
+  const state = newerCached
+    ? cached
+    : initial && (!needsSeed || seedInBackground)
+      ? initial
+      : await seed();
   if (attempt !== generation)
     throw new Error("Settings session changed. Please sign in again.");
   active = {

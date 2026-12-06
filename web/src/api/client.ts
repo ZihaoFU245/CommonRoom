@@ -6,7 +6,7 @@ import {
 import { metric } from "./clientMetricSchema.ts";
 import { mediaConfigCache } from "./mediaConfigCache.ts";
 import { serverBaseUrl } from "./server.ts";
-import type { PreferenceState } from "../features/preferences/account.ts";
+import { isPreferenceState } from "../features/preferences/account.ts";
 import { isCleanupPreview } from "./roomCleanup.ts";
 import { isCompletedAvatar } from "../features/preferences/avatar.ts";
 import { responseJson } from "./responseJson.ts";
@@ -177,33 +177,6 @@ async function request<T>(
   }
 }
 
-function isPreferences(value: unknown): value is PreferenceState {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !("values" in value) ||
-    !("sync" in value)
-  )
-    return false;
-  const sync = value.sync;
-  return (
-    typeof value.values === "object" &&
-    value.values !== null &&
-    !Array.isArray(value.values) &&
-    Object.values(value.values).every(
-      (item: unknown) => typeof item === "string",
-    ) &&
-    typeof sync === "object" &&
-    sync !== null &&
-    "instance" in sync &&
-    typeof sync.instance === "string" &&
-    "revision" in sync &&
-    typeof sync.revision === "number" &&
-    Number.isSafeInteger(sync.revision) &&
-    sync.revision >= 0
-  );
-}
-
 interface PushSettings {
   public_key: string | null;
   installed: boolean;
@@ -337,19 +310,19 @@ export const api = {
     return { url: result.url };
   },
   preferences: (values: Record<string, string | null>, initialize: boolean) =>
-    request("preferences", isPreferences, { values, initialize }),
+    request("preferences", isPreferenceState, { values, initialize }),
   pinContact: (username: string) =>
-    request("preferences", isPreferences, {
+    request("preferences", isPreferenceState, {
       values: {},
       pin_contact: username,
     }),
   movePin: (id: string, neighbor: string, direction: "up" | "down") =>
-    request("preferences", isPreferences, {
+    request("preferences", isPreferenceState, {
       values: {},
       move_pin: { id, neighbor, direction },
     }),
   resetNotificationFilters: () =>
-    request("preferences", isPreferences, {
+    request("preferences", isPreferenceState, {
       values: {},
       reset_notification_filters: true,
     }),
