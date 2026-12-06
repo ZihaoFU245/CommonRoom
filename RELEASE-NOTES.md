@@ -1,5 +1,20 @@
-# Release 0.4.2
+# Release 0.4.3
 
-1. PWA top bar match sidebar color
-2. More custom theme control
-3. Apple touch icon is added
+1. Open a cached chat while offline. A shared Storage screen shows the space
+   used by offline messages and media, and lets you set limits or clear it.
+2. Install Web Push for background notifications and opt into background message
+   sync. Revoking a device also signs it out of the cached app.
+3. Find recent conversations faster with activity sorting and reorder pinned
+   chats. Mobile swipe gestures, reply feedback, and image loading are smoother.
+4. Browser writes acknowledge durable saves, and the server recovers if it
+   cannot publish a saved message. Reload drafts omit password commands.
+5. SQLite batches history and unread queries. Smaller WebSocket updates and
+   more focused cache invalidation reduce work during active conversations.
+6. Bot message and command limits handle Unicode consistently, and bot flags
+   survive history reloads and database transfers.
+
+## Upgrading from 0.4.2
+
+Deploy the server and web build together. Background sync and WebSocket delta
+formats changed. Existing SQLite v21 databases and account preferences carry
+forward.
