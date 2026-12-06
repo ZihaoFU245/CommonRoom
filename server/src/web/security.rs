@@ -138,6 +138,10 @@ pub(crate) async fn security(State(app): State<App>, request: Request, next: Nex
         if let Ok(policy) = HeaderValue::try_from(format!("{percent}, {first_batch_seconds}")) {
             response.headers_mut().insert(CLIENT_METRICS, policy);
         }
+        response.headers_mut().insert(
+            "x-chat-client-metrics-series",
+            HeaderValue::from(super::client_metrics::SERIES_LIMIT),
+        );
     }
     if browser_api {
         response
@@ -154,7 +158,7 @@ pub(crate) async fn security(State(app): State<App>, request: Request, next: Nex
                 headers.insert(
                     header::ACCESS_CONTROL_EXPOSE_HEADERS,
                     HeaderValue::from_static(
-                        "X-Chat-Client-Metrics, X-Chat-Session-Expires, X-Chat-Session-Id",
+                        "X-Chat-Client-Metrics, X-Chat-Client-Metrics-Series, X-Chat-Session-Expires, X-Chat-Session-Id",
                     ),
                 );
             }

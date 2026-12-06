@@ -1,6 +1,10 @@
 import { clientCohort } from "./clientEnvironment.ts";
-import { takePushOutcomes } from "./offlineAccount.ts";
 import {
+  takeBackgroundSyncOutcomes,
+  takePushOutcomes,
+} from "./offlineAccount.ts";
+import {
+  backgroundSyncMetrics,
   type ClientMetric,
   durationBucket,
   durationBucketCount,
@@ -12,12 +16,14 @@ import {
 
 const interval = 60_000;
 const maxBatchCount = 1024;
+const legacySeriesLimit = metric.shellCacheHit;
 const sampleDraw = typeof window === "undefined" ? 1 : Math.random();
 const openedInForeground = typeof document !== "undefined" && !document.hidden;
 type Tab = {
   endpoint: URL;
   base: string;
   firstDelay: number;
+  seriesLimit: number;
   epoch: number;
   rows: Map<ClientMetric, { buckets: number[]; count: number }>;
   count: number;
@@ -40,22 +46,45 @@ let tab: Tab | undefined;
 let epoch = 0;
 let lastFlush = -interval;
 let sending = false;
+let shellReported = false;
+let pendingFirstChat: { base: string; bucket: number } | undefined;
+const shell =
+  typeof document === "undefined" ||
+  typeof document.querySelector !== "function" ||
+  !document.querySelector('meta[name="commonroom-build"]')
+    ? undefined
+    : document.querySelector('meta[name="commonroom-cached-start"]')
+      ? "cached"
+      : "network";
 let signIn: { base: string; started: number } | undefined;
 
 export function applyClientMetricsPolicy(
   base: string,
   policy: string | null,
+  advertisedSeries: string | null,
 ): void {
   const match = /^(100|[1-9]?\d), (2|60)$/u.exec(policy ?? "");
   if (!match || sampleDraw >= Number(match[1]) / 100) {
+    pendingFirstChat = undefined;
     tab?.dispose();
     return;
   }
   const firstDelay = Number(match[2]) * 1000;
+  const seriesLimit =
+    advertisedSeries && /^\d{1,3}$/u.test(advertisedSeries)
+      ? Number(advertisedSeries)
+      : legacySeriesLimit;
   const signedInAt = signIn?.base === base ? signIn.started : undefined;
   signIn = undefined;
   if (tab?.base === base) {
     tab.firstDelay = firstDelay;
+    tab.seriesLimit = seriesLimit;
+    for (const [index, row] of tab.rows) {
+      if (index < seriesLimit) continue;
+      tab.rows.delete(index);
+      tab.count -= row.count;
+    }
+    recordShellStart(tab);
     if (signedInAt !== undefined) {
       tab.chatStart = signedInAt;
       tab.signedIn = true;
@@ -77,6 +106,7 @@ export function applyClientMetricsPolicy(
     endpoint: new URL("api/drop", base),
     base,
     firstDelay,
+    seriesLimit,
     epoch: ++epoch,
     rows: new Map(),
     count: 0,
@@ -94,6 +124,10 @@ export function applyClientMetricsPolicy(
     timer: undefined,
   };
   tab = state;
+  recordShellStart(state);
+  if (pendingFirstChat?.base === base && !state.signedIn)
+    recordFirstChatSample(state, metric.firstChat, pendingFirstChat.bucket);
+  pendingFirstChat = undefined;
   const worker = navigator.serviceWorker;
   const register = () =>
     safeWorkerMessage(worker?.controller, {
@@ -165,14 +199,25 @@ export function applyClientMetricsPolicy(
   };
 }
 
+function recordShellStart(state: Tab) {
+  if (!shell || shellReported) return;
+  const target =
+    shell === "cached" ? metric.shellCacheHit : metric.shellCacheMiss;
+  if (target >= state.seriesLimit) return;
+  shellReported = true;
+  recordClientMetric(target);
+}
+
 export function stopClientMetrics() {
   signIn = undefined;
+  pendingFirstChat = undefined;
   tab?.dispose();
 }
 
 export function markClientSignIn(base: string) {
   // Timing starts before the authenticated response supplies the sampling policy.
   signIn = { base, started: performance.now() };
+  pendingFirstChat = undefined;
 }
 
 export function setClientDisplayScope(
@@ -192,20 +237,34 @@ export function setClientDisplayScope(
   else state.stickerStart = started;
 }
 
-export function recordFirstChat(selectedAt?: number): (() => void) | undefined {
+export function recordFirstChat(
+  selectedAt?: number,
+  cachedServer?: string,
+): (() => void) | undefined {
   const state = tab;
-  if (!state) return;
-  const target = state.signedIn ? metric.firstSignedInChat : metric.firstChat;
-  if (state.firsts.has(target)) return;
+  if (!state && (!cachedServer || pendingFirstChat)) return;
+  const target = state?.signedIn ? metric.firstSignedInChat : metric.firstChat;
+  if (state?.firsts.has(target)) return;
+  let started = selectedAt ?? state?.chatStart;
   let frame: number | undefined;
   const afterVisible = () => {
-    if (document.hidden || tab !== state || frame !== undefined) return;
+    if (document.hidden || (state && tab !== state) || frame !== undefined)
+      return;
+    started ??= openedInForeground ? 0 : performance.now();
     // A layout commit schedules one frame, then one confirmation frame.
     frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
         frame = undefined;
-        if (tab === state && !document.hidden) {
-          recordFirstClientDuration(target, selectedAt ?? state.chatStart);
+        if (!document.hidden && (!state || tab === state)) {
+          const bucket = durationBucket(performance.now() - (started ?? 0));
+          if (
+            tab &&
+            (tab === state || tab.base === cachedServer) &&
+            (!tab.signedIn || target === metric.firstSignedInChat)
+          )
+            recordFirstChatSample(tab, target, bucket);
+          else if (!tab && cachedServer)
+            pendingFirstChat ??= { base: cachedServer, bucket };
           document.removeEventListener("visibilitychange", afterVisible);
         }
       });
@@ -217,6 +276,27 @@ export function recordFirstChat(selectedAt?: number): (() => void) | undefined {
     document.removeEventListener("visibilitychange", afterVisible);
     if (frame !== undefined) cancelAnimationFrame(frame);
   };
+}
+
+function recordFirstChatSample(
+  state: Tab,
+  target: ClientMetric,
+  bucket: number,
+) {
+  if (state.firsts.has(target)) return;
+  state.firsts.add(target);
+  increment(state, target, bucket, durationBucketCount, 1);
+  if (target === metric.firstChat && shell)
+    increment(
+      state,
+      shell === "cached"
+        ? metric.firstChatCachedShell
+        : metric.firstChatNetworkShell,
+      bucket,
+      durationBucketCount,
+      1,
+    );
+  schedule(state);
 }
 
 export function observeFirstClientImage(
@@ -299,18 +379,35 @@ export function recordClientMetric(metric: ClientMetric): void {
   schedule(state);
 }
 
-export async function collectPushOutcomes(base: string, sessionId: string) {
+export async function collectWorkerOutcomes(base: string, sessionId: string) {
   const state = tab;
   if (state?.base !== base) return;
-  const counts = await takePushOutcomes(base, sessionId);
-  if (!counts || tab !== state) return;
+  const [counts, background] = await Promise.all([
+    takePushOutcomes(base, sessionId),
+    state.seriesLimit > metric.backgroundSyncFailed
+      ? takeBackgroundSyncOutcomes(base, sessionId)
+      : undefined,
+  ]);
+  if (tab !== state) return;
+  if (background)
+    for (const [outcome, index] of Object.entries(backgroundSyncMetrics)) {
+      const count = background[outcome as keyof typeof backgroundSyncMetrics];
+      if (count) increment(state, index, 0, 1, count);
+    }
+  if (!counts) {
+    if (background) schedule(state);
+    return;
+  }
   // Keep the receipt and its outcome together at the batch limits.
   const capacity = Math.min(
     maxMetricCount - (state.rows.get(metric.pushReceived)?.count ?? 0),
     Math.floor((maxBatchCount - state.count) / 2),
   );
   const received = Math.min(counts.accepted + counts.failed, capacity);
-  if (!received) return;
+  if (!received) {
+    if (background) schedule(state);
+    return;
+  }
   const accepted = Math.round(
     (counts.accepted * received) / (counts.accepted + counts.failed),
   );
@@ -340,7 +437,7 @@ function increment(
   length: number,
   count: number,
 ) {
-  if (state.count >= maxBatchCount) return;
+  if (metric >= state.seriesLimit || state.count >= maxBatchCount) return;
   let row = state.rows.get(metric);
   if (!row) {
     row = { buckets: Array<number>(length).fill(0), count: 0 };

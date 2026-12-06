@@ -1,7 +1,15 @@
-import { isSnapshot, type Snapshot } from "./protocol.ts";
+import { isSnapshot, parseFrame, type Snapshot } from "./protocol.ts";
 import type { FileInfo } from "../features/conversation/mediaAccess.ts";
-import type { CachedHistory } from "../features/conversation/historyCache.ts";
-import { maxMetricCount } from "./clientMetricSchema.ts";
+import {
+  applyConversation,
+  boundSnapshot,
+  type CachedHistory,
+} from "../features/conversation/historyCache.ts";
+import { SocketTails } from "../features/conversation/socketTails.ts";
+import {
+  type BackgroundSyncOutcome,
+  maxMetricCount,
+} from "./clientMetricSchema.ts";
 
 interface OfflineAccount {
   server: string;
@@ -12,6 +20,14 @@ interface OfflineAccount {
   policy: number;
   instance?: string | undefined;
   revision: number;
+  replay?: {
+    cursor: string;
+    colors: boolean;
+    checked: number;
+    inFlight?: number | undefined;
+    needsForeground?: boolean;
+    exact?: boolean;
+  };
 }
 
 let opening: Promise<IDBDatabase> | undefined;
@@ -108,6 +124,162 @@ function clearResources(store: IDBObjectStore, key: string) {
   store.delete(IDBKeyRange.bound([key], [key, []]));
 }
 
+const offlineSnapshotByteLimit = 8 * 1024 * 1024;
+const offlineHistoryByteLimit = 16 * 1024 * 1024;
+export const offlineMessageByteBudget =
+  offlineSnapshotByteLimit + offlineHistoryByteLimit;
+
+export async function offlineMessageBytes() {
+  const key = scope();
+  return access(
+    "readonly",
+    (_saved, store, snapshot) => {
+      const bytes = snapshot ? JSON.stringify(snapshot).length * 2 : 0;
+      return new Promise<number>((resolve) => {
+        const request = store.get([key, "history-index"]);
+        request.onsuccess = () => {
+          const index = request.result as HistoryRecord[] | undefined;
+          resolve(
+            bytes +
+              (index ?? []).reduce((total, entry) => total + entry.bytes, 0),
+          );
+        };
+      });
+    },
+    key,
+    [key, "snapshot"],
+  );
+}
+
+export async function clearOfflineMessages() {
+  const key = scope();
+  revision++;
+  current = undefined;
+  return access("readwrite", (saved, store) => {
+    store.delete([key, "snapshot"]);
+    store.delete([key, "history-index"]);
+    store.delete(IDBKeyRange.bound([key, "history"], [key, "history", []]));
+    if (saved)
+      store.put(
+        {
+          ...saved,
+          generation: crypto.randomUUID(),
+          revision: 0,
+          replay: undefined,
+        },
+        key,
+      );
+    return true;
+  });
+}
+
+export interface DeviceStorageSettings {
+  cacheMiB: number;
+}
+
+const defaultDeviceStorage: DeviceStorageSettings = {
+  cacheMiB: 256,
+};
+
+function deviceStorageKey(appScope: string) {
+  return `device-storage:${appScope}`;
+}
+
+function readDeviceStorage(value: unknown): DeviceStorageSettings {
+  if (!value || typeof value !== "object" || !("cacheMiB" in value))
+    return defaultDeviceStorage;
+  const { cacheMiB } = value;
+  return typeof cacheMiB === "number" &&
+    Number.isInteger(cacheMiB) &&
+    cacheMiB >= 64 &&
+    cacheMiB <= 2048
+    ? { cacheMiB }
+    : defaultDeviceStorage;
+}
+
+export async function deviceStorage(appScope: string) {
+  return (
+    (await access(
+      "readonly",
+      (_saved, _store, resource) => readDeviceStorage(resource),
+      appScope,
+      deviceStorageKey(appScope),
+    )) ?? defaultDeviceStorage
+  );
+}
+
+export function saveDeviceStorage(
+  appScope: string,
+  settings: DeviceStorageSettings,
+) {
+  return access(
+    "readwrite",
+    (_saved, store) => {
+      store.put(settings, deviceStorageKey(appScope));
+      return true;
+    },
+    appScope,
+  );
+}
+
+type CacheEvent =
+  | "shellHits"
+  | "shellMisses"
+  | "mediaHits"
+  | "mediaMisses"
+  | "mediaAuthRefreshes";
+
+const noCacheActivity = {
+  shellHits: 0,
+  shellMisses: 0,
+  mediaHits: 0,
+  mediaMisses: 0,
+  mediaAuthRefreshes: 0,
+};
+
+export function cacheActivity(appScope: string, event?: CacheEvent) {
+  const key = `cache-activity:${appScope}`;
+  return access(
+    event ? "readwrite" : "readonly",
+    (_saved, store, resource) => {
+      const counts = (resource as typeof noCacheActivity | undefined) ?? {
+        ...noCacheActivity,
+      };
+      if (event) {
+        counts[event] = Math.min(Number.MAX_SAFE_INTEGER, counts[event] + 1);
+        store.put(counts, key);
+      }
+      return counts;
+    },
+    appScope,
+    key,
+  );
+}
+
+export function appBuildPin(
+  appScope: string,
+  update: { client: string; build: string } | { liveClients: Set<string> },
+) {
+  const key = `app-build-pins:${appScope}`;
+  return access(
+    "readwrite",
+    (_saved, store, resource) => {
+      let pins = (resource as [string, string][] | undefined) ?? [];
+      if ("liveClients" in update) {
+        pins = pins.filter(([client]) => update.liveClients.has(client));
+      } else {
+        pins = pins.filter(([client]) => client !== update.client);
+        pins.push([update.client, update.build]);
+        if (pins.length > 256) pins.shift();
+      }
+      store.put(pins, key);
+      return new Set(pins.map(([, build]) => build));
+    },
+    appScope,
+    key,
+  );
+}
+
 type PushCounts = { accepted: number; failed: number };
 
 export async function savePushOutcome(
@@ -153,8 +325,55 @@ export function takePushOutcomes(server: string, sessionId: string) {
   );
 }
 
-function snapshotForOffline(snapshot: Snapshot) {
-  return { ...snapshot, resume: undefined, online: [] };
+type BackgroundCounts = Partial<Record<BackgroundSyncOutcome, number>>;
+
+export function takeBackgroundSyncOutcomes(server: string, sessionId: string) {
+  const appScope = scope();
+  const key = [appScope, "background-sync-metrics"];
+  return access<BackgroundCounts | undefined>(
+    "readwrite",
+    (saved, store, resource) => {
+      if (
+        !isActive(saved, server) ||
+        saved.sessionId !== sessionId ||
+        !resource
+      )
+        return;
+      store.delete(key);
+      return resource;
+    },
+    appScope,
+    key,
+  );
+}
+
+function countBackgroundSync(
+  store: IDBObjectStore,
+  appScope: string,
+  outcome: BackgroundSyncOutcome,
+) {
+  const key = [appScope, "background-sync-metrics"];
+  const request = store.get(key);
+  request.onsuccess = () => {
+    const counts = (request.result as BackgroundCounts | undefined) ?? {};
+    const count = counts[outcome] ?? 0;
+    if (count < maxMetricCount)
+      store.put({ ...counts, [outcome]: count + 1 }, key);
+  };
+}
+
+function storeOfflineSnapshot(
+  store: IDBObjectStore,
+  key: IDBValidKey,
+  snapshot: Snapshot,
+) {
+  const saved = { ...snapshot, resume: undefined, online: [] };
+  if (JSON.stringify(saved).length * 2 > offlineSnapshotByteLimit) {
+    store.delete(key);
+    return false;
+  }
+  store.put(saved, key);
+  return true;
 }
 
 function putSnapshot(
@@ -164,18 +383,20 @@ function putSnapshot(
     "server" | "account" | "expires" | "generation" | "sessionId"
   >,
   snapshot: Snapshot,
+  replay?: OfflineAccount["replay"],
 ) {
   const key = scope();
+  const stored = storeOfflineSnapshot(store, [key, "snapshot"], snapshot);
   store.put(
     {
       ...session,
       policy: snapshot.policy_revision,
       instance: snapshot.sync?.instance,
       revision: snapshot.sync?.revision ?? 0,
+      ...(stored && replay && { replay }),
     },
     key,
   );
-  store.put(snapshotForOffline(snapshot), [key, "snapshot"]);
 }
 
 export async function beginOfflineAccount(
@@ -184,6 +405,8 @@ export async function beginOfflineAccount(
   expires: number,
   sessionId?: string,
   attempt = revision,
+  colors = false,
+  exact = false,
 ) {
   if (
     attempt !== revision ||
@@ -208,7 +431,19 @@ export async function beginOfflineAccount(
       previous.instance !== snapshot.sync?.instance ||
       previous.revision <= (snapshot.sync?.revision ?? 0)
     )
-      putSnapshot(store, next, snapshot);
+      putSnapshot(
+        store,
+        next,
+        snapshot,
+        snapshot.resume
+          ? {
+              cursor: snapshot.resume,
+              colors,
+              exact,
+              checked: same ? (previous.replay?.checked ?? 0) : 0,
+            }
+          : undefined,
+      );
     else if (previous.expires !== expires)
       store.put({ ...previous, expires }, scope());
     return next;
@@ -230,6 +465,26 @@ export async function readOfflineAccount(server: string) {
 export async function offlineAccountDeadline(server: string) {
   return access("readonly", (saved) =>
     saved?.server === server ? saved.expires : undefined,
+  );
+}
+
+type SessionEndReason = "remote" | "expired";
+export const backgroundSessionEnded = "commonroom-session:ended";
+
+export async function readOfflineSessionEnd(server: string, account?: string) {
+  const key = scope();
+  return access(
+    "readonly",
+    (_saved, _store, resource) => {
+      const ended = resource as
+        | { server: string; account: string; reason: SessionEndReason }
+        | undefined;
+      if (ended?.server === server && (!account || ended.account === account))
+        return ended.reason;
+      return undefined;
+    },
+    key,
+    [key, "session-ended"],
   );
 }
 
@@ -276,8 +531,272 @@ export async function saveOfflineSnapshot(server: string, snapshot: Snapshot) {
     const older =
       previous.instance === snapshot.sync?.instance &&
       previous.revision > (snapshot.sync?.revision ?? 0);
-    if (!older) putSnapshot(store, session, snapshot);
+    if (!older)
+      putSnapshot(
+        store,
+        session,
+        snapshot,
+        previous.replay && { ...previous.replay, exact: false },
+      );
   });
+}
+
+export interface BackgroundPreferences {
+  updates: boolean;
+  messages: boolean;
+  push: boolean;
+}
+
+const defaultBackground: BackgroundPreferences = {
+  updates: true,
+  messages: false,
+  push: false,
+};
+
+function backgroundKey(appScope: string) {
+  return `background-settings:${appScope}`;
+}
+
+export async function readBackgroundPreferences(appScope: string) {
+  return (
+    (await access(
+      "readonly",
+      (_saved, _store, resource) => {
+        if (typeof resource !== "object" || resource === null)
+          return defaultBackground;
+        return {
+          updates: !("updates" in resource) || resource.updates !== false,
+          messages: "messages" in resource && resource.messages === true,
+          push: "push" in resource && resource.push === true,
+        };
+      },
+      appScope,
+      backgroundKey(appScope),
+    )) ?? defaultBackground
+  );
+}
+
+export function updateBackgroundPreferences(
+  appScope: string,
+  patch: Partial<BackgroundPreferences>,
+) {
+  return access(
+    "readwrite",
+    (_saved, store, resource) => {
+      const settings = {
+        ...defaultBackground,
+        ...(resource as Partial<BackgroundPreferences> | undefined),
+        ...patch,
+      };
+      store.put(settings, backgroundKey(appScope));
+      return settings;
+    },
+    appScope,
+    backgroundKey(appScope),
+  );
+}
+
+export function backgroundBuild(appScope: string, build?: string) {
+  const key = `background-build:${appScope}`;
+  return access(
+    build ? "readwrite" : "readonly",
+    (_saved, store, resource) => {
+      if (build) {
+        const current = { build, checked: Date.now() };
+        store.put(current, key);
+        return current;
+      }
+      return resource as { build: string; checked: number } | undefined;
+    },
+    appScope,
+    key,
+  );
+}
+
+export function claimBackgroundReplay(
+  appScope: string,
+  minInterval: number,
+  expectedSession?: string,
+) {
+  return access(
+    "readwrite",
+    (saved, store) => {
+      const now = Date.now();
+      if (!saved?.replay || !saved.sessionId) return "no checkpoint" as const;
+      if (saved.expires <= now) return "lease expired" as const;
+      if (expectedSession && expectedSession !== saved.sessionId)
+        return "session changed" as const;
+      if (saved.replay.needsForeground) return "foreground required" as const;
+      if (now - saved.replay.checked < minInterval) return "cooldown" as const;
+      if (saved.replay.inFlight && now - saved.replay.inFlight < 10_000)
+        return "busy" as const;
+      const claim = {
+        ...saved,
+        sessionId: saved.sessionId,
+        replay: { ...saved.replay, inFlight: now },
+      };
+      store.put(claim, appScope);
+      return claim;
+    },
+    appScope,
+  );
+}
+
+type ReplayClaim = Exclude<
+  Awaited<ReturnType<typeof claimBackgroundReplay>>,
+  string | undefined
+>;
+
+export function finishBackgroundReplay(
+  appScope: string,
+  claim: ReplayClaim,
+  result:
+    | "unchanged"
+    | "timeout"
+    | "failed"
+    | "foreground"
+    | { ended: SessionEndReason }
+    | { cursor: string; frames: unknown[] },
+) {
+  const key = [appScope, "snapshot"];
+  return access(
+    "readwrite",
+    (saved, store, value) => {
+      if (
+        saved?.generation !== claim.generation ||
+        saved.sessionId !== claim.sessionId
+      )
+        return;
+      if (typeof result === "object" && "ended" in result) {
+        store.delete(appScope);
+        clearResources(store, appScope);
+        store.put(
+          {
+            server: saved.server,
+            account: saved.account,
+            reason: result.ended,
+          },
+          [appScope, "session-ended"],
+        );
+        return result.ended;
+      }
+      if (
+        saved.replay?.cursor !== claim.replay.cursor ||
+        saved.replay.inFlight !== claim.replay.inFlight
+      )
+        return;
+      if (result === "timeout" || result === "failed") {
+        store.put(
+          { ...saved, replay: { ...saved.replay, inFlight: undefined } },
+          appScope,
+        );
+        countBackgroundSync(store, appScope, result);
+        return;
+      }
+      if (!isActive(saved, claim.server)) return;
+      const completed = {
+        ...saved.replay,
+        inFlight: undefined,
+        checked: Date.now(),
+      };
+      const needsForeground = () => {
+        store.put(
+          { ...saved, replay: { ...completed, needsForeground: true } },
+          appScope,
+        );
+        countBackgroundSync(store, appScope, "foreground");
+        return "foreground required" as const;
+      };
+      if (result === "foreground" || !isSnapshot(value)) {
+        return needsForeground();
+      }
+      let snapshot = value;
+      let cursor = saved.replay.cursor;
+      let exact = saved.replay.exact === true;
+      const changed = new Set<string>();
+      if (result !== "unchanged") {
+        cursor = result.cursor;
+        const tails = claim.replay.exact
+          ? new SocketTails(snapshot)
+          : undefined;
+        for (const raw of result.frames) {
+          const frame = parseFrame(JSON.stringify(raw));
+          if (frame?.kind === "read") {
+            snapshot = {
+              ...snapshot,
+              unread: Object.fromEntries(
+                Object.entries(snapshot.unread).map(([view, previous]) => {
+                  const next = frame.unread[view];
+                  return [
+                    view,
+                    next && next.revision >= previous.revision
+                      ? next
+                      : previous,
+                  ];
+                }),
+              ),
+            };
+          } else if (
+            frame?.kind === "conversation" ||
+            frame?.kind === "conversation_delta"
+          ) {
+            changed.add(frame.id);
+            if (
+              (snapshot.unread[frame.view]?.revision ?? 0) >
+              frame.unread.revision
+            )
+              continue;
+            const update =
+              frame.kind === "conversation" ? frame : tails?.apply(frame);
+            const next = update && applyConversation(snapshot, update, false);
+            if (!next) return needsForeground();
+            snapshot = next;
+          } else {
+            return needsForeground();
+          }
+        }
+        const bounded = boundSnapshot(snapshot);
+        exact &&=
+          bounded.direct.length === snapshot.direct.length &&
+          bounded.rooms.every((room, index) => room === snapshot.rooms[index]);
+        if (!storeOfflineSnapshot(store, key, bounded)) {
+          return needsForeground();
+        }
+        for (const id of changed) store.delete([appScope, "history", id]);
+        if (changed.size) {
+          const indexKey = [appScope, "history-index"];
+          const request = store.get(indexKey);
+          request.onsuccess = () => {
+            const index = request.result as HistoryRecord[] | undefined;
+            if (index)
+              store.put(
+                index.filter(({ id }) => !changed.has(id)),
+                indexKey,
+              );
+          };
+        }
+      }
+      store.put(
+        {
+          ...saved,
+          replay: {
+            ...completed,
+            cursor,
+            exact,
+          },
+        },
+        appScope,
+      );
+      countBackgroundSync(
+        store,
+        appScope,
+        result === "unchanged" ? "unchanged" : "applied",
+      );
+      return result === "unchanged" ? "no changes" : "applied";
+    },
+    appScope,
+    key,
+  );
 }
 
 export async function clearOfflineAccount(server: string, account?: string) {
@@ -420,7 +939,7 @@ export async function saveOfflineHistory(
   const session = current;
   if (session?.server !== server || session.expires <= Date.now()) return;
   const bytes = JSON.stringify(page).length * 2;
-  const byteLimit = 16 * 1024 * 1024;
+  const byteLimit = offlineHistoryByteLimit;
   if (bytes > byteLimit || page.messages.length > 1000) return;
   const key = scope();
   const indexKey = [key, "history-index"];
@@ -544,14 +1063,23 @@ export async function readOfflineHistory(
 ) {
   const key = scope();
   return access(
-    "readonly",
-    (saved, _store, resource) => {
+    "readwrite",
+    (saved, store, resource) => {
       if (!isActive(saved, server) || saved.account !== account) return;
       const record = resource as
         { page: CachedHistory; policy: number } | undefined;
-      if (record?.policy === policy && record.page.revision === revision)
-        return { ...record.page, view };
-      return undefined;
+      if (record?.policy !== policy || record.page.revision !== revision)
+        return;
+      const indexKey = [key, "history-index"];
+      const request = store.get(indexKey);
+      request.onsuccess = () => {
+        const index = request.result as HistoryRecord[] | undefined;
+        const position = index?.findIndex((entry) => entry.id === id) ?? -1;
+        if (!index || position < 0 || position === index.length - 1) return;
+        index.push(...index.splice(position, 1));
+        store.put(index, indexKey);
+      };
+      return { ...record.page, view };
     },
     key,
     [key, "history", id],

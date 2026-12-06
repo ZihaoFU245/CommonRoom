@@ -263,6 +263,14 @@
   inset: var(--app-top, 0px) 0 auto;
   height: 100dvh;
 }
+.server-compatibility-warning {
+  flex-shrink: 0;
+  margin: 0;
+  border-bottom: 1px solid var(--hairline);
+  padding: 8px 16px;
+  color: var(--danger);
+  font-size: 0.875rem;
+}
 .navigation-toggle {
   position: absolute;
   left: 24px;

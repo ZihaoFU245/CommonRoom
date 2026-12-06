@@ -4,7 +4,15 @@ import { MessageActionMenu } from "../MessageActionMenu.tsx";
 import { PickerIcon } from "../PickerIcon.tsx";
 import { focusSettingsControl } from "./ScopePicker.tsx";
 
-export function AppUpdateRow({ onDismiss }: { onDismiss: () => void }) {
+export function AppUpdateRow({
+  ready,
+  onDismiss,
+  onRefresh,
+}: {
+  ready: boolean;
+  onDismiss: () => void;
+  onRefresh: () => void;
+}) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const [position, setPosition] = useState<{
@@ -48,7 +56,7 @@ export function AppUpdateRow({ onDismiss }: { onDismiss: () => void }) {
           else open(true);
         }}
       >
-        <span>There is a new version, refresh</span>
+        <span>{ready ? "Refresh to update" : "Preparing update…"}</span>
         <PickerIcon name="refresh" />
       </button>
       {position && (
@@ -62,9 +70,9 @@ export function AppUpdateRow({ onDismiss }: { onDismiss: () => void }) {
             {
               label: "Reload",
               accessibleLabel: "Reload",
-              disabled: false,
+              disabled: !ready,
               icon: <PickerIcon name="refresh" />,
-              run: () => location.reload(),
+              run: onRefresh,
             },
             {
               label: "Dismiss",

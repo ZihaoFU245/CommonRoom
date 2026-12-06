@@ -3,17 +3,28 @@ import {
   maxMetricCount,
   mediaBucketCounts,
   mediaMetrics,
+  metric,
   type MediaMetric,
 } from "./api/clientMetricSchema.ts";
-import { MediaCache } from "./features/conversation/mediaCache.ts";
+import {
+  deviceMediaPolicy,
+  MediaCache,
+} from "./features/conversation/mediaCache.ts";
 import { mediaFileUrl, mediaRequestUrl } from "./api/mediaFile.ts";
 import { inlinePdf } from "./api/pdfPreview.ts";
 import { offlineShell } from "./offlineShell.ts";
-import { forgetOfflineMedia, savePushOutcome } from "./api/offlineAccount.ts";
+import {
+  appBuildPin,
+  cacheActivity,
+  deviceStorage,
+  forgetOfflineMedia,
+  savePushOutcome,
+} from "./api/offlineAccount.ts";
 import {
   isPushPayload,
   notificationTagPrefix,
 } from "./features/preferences/pushPayload.ts";
+import { periodicTag, retryTag, syncOnWake } from "./backgroundSync.ts";
 // Keep the worker isolated from Window globals and application bootstrap.
 interface Lifetime {
   waitUntil(work: Promise<unknown>): void;
@@ -32,16 +43,22 @@ interface MediaMessage extends Lifetime {
   ports: readonly MessagePort[];
   source: MediaClient | null;
 }
-interface ChatWindow {
+interface ChatWindow extends MediaClient {
   url: string;
   navigate(url: string): Promise<ChatWindow | null>;
   focus(): Promise<ChatWindow>;
 }
 declare const self: {
-  registration: Pick<ServiceWorkerRegistration, "scope" | "showNotification">;
+  registration: Pick<
+    ServiceWorkerRegistration,
+    "scope" | "showNotification" | "active"
+  >;
   clients: {
     claim(): Promise<void>;
-    matchAll(options: { type: "window" }): Promise<ChatWindow[]>;
+    matchAll(options: {
+      type: "window";
+      includeUncontrolled?: boolean;
+    }): Promise<ChatWindow[]>;
     openWindow(url: string): Promise<ChatWindow | null>;
   };
   skipWaiting(): Promise<void>;
@@ -61,6 +78,10 @@ declare const self: {
   addEventListener(
     type: "notificationclick",
     listener: (event: Lifetime & { notification: Notification }) => void,
+  ): void;
+  addEventListener(
+    type: "periodicsync" | "sync",
+    listener: (event: Lifetime & { tag: string }) => void,
   ): void;
 };
 self.addEventListener("push", (event) => {
@@ -87,6 +108,19 @@ self.addEventListener("push", (event) => {
     },
   );
   event.waitUntil(notification);
+  if (
+    payload &&
+    "sync_session" in payload &&
+    typeof payload.sync_session === "string" &&
+    /^[a-f0-9]{64}$/u.test(payload.sync_session)
+  ) {
+    event.waitUntil(
+      runBackground({
+        session: payload.sync_session,
+        view: payload.view,
+      }).catch(() => {}),
+    );
+  }
   if (metricsSession) {
     const record = (outcome: "accepted" | "failed") =>
       savePushOutcome(self.registration.scope, metricsSession, outcome);
@@ -97,6 +131,23 @@ self.addEventListener("push", (event) => {
       ),
     );
   }
+});
+
+async function runBackground(source?: Parameters<typeof syncOnWake>[1]) {
+  const ended = await syncOnWake(self.registration.scope, source);
+  if (ended) {
+    const windows = await self.clients.matchAll({ type: "window" });
+    for (const client of windows) client.postMessage(ended);
+  }
+}
+
+self.addEventListener("periodicsync", (event) => {
+  if (event.tag === periodicTag)
+    event.waitUntil(runBackground().catch(() => {}));
+});
+
+self.addEventListener("sync", (event) => {
+  if (event.tag === retryTag) event.waitUntil(runBackground("reconnect"));
 });
 
 self.addEventListener("notificationclick", (event) => {
@@ -130,6 +181,23 @@ self.addEventListener("notificationclick", (event) => {
 });
 
 const media = new MediaCache(caches, undefined, self.registration.scope);
+const installScope = self.registration.scope;
+let nextPolicyCheck = 0;
+let mediaPolicy = Promise.resolve();
+
+function refreshMediaPolicy(force = false) {
+  if (force || Date.now() >= nextPolicyCheck) {
+    nextPolicyCheck = Date.now() + 10 * 60_000;
+    mediaPolicy = mediaPolicy
+      .then(async () => {
+        media.configure(
+          await deviceMediaPolicy(await deviceStorage(installScope)),
+        );
+      })
+      .catch(() => {});
+  }
+  return mediaPolicy;
+}
 const metricClients = new Map<
   string,
   {
@@ -223,7 +291,42 @@ function metricMessage(
 }
 self.addEventListener("message", (event) => {
   const data = event.data;
+  if (data === "commonroom-app:build") {
+    const port = event.ports[0];
+    event.waitUntil(
+      shell.ready().then((ready) => {
+        port?.postMessage(
+          ready ? globalThis.__commonroomShell?.version : undefined,
+        );
+        port?.close();
+      }),
+    );
+    return;
+  }
   if (data && typeof data === "object" && "kind" in data) {
+    if (
+      data.kind === "commonroom-app:client" &&
+      event.source &&
+      "build" in data &&
+      typeof data.build === "string" &&
+      /^[a-f0-9]{20}$/u.test(data.build)
+    ) {
+      event.waitUntil(
+        appBuildPin(installScope, {
+          client: event.source.id,
+          build: data.build,
+        }),
+      );
+      return;
+    }
+    if (data.kind === "commonroom-storage:changed") {
+      event.waitUntil(
+        refreshMediaPolicy(true)
+          .then(() => media.trimToBudget())
+          .catch(() => {}),
+      );
+      return;
+    }
     if (metricMessage(event, data)) return;
     if (data.kind === "commonroom-media:clear") {
       const ids =
@@ -291,43 +394,93 @@ self.addEventListener("message", (event) => {
     })(),
   );
 });
-const shell = offlineShell(self.registration.scope, caches);
+const shell = offlineShell(installScope, caches, (hit, keepAlive) => {
+  keepAlive(
+    cacheActivity(installScope, hit ? "shellHits" : "shellMisses").then(
+      () => {},
+    ),
+  );
+});
 self.addEventListener("install", (event) =>
   event.waitUntil(
-    shell
-      .install()
-      .catch(() => {})
-      .then(() => self.skipWaiting()),
+    (async () => {
+      try {
+        await shell.install();
+        if (!(await shell.ready())) throw new Error("App build is incomplete.");
+      } catch (error) {
+        // A first visit can still use the worker for media and retry caching
+        // the shell later. Keep the existing worker if an upgrade fails.
+        if (self.registration.active) throw error;
+        return;
+      }
+      // Take over future navigations once the complete build is on disk.
+      // Live documents retain their versioned assets and reload on their own.
+      if (self.registration.active && globalThis.__commonroomShell)
+        await self.skipWaiting();
+    })(),
   ),
 );
 self.addEventListener("activate", (event) =>
   event.waitUntil(
-    shell
-      .activate()
-      .catch(() => {})
-      .then(() => self.clients.claim()),
+    (async () => {
+      try {
+        const clients = await self.clients.matchAll({
+          type: "window",
+          includeUncontrolled: true,
+        });
+        const protectedBuilds = await appBuildPin(installScope, {
+          liveClients: new Set(clients.map(({ id }) => id)),
+        });
+        await shell.activate(protectedBuilds);
+      } finally {
+        await self.clients.claim();
+      }
+    })().catch(() => {}),
   ),
 );
+let initialTrim: Promise<void> | undefined;
 self.addEventListener("fetch", (event) => {
   const url = mediaRequestUrl(event.request, self.registration.scope);
   if (url) {
     const metrics = metricClients.get(event.clientId);
     const pdf = url.searchParams.get("preview") === "pdf";
     if (pdf) url.search = "";
-    const response = media.respond(
-      pdf ? new Request(url, { signal: event.request.signal }) : event.request,
-      url,
-      (work) => event.waitUntil(work),
-      true,
-      metrics && metrics.base === mediaFileUrl(url.href)?.base
-        ? metrics.observe
-        : undefined,
-    );
+    const response = (async () => {
+      await refreshMediaPolicy();
+      return media.respond(
+        pdf
+          ? new Request(url, { signal: event.request.signal })
+          : event.request,
+        url,
+        (work) => event.waitUntil(work),
+        true,
+        (observed, started) => {
+          if (metrics && metrics.base === mediaFileUrl(url.href)?.base)
+            metrics.observe(observed, started);
+          if (observed === metric.mediaBytesReused)
+            event.waitUntil(cacheActivity(installScope, "mediaHits"));
+          else if (observed === metric.mediaBytesFetched)
+            event.waitUntil(cacheActivity(installScope, "mediaMisses"));
+          else if (observed === metric.mediaLeaseResolved)
+            event.waitUntil(cacheActivity(installScope, "mediaAuthRefreshes"));
+        },
+      );
+    })();
     event.respondWith(pdf ? response.then(inlinePdf) : response);
   } else {
     const response = shell.respond(event.request, (work) =>
       event.waitUntil(work),
     );
-    if (response) event.respondWith(response);
+    if (response) {
+      event.respondWith(response);
+      if (event.request.mode === "navigate") {
+        initialTrim ??= refreshMediaPolicy()
+          .then(() => media.trimToBudget())
+          .catch(() => {
+            initialTrim = undefined;
+          });
+        event.waitUntil(initialTrim);
+      }
+    }
   }
 });

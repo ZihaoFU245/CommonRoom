@@ -294,6 +294,7 @@ pub fn router(app: App) -> Router {
         .route(path("/api/register"), post(auth::register))
         .route(path("/api/logout"), post(auth::logout))
         .route(path("/api/me"), get(auth::me))
+        .route(path("/api/sync"), get(auth::background_sync))
         .route(path("/api/account"), post(account_updates::update))
         .route(path("/api/rooms/{id}"), post(rooms::update))
         .route(path("/api/rooms/{id}/cleanup"), post(room_cleanup::update))

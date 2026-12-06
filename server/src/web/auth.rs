@@ -112,13 +112,13 @@ pub(crate) async fn authenticated_identity(
         app,
         cached,
         move |engine| {
-            Identity::capture(engine, config, headers)
-                .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "Invalid or expired credential."))
+            Identity::capture(engine, config.clone(), headers.clone())
+                .ok_or_else(|| session_error(engine, &config, &headers))
         },
         |identity, engine| {
             identity
                 .verify(engine)
-                .map_err(|_| error(StatusCode::UNAUTHORIZED, "Invalid or expired credential."))
+                .map_err(|_| session_error(engine, &identity.config, &identity.headers))
         },
     )
     .await
@@ -463,25 +463,34 @@ pub(crate) async fn me(
     }
     let permit = app.io_permit()?;
     super::admission::spawn_io(permit, async move {
-        let baseline = super::snapshots::browser_baseline(
+        let baseline = match super::snapshots::browser_baseline(
             &app,
             &headers,
             false,
             query.room.filter(|view| view.chars().count() <= 74),
         )
         .await
-        .map_err(|cause| match cause {
-            crate::engine::EngineError::Forbidden(_) => {
-                error(StatusCode::UNAUTHORIZED, "Invalid or expired credential.")
+        {
+            Ok(baseline) => baseline,
+            Err(EngineError::Forbidden(_)) => {
+                return Err(app
+                    .inspect_engine(move |engine, config| {
+                        Ok::<_, ApiError>(session_error(engine, config, &request_headers))
+                    })
+                    .await?);
             }
-            cause => ApiError::from(cause),
-        })?;
+            Err(cause) => return Err(cause.into()),
+        };
         let session_headers = request_headers.clone();
         let (expires, session_id) = app
             .inspect_engine(move |engine, config| {
                 let token = token(config, &session_headers).ok_or_else(expired_session)?;
                 let session = engine.browser_session(token).ok_or_else(expired_session)?;
-                Ok::<_, ApiError>((session.offline_expires(), browser_session_id(token)))
+                let lease = offline_session_lease(config)?;
+                Ok::<_, ApiError>((
+                    session.offline_expires(crate::engine::media::timestamp(), lease),
+                    browser_session_id(token),
+                ))
             })
             .await?;
         let mut response = revalidation::response(
@@ -533,8 +542,110 @@ pub(crate) async fn session_status(
     .await?
 }
 
+#[derive(Deserialize)]
+pub(crate) struct BackgroundSyncQuery {
+    resume: String,
+    session_id: String,
+    colors: Option<u8>,
+    view: Option<String>,
+    delta: Option<u8>,
+}
+
+pub(crate) async fn background_sync(
+    State(app): State<App>,
+    mut headers: HeaderMap,
+    Query(query): Query<BackgroundSyncQuery>,
+) -> Result<Response, ApiError> {
+    check_read_origin(&app, &headers)?;
+    if uuid::Uuid::parse_str(&query.resume).is_err()
+        || query.session_id.len() != 64
+        || query.colors.is_some_and(|colors| colors > 1)
+        || query.delta.is_some_and(|delta| delta > 1)
+        || query
+            .view
+            .as_ref()
+            .is_some_and(|view| view.chars().count() > 74)
+    {
+        return Err(error(StatusCode::BAD_REQUEST, "Invalid sync checkpoint."));
+    }
+    if query.colors == Some(1) {
+        headers.insert("x-chat-name-colors", HeaderValue::from_static("1"));
+    } else {
+        headers.remove("x-chat-name-colors");
+    }
+    let permit = app.io_permit()?;
+    super::admission::spawn_io(permit, async move {
+        authenticated_identity(&app, &headers).await?;
+        if token(&app.config, &headers)
+            .map(browser_session_id)
+            .as_deref()
+            != Some(query.session_id.as_str())
+        {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "The signed-in session changed.",
+            ));
+        }
+        let replay = super::snapshots::resume_background(
+            &app,
+            &headers,
+            query.resume,
+            query.view,
+            query.delta == Some(1),
+        )
+        .await
+        .map_err(|cause| match cause {
+            EngineError::Forbidden(_) => expired_session(),
+            cause => cause.into(),
+        })?;
+        use super::metrics::ReplayOutcome;
+        let metrics = &app.admission.metrics;
+        match replay {
+            None => {
+                let body = r#"{"status":"foreground"}"#;
+                metrics.record_background_sync(ReplayOutcome::Foreground, body.len());
+                Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+            }
+            Some((frames, _)) if frames.is_empty() => {
+                metrics.record_background_sync(ReplayOutcome::Unchanged, 0);
+                Ok(StatusCode::NO_CONTENT.into_response())
+            }
+            Some((frames, resume)) => {
+                let outcome = ReplayOutcome::for_frames(&frames);
+                // Frame strings are already serialized by the shared replay path.
+                let mut body = format!(r#"{{"status":"updated","resume":"{resume}","frames":["#);
+                for (index, frame) in frames.iter().enumerate() {
+                    if index > 0 {
+                        body.push(',');
+                    }
+                    body.push_str(frame.as_str());
+                }
+                body.push_str("]}");
+                metrics.record_background_sync(outcome, body.len());
+                Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+            }
+        }
+    })
+    .await?
+}
+
 fn expired_session() -> ApiError {
     error(StatusCode::UNAUTHORIZED, "Invalid or expired credential.")
+}
+
+fn session_error(engine: &Engine, config: &Config, headers: &HeaderMap) -> ApiError {
+    if token(config, headers).is_some_and(|value| engine.remotely_revoked_device(value)) {
+        ApiError::remote_signout()
+    } else {
+        expired_session()
+    }
+}
+
+fn offline_session_lease(config: &Config) -> Result<u64, ApiError> {
+    config
+        .server
+        .offline_session_lease_seconds()
+        .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, &message))
 }
 
 #[derive(Deserialize)]
@@ -561,6 +672,7 @@ pub(crate) async fn update_session(
         }
         let value = token(&app.config, &headers).ok_or_else(expired_session)?;
         let choice = input.keep_logged_in;
+        let offline_lease_seconds = offline_session_lease(&app.config)?;
         let ordering = app.mutations.metadata().await?;
         let refresh = app
             .with_metadata(&ordering, {
@@ -569,7 +681,7 @@ pub(crate) async fn update_session(
                 move |engine| -> Result<_, ApiError> {
                     identity.verify(engine).map_err(|_| expired_session())?;
                     engine
-                        .prepare_session_refresh(&value, choice, device)
+                        .prepare_session_refresh(&value, choice, device, offline_lease_seconds)
                         .ok_or_else(expired_session)
                 }
             })

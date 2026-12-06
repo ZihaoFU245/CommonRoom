@@ -68,9 +68,26 @@ export const metric = {
   pushReceived: 65,
   pushNotificationAccepted: 66,
   pushNotificationFailed: 67,
+  shellCacheHit: 68,
+  shellCacheMiss: 69,
+  backgroundSyncApplied: 70,
+  backgroundSyncUnchanged: 71,
+  backgroundSyncForeground: 72,
+  backgroundSyncTimeout: 73,
+  backgroundSyncFailed: 74,
+  firstChatCachedShell: 75,
+  firstChatNetworkShell: 76,
 } as const;
 
 export type ClientMetric = (typeof metric)[keyof typeof metric];
+export const backgroundSyncMetrics = {
+  applied: metric.backgroundSyncApplied,
+  unchanged: metric.backgroundSyncUnchanged,
+  foreground: metric.backgroundSyncForeground,
+  timeout: metric.backgroundSyncTimeout,
+  failed: metric.backgroundSyncFailed,
+} as const;
+export type BackgroundSyncOutcome = keyof typeof backgroundSyncMetrics;
 export const mediaMetrics = [
   metric.mediaBytesReused,
   metric.mediaBytesFetched,

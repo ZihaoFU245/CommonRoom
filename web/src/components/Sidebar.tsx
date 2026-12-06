@@ -59,6 +59,7 @@ interface Props {
   profileOpen: boolean;
   settingsButton: RefObject<HTMLButtonElement>;
   updateUnread: boolean;
+  compatibilityWarning?: string | undefined;
   toggleNotifications: () => void;
   notifications: boolean;
   logout: () => void;
@@ -78,6 +79,7 @@ export function Sidebar({
   profileOpen,
   settingsButton,
   updateUnread,
+  compatibilityWarning,
   toggleNotifications,
   notifications,
   logout,
@@ -221,6 +223,11 @@ export function Sidebar({
           <Brand />
         )}
       </div>
+      {compatibilityWarning && (
+        <p class="server-compatibility-warning" role="status">
+          {compatibilityWarning}
+        </p>
+      )}
       <nav
         class="navigation"
         aria-label={mobile ? "Chats" : "Conversations"}

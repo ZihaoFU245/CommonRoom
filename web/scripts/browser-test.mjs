@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,7 @@ const remote = args[0] === "--remote-server";
 const pushWorker = args[0] === "--push-worker";
 const pushProbe = pushWorker || args[0] === "--push-settings";
 const offlinePwa = args.includes("--offline-pwa");
+const olderServer = args.includes("--older-server");
 const plainHttp = remote && args[1] === "http";
 const candidates = process.env.CHROME_BIN
   ? [process.env.CHROME_BIN]
@@ -45,7 +46,9 @@ if (!executable)
   );
 const profile = await mkdtemp(join(tmpdir(), "chatroom-web-browser-"));
 let server, browser, socket, fixture;
+let publishUpdate;
 const events = [];
+const pushSyncRequests = [];
 const pending = new Map();
 let serial = 0;
 try {
@@ -75,6 +78,22 @@ try {
       close: () =>
         new Promise((resolveClose) => serving.httpServer.close(resolveClose)),
     };
+    if (offlinePwa) {
+      publishUpdate = async () => {
+        const manifest = join(outDir, "commonroom-build.json");
+        const { build: old } = JSON.parse(await readFile(manifest, "utf8"));
+        const next = `${old[0] === "f" ? "e" : "f"}${old.slice(1)}`;
+        for (const name of ["index.html", "media-cache.js"]) {
+          const path = join(outDir, name);
+          await writeFile(
+            path,
+            (await readFile(path, "utf8")).replaceAll(old, next),
+          );
+        }
+        await writeFile(manifest, JSON.stringify({ build: next }));
+        return next;
+      };
+    }
   } else {
     server = await createServer({
       root,
@@ -93,6 +112,13 @@ try {
                 name: "push-probe",
                 configureServer(probeServer) {
                   probeServer.middlewares.use((request, response, next) => {
+                    if (request.url?.startsWith("/push-chat/api/sync?")) {
+                      pushSyncRequests.push(
+                        new URL(request.url, "http://localhost").searchParams,
+                      );
+                      response.writeHead(204).end();
+                      return;
+                    }
                     if (request.url === "/push-controls/") {
                       response.setHeader("Content-Type", "text/html");
                       response.end(
@@ -124,6 +150,7 @@ try {
       plainHttp || args[1] === "same-origin",
       plainHttp,
       offlinePwa,
+      olderServer,
     );
   browser = spawn(
     executable,
@@ -270,6 +297,17 @@ try {
       { service: "notifications" },
       sessionId,
     );
+    await command(
+      "BackgroundService.startObserving",
+      { service: "pushMessaging" },
+      sessionId,
+    );
+    for (const service of ["notifications", "pushMessaging"])
+      await command(
+        "BackgroundService.setRecording",
+        { service, shouldRecord: true },
+        sessionId,
+      );
     async function evaluate(expression, targetSession = sessionId) {
       const result = await command(
         "Runtime.evaluate",
@@ -308,6 +346,7 @@ try {
       const diagnostics = events.filter(
         ({ method, params }) =>
           method === "Runtime.exceptionThrown" ||
+          method.startsWith("BackgroundService.") ||
           (method.startsWith("ServiceWorker.") &&
             JSON.stringify(params).includes(origin)),
       );
@@ -358,7 +397,7 @@ try {
         `
         import("/src/api/offlineAccount.ts").then(({ beginOfflineAccount }) =>
           beginOfflineAccount(${JSON.stringify(scope)},
-            { account_access: { id: "bob" }, policy_revision: 0 },
+            { account_access: { id: "bob" }, policy_revision: 0, resume: "9d665057-8858-42c6-87f2-4cabc414edff" },
             Date.now() + 60000, ${JSON.stringify(metricsSession)})
         )
       `,
@@ -366,6 +405,29 @@ try {
       );
       await command("Target.closeTarget", { targetId: chat.targetId });
       await waitFor(async () => !(await chatIsOpen()));
+      await command("Page.bringToFront", {}, sessionId);
+      await command(
+        "ServiceWorker.startWorker",
+        { scopeURL: scope },
+        sessionId,
+      );
+      const completedPush = (start) =>
+        waitFor(
+          () =>
+            events
+              .slice(start)
+              .some(
+                ({ method, params }) =>
+                  method ===
+                    "BackgroundService.backgroundServiceEventReceived" &&
+                  params.backgroundServiceEvent.eventName ===
+                    "Push event completed" &&
+                  params.backgroundServiceEvent.serviceWorkerRegistrationId ===
+                    registrationId,
+              ),
+          "push event completion",
+        );
+      const firstPush = events.length;
       await command(
         "ServiceWorker.deliverPushMessage",
         {
@@ -377,26 +439,33 @@ try {
             title: "bob",
             body: "Hello from the closed-tab test!",
             metrics_session: metricsSession,
+            sync_session: metricsSession,
           }),
         },
         sessionId,
       );
       const notification = await waitFor(
         () =>
-          evaluate(`
-      navigator.serviceWorker.getRegistration('/push-chat/').then(registration =>
-        registration.getNotifications({ tag: 'commonroom-push:closed-tab' }).then(([notification]) =>
-          notification && { title: notification.title, body: notification.body, data: notification.data }
-        )
-      )
-    `),
-        "closed-tab notification",
+          events
+            .filter(
+              ({ method }) =>
+                method === "BackgroundService.backgroundServiceEventReceived",
+            )
+            .map(({ params }) => params.backgroundServiceEvent)
+            .find(
+              ({ eventName, instanceId }) =>
+                eventName === "Notification displayed" &&
+                instanceId === "commonroom-push:closed-tab",
+            ),
+        "closed-tab notification displayed",
       );
-      assert.deepEqual(notification, {
-        title: "bob",
-        body: "Hello from the closed-tab test!",
-        data: { id: "closed-tab", view: "@direct:bob" },
-      });
+      const notificationFields = Object.fromEntries(
+        notification.eventMetadata.map(({ key, value }) => [key, value]),
+      );
+      assert.equal(notificationFields.Title, "bob");
+      assert.equal(notificationFields.Body, "Hello from the closed-tab test!");
+      await completedPush(firstPush);
+      assert.equal(pushSyncRequests.length, 0, "push sync is off by default");
       const reopened = await command("Target.createTarget", { url: scope });
       try {
         const { sessionId: reopenedSession } = await command(
@@ -422,11 +491,47 @@ try {
           failed: 0,
         });
         assert.equal(await read(metricsSession), undefined);
+        await evaluate(
+          `import("/src/api/offlineAccount.ts").then(({ updateBackgroundPreferences }) =>
+            updateBackgroundPreferences(${JSON.stringify(scope)}, { messages: true, push: true }))`,
+          reopenedSession,
+        );
       } finally {
         await command("Target.closeTarget", { targetId: reopened.targetId });
       }
+      const deliverSyncPush = async (id, session) => {
+        const start = events.length;
+        await command(
+          "ServiceWorker.deliverPushMessage",
+          {
+            origin,
+            registrationId,
+            data: JSON.stringify({
+              id,
+              view: "@direct:bob",
+              title: "Bob",
+              sync_session: session,
+            }),
+          },
+          sessionId,
+        );
+        await completedPush(start);
+      };
+      await deliverSyncPush("old-account", "b".repeat(64));
+      assert.equal(
+        pushSyncRequests.length,
+        0,
+        "a different session cannot wake message sync",
+      );
+      await deliverSyncPush("sync-enabled", metricsSession);
+      await waitFor(
+        () => pushSyncRequests.length === 1,
+        "opt-in push sync request",
+      );
+      assert.equal(pushSyncRequests[0].get("session_id"), metricsSession);
+      assert.equal(pushSyncRequests[0].get("view"), "@direct:bob");
       console.log(
-        "PASS the service worker shows the notification with the chat tab closed and records its outcome for the same session",
+        "PASS Web Push shows notifications, records outcomes, and only syncs with opt-in for the matching session",
       );
     }
     await command("Runtime.enable", {}, sessionId);
@@ -549,6 +654,8 @@ try {
         fixture,
         events,
         offlinePwa,
+        publishUpdate,
+        olderServer,
       });
     } catch (error) {
       const diagnostic = await command(

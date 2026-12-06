@@ -5,6 +5,8 @@ import { AppearanceSettings } from "./settings/AppearanceSettings.tsx";
 import { FormattingSettings } from "./settings/FormattingSettings.tsx";
 import { NotificationSettings } from "./settings/NotificationSettings.tsx";
 import { SecuritySettings } from "./settings/SecuritySettings.tsx";
+import { StorageSettings } from "./settings/StorageSettings.tsx";
+import { BackgroundSyncSettings } from "./settings/BackgroundSyncSettings.tsx";
 import type { SettingsProps } from "./settings/types.ts";
 
 export function SettingsContent({
@@ -31,5 +33,9 @@ export function SettingsContent({
       return <NotificationSettings context={state} />;
     case "security":
       return <SecuritySettings {...props} />;
+    case "storage":
+      return <StorageSettings />;
+    case "background":
+      return <BackgroundSyncSettings />;
   }
 }

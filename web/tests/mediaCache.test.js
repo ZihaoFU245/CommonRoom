@@ -1,7 +1,10 @@
 import { mediaResolution } from "./helpers/mediaResolve.js";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MediaCache } from "../src/features/conversation/mediaCache.ts";
+import {
+  deviceMediaPolicy,
+  MediaCache,
+} from "../src/features/conversation/mediaCache.ts";
 const base = "https://chat.test/chat/";
 const path = `${base}api/media/d5cd8a44-d8b7-4c63-91fe-3cc63f106178/file`;
 function fixture(filePath = path) {
@@ -95,6 +98,29 @@ function fixture(filePath = path) {
     },
   };
 }
+test("the combined cache limit reserves space for offline messages", async () => {
+  assert.deepEqual(await deviceMediaPolicy({ cacheMiB: 64 }), {
+    bytes: 40 * 1024 * 1024,
+  });
+});
+test("purging media removes cached bytes and recency records", async () => {
+  const f = fixture();
+  const instance = new MediaCache(f.storage, f.network);
+  assert.equal(await (await f.load(instance)).text(), "abcdef");
+  await Promise.all(f.work);
+  const recency = await f.storage.open("commonroom-media-recency");
+  assert.equal((await recency.keys()).length, 1);
+  assert.equal(await instance.usageBytes(), 6);
+
+  await instance.purge();
+  assert.equal(await instance.usageBytes(), 0);
+  assert.equal((await recency.keys()).length, 0);
+
+  assert.equal(await (await f.load(instance)).text(), "abcdef");
+  await Promise.all(f.work);
+  assert.equal(await instance.usageBytes(), 6);
+  assert.equal((await recency.keys()).length, 1);
+});
 test("repeated full and range hits persist small recency records without rewriting bytes", async (t) => {
   let now = 100_000;
   t.mock.method(Date, "now", () => now);

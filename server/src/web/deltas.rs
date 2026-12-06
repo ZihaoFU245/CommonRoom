@@ -3,9 +3,10 @@ use axum::extract::ws::Utf8Bytes;
 use blake2::{Blake2s256, Digest};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
-#[derive(Default)]
-pub(super) struct Tails(HashMap<String, Tail>);
+#[derive(Clone, Default)]
+pub(super) struct Tails(HashMap<String, Arc<Tail>>);
 
 struct Tail {
     revision: u64,
@@ -27,6 +28,13 @@ impl Tail {
 }
 
 impl Tails {
+    pub(super) fn estimated_bytes(&self) -> usize {
+        self.0
+            .iter()
+            .map(|(id, tail)| 128 + id.len() + 96 * tail.messages.len())
+            .sum()
+    }
+
     pub(super) fn encode(&mut self, frame: Utf8Bytes) -> Utf8Bytes {
         let Ok(value) = serde_json::from_str::<Value>(frame.as_str()) else {
             return frame;
@@ -85,7 +93,7 @@ impl Tails {
                 .as_u64()
                 .and_then(|revision| Tail::new(revision, messages)),
         ) {
-            self.0.insert(id.to_owned(), tail);
+            self.0.insert(id.to_owned(), Arc::new(tail));
         }
     }
 
@@ -123,7 +131,7 @@ impl Tails {
             let encoded = delta.to_string();
             (encoded.len() < full_bytes).then_some(encoded)
         });
-        self.0.insert(id.to_owned(), next);
+        self.0.insert(id.to_owned(), Arc::new(next));
         delta
     }
 }

@@ -31,6 +31,7 @@ export function UserProfile({
   heading,
   screen,
   appUpdate,
+  compatibilityWarning,
   onOpenPage,
   onBack,
   onClose,
@@ -38,7 +39,16 @@ export function UserProfile({
 }: SettingsProps & {
   heading: RefObject<HTMLHeadingElement>;
   screen: ProfileScreen;
-  appUpdate?: { available: boolean; dismiss: () => void };
+  appUpdate?:
+    | {
+        available: boolean;
+        ready: boolean;
+        error: string;
+        dismiss: () => void;
+        refresh: () => void;
+      }
+    | undefined;
+  compatibilityWarning?: string | undefined;
   onOpenPage: (page: ProfilePage) => void;
   onBack: () => void;
   onClose: () => void;
@@ -158,9 +168,21 @@ export function UserProfile({
           </div>
           <section class="conversation-info-group">
             <h3>Settings</h3>
+            {isOverview && compatibilityWarning && (
+              <p class="server-compatibility-warning" role="status">
+                {compatibilityWarning}
+              </p>
+            )}
             <div class="conversation-settings-rows">
               {isOverview && appUpdate?.available && (
-                <AppUpdateRow onDismiss={appUpdate.dismiss} />
+                <>
+                  <AppUpdateRow
+                    ready={appUpdate.ready}
+                    onDismiss={appUpdate.dismiss}
+                    onRefresh={appUpdate.refresh}
+                  />
+                  {appUpdate.error && <p role="alert">{appUpdate.error}</p>}
+                </>
               )}
               {(
                 Object.keys(settingsSections) as Array<

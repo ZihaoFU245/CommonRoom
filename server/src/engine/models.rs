@@ -72,6 +72,8 @@ pub struct Data {
     pub private: BTreeMap<String, PrivateChat>,
     pub next_sequence: u64,
     pub sessions: BTreeMap<String, Session>,
+    #[serde(default, skip_serializing_if = "std::collections::VecDeque::is_empty")]
+    pub(super) revoked_devices: std::collections::VecDeque<(String, u64)>,
     pub policy: super::authorization::Policy,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -88,9 +90,8 @@ pub struct Session {
     pub(crate) push: Option<crate::push::Subscription>,
 }
 impl Session {
-    pub(crate) fn offline_expires(&self) -> u64 {
-        self.expires
-            .min(super::now() + u64::from(super::BROWSER_SESSION_SECONDS))
+    pub(crate) fn offline_expires(&self, at: u64, lease_seconds: u64) -> u64 {
+        self.expires.min(at.saturating_add(lease_seconds))
     }
 }
 #[derive(Clone, Serialize)]

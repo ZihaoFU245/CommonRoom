@@ -9,6 +9,8 @@ import { mediaFileUrl } from "../../api/mediaFile.ts";
 import { NetworkError } from "../../api/networkError.ts";
 import {
   offlineMediaAccount,
+  offlineMessageByteBudget,
+  type DeviceStorageSettings,
   readOfflineMedia,
   saveOfflineMedia,
 } from "../../api/offlineAccount.ts";
@@ -20,6 +22,36 @@ const touchInterval = 60_000;
 const fillLimit = 4;
 // Bound cloned response bodies waiting for serialized Cache writes as well as disk use.
 const fillByteLimit = 256 * 1024 * 1024;
+interface MediaCachePolicy {
+  bytes: number;
+}
+
+const defaultMediaCachePolicy: MediaCachePolicy = {
+  bytes: byteLimit,
+};
+
+export async function deviceMediaPolicy(
+  settings: DeviceStorageSettings,
+): Promise<MediaCachePolicy> {
+  const estimate = await navigator.storage?.estimate().catch(() => undefined);
+  return {
+    bytes: Math.max(
+      0,
+      Math.min(settings.cacheMiB * 1024 * 1024, estimate?.quota ?? Infinity) -
+        offlineMessageByteBudget,
+    ),
+  };
+}
+
+function accessedAt(saved?: Response) {
+  const value = saved?.headers.get("X-Accessed-At") ?? "";
+  const accessed = Number(value);
+  return saved?.status === 200 &&
+    /^\d+$/u.test(value) &&
+    Number.isSafeInteger(accessed)
+    ? accessed
+    : undefined;
+}
 
 // Cache maintenance is optional for a live response. Only browser storage and
 // background cancellation failures may be ignored; programming failures escape
@@ -41,9 +73,9 @@ function ignoreStorageFailure(error: unknown): void {
 
 // Coordinate disk budgets across worker replacement and other same-origin tabs.
 // Older/storage-limited browsers retain the instance's serialized write fallback.
-function maintain(work: () => Promise<void>): Promise<void> {
+function maintain(name: string, work: () => Promise<void>): Promise<void> {
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
-  return locks ? locks.request(cacheName, work) : work();
+  return locks ? locks.request(name, work) : work();
 }
 interface Fill {
   done: Promise<void>;
@@ -193,6 +225,12 @@ export class MediaCache {
   private readonly network: typeof fetch;
   private readonly access: MediaAccess;
   private readonly offlineScope: string | undefined;
+  private readonly cacheName: string;
+  private readonly recencyCacheName: string;
+  private policy = defaultMediaCachePolicy;
+  private get entryLimit() {
+    return Math.max(32, Math.ceil(this.policy.bytes / (2 * 1024 * 1024)));
+  }
   constructor(
     storage: MediaCacheStorage,
     network: typeof fetch = (...args) => fetch(...args),
@@ -202,6 +240,10 @@ export class MediaCache {
     this.network = network;
     this.access = new MediaAccess(network);
     this.offlineScope = offlineScope;
+    const path = offlineScope && new URL(offlineScope).pathname;
+    const suffix = path && path !== "/" ? `:${path}` : "";
+    this.cacheName = cacheName + suffix;
+    this.recencyCacheName = recencyCacheName + suffix;
   }
   private reserve(key: string, size: number): Fill | undefined {
     if (
@@ -240,7 +282,7 @@ export class MediaCache {
     saved.body?.cancel().catch(() => {});
     // Recheck under the write lock: another worker may have replaced the record.
     const work = this.writes.then(() =>
-      maintain(async () => {
+      maintain(this.cacheName, async () => {
         saved = await cache.match(key);
         file = saved && decode(saved);
         if (!saved || file) return;
@@ -248,7 +290,7 @@ export class MediaCache {
         await cache.delete(key);
         this.forget(key);
         await this.storage
-          .open(recencyCacheName)
+          .open(this.recencyCacheName)
           .then((recency) => recency.delete(key))
           .catch(ignoreStorageFailure);
         saved = undefined;
@@ -299,7 +341,7 @@ export class MediaCache {
     const previous = this.persistedAt.get(key);
     this.touched.delete(key);
     this.touched.set(key, now);
-    if (this.touched.size > entryLimit) {
+    if (this.touched.size > this.entryLimit) {
       const oldest = this.touched.keys().next().value;
       if (oldest !== undefined) {
         this.touched.delete(oldest);
@@ -309,7 +351,7 @@ export class MediaCache {
     if (
       (previous !== undefined && now - previous < touchInterval) ||
       this.recencyWrites.has(key) ||
-      this.recencyWrites.size >= entryLimit
+      this.recencyWrites.size >= this.entryLimit
     )
       return;
     this.persistedAt.set(key, now);
@@ -319,8 +361,8 @@ export class MediaCache {
       // timestamps change; immutable bodies and cross-worker reconciliation stay separate.
       const work = this.writes
         .then(() =>
-          maintain(async () => {
-            const recency = await this.storage.open(recencyCacheName);
+          maintain(this.cacheName, async () => {
+            const recency = await this.storage.open(this.recencyCacheName);
             while (this.recencyWrites.size) {
               const batch = [...this.recencyWrites];
               for (const key of batch)
@@ -336,7 +378,7 @@ export class MediaCache {
               const records = await recency.keys();
               for (const record of records.slice(
                 0,
-                Math.max(0, records.length - entryLimit),
+                Math.max(0, records.length - this.entryLimit),
               ))
                 await recency.delete(record);
               for (const key of batch) this.recencyWrites.delete(key);
@@ -362,32 +404,25 @@ export class MediaCache {
     size: number,
   ) {
     const needsSpace = () =>
-      index.sizes.size >= entryLimit || index.bytes + size > byteLimit;
+      index.sizes.size + (size > 0 ? 1 : 0) > this.entryLimit ||
+      index.bytes + size > this.policy.bytes;
     if (!needsSpace()) return;
     const keys = [...index.sizes.keys()];
+    const timestamps = new Map<string, number>();
     let recency: MediaCacheStore | undefined;
     try {
-      recency = await this.storage.open(recencyCacheName);
+      recency = await this.storage.open(this.recencyCacheName);
       const records = recency;
       // Read/rank once per insertion, even if a large object evicts many files.
-      const timestamps = new Map(
-        await Promise.all(
-          keys.map(async (key): Promise<[string, number]> => {
-            const saved = await records.match(key);
-            const value = saved?.headers.get("X-Accessed-At") ?? "";
-            const accessed = Number(value);
-            const valid =
-              saved?.status === 200 &&
-              /^\d+$/u.test(value) &&
-              Number.isSafeInteger(accessed);
-            if (saved && !valid) await records.delete(key);
-            return [
-              key,
-              Math.max(this.touched.get(key) ?? 0, valid ? accessed : 0),
-            ];
-          }),
-        ),
-      );
+      for (const [key, accessed] of await Promise.all(
+        keys.map(async (key): Promise<[string, number]> => {
+          const saved = await records.match(key);
+          const accessed = accessedAt(saved);
+          if (saved && accessed === undefined) await records.delete(key);
+          return [key, Math.max(this.touched.get(key) ?? 0, accessed ?? 0)];
+        }),
+      ))
+        timestamps.set(key, accessed);
       const ranks = new Map(
         [...this.touched.keys()].map((key, rank) => [key, rank]),
       );
@@ -407,8 +442,62 @@ export class MediaCache {
       if (!needsSpace()) break;
       await cache.delete(key);
       this.forget(key);
+      this.touched.delete(key);
+      this.persistedAt.delete(key);
       await recency?.delete(key).catch(ignoreStorageFailure);
     }
+  }
+  trimToBudget() {
+    const work = this.writes.then(() =>
+      maintain(this.cacheName, async () => {
+        const cache = await this.storage.open(this.cacheName);
+        const index = await this.accounting(cache);
+        await this.evict(cache, index, 0);
+      }),
+    );
+    this.writes = work.catch(() => {
+      this.index = null;
+    });
+    return work;
+  }
+  configure(policy: MediaCachePolicy) {
+    this.policy = policy;
+  }
+  async usageBytes() {
+    // Keep read-only usage outside the write queue.
+    let bytes = 0;
+    const cache = await this.storage.open(this.cacheName);
+    const keys = await cache.keys();
+    for (let offset = 0; offset < keys.length; offset += 32) {
+      await Promise.all(
+        keys.slice(offset, offset + 32).map(async (key) => {
+          const saved = await cache.match(key);
+          const size = saved && cachedFile(saved)?.size;
+          saved?.body?.cancel().catch(() => {});
+          bytes += size ?? 0;
+        }),
+      );
+    }
+    return bytes;
+  }
+  purge() {
+    const work = this.writes.then(() =>
+      maintain(this.cacheName, async () => {
+        const [cache, recency] = await Promise.all([
+          this.storage.open(this.cacheName),
+          this.storage.open(this.recencyCacheName),
+        ]);
+        for (const key of await cache.keys()) await cache.delete(key);
+        for (const key of await recency.keys()) await recency.delete(key);
+        this.index = null;
+        this.touched.clear();
+        this.persistedAt.clear();
+      }),
+    );
+    this.writes = work.catch(() => {
+      this.index = null;
+    });
+    return work;
   }
   invalidate(ids?: readonly string[]): void {
     this.access.clear(ids);
@@ -514,7 +603,7 @@ export class MediaCache {
     if (repair?.token !== token) {
       await waitForFill(this.fills.get(key)?.done ?? Promise.resolve(), signal);
       const done = this.writes.then(() =>
-        maintain(async () => {
+        maintain(this.cacheName, async () => {
           await cache.delete(key);
           this.forget(key);
         }),
@@ -542,7 +631,7 @@ export class MediaCache {
     let cache: MediaCacheStore | undefined;
     let cached: Response | undefined;
     try {
-      cache = await this.storage.open(cacheName);
+      cache = await this.storage.open(this.cacheName);
       cached = await cache.match(key.href);
     } catch {
       cache = undefined;
@@ -608,7 +697,7 @@ export class MediaCache {
             await waitForFill(filling.done, request.signal);
             request.signal.throwIfAborted();
             saved = await this.read(cache, key.href, info);
-          } else if (info.size <= byteLimit) {
+          } else if (info.size <= Math.min(byteLimit, this.policy.bytes)) {
             reservation = this.reserve(key.href, info.size);
           }
         }
@@ -685,7 +774,11 @@ export class MediaCache {
         reservation = undefined;
         const work = this.writes
           .then(() =>
-            maintain(async () => {
+            maintain(this.cacheName, async () => {
+              if (size > Math.min(byteLimit, this.policy.bytes)) {
+                copy.body?.cancel().catch(() => {});
+                return;
+              }
               const index = await this.accounting(target);
               // Concurrent misses may already have filled this key.
               await target.delete(key.href);

@@ -1,5 +1,159 @@
 use super::*;
 
+#[tokio::test]
+async fn background_sync_reuses_bounded_replay_and_advances_a_session_checkpoint() {
+    use crate::web::media::tests::request;
+    let app = login_test_app();
+    {
+        let mut engine = app.engine().unwrap();
+        let hash = engine.password_hash("alice").unwrap().to_owned();
+        engine
+            .login("sync-token".into(), "alice", &hash, None)
+            .unwrap();
+        engine
+            .login("other-token".into(), "alice", &hash, None)
+            .unwrap();
+        engine.execute(None, None, "/room new team").unwrap();
+        engine.execute(None, None, "/room add alice #team").unwrap();
+        engine.execute(None, None, "/room new other").unwrap();
+        engine
+            .execute(None, None, "/room add alice #other")
+            .unwrap();
+        engine
+            .execute(Some("alice"), Some("team"), "original")
+            .unwrap();
+        engine
+            .execute(Some("alice"), Some("team"), "to be removed")
+            .unwrap();
+        engine
+            .execute(Some("alice"), Some("team"), &"retained ".repeat(128))
+            .unwrap();
+    }
+    let session_id = crate::engine::browser_session_id("sync-token");
+    let (status, baseline) = request(&app, "sync-token", "GET", "/api/me", json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    let sync_path = |token: &str| format!("/api/sync?resume={token}&session_id={session_id}");
+    let path = sync_path(baseline["resume"].as_str().unwrap());
+    assert_eq!(
+        request(&app, "sync-token", "GET", &path, json!(null))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        request(&app, "other-token", "GET", &path, json!(null))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    {
+        let mut engine = app.engine().unwrap();
+        let history = engine.history("alice", "team").unwrap();
+        let original = &history.messages[0].id;
+        let removed = &history.messages[1].id;
+        engine
+            .execute(
+                Some("alice"),
+                Some("team"),
+                &format!("/edit {original} edited"),
+            )
+            .unwrap();
+        engine
+            .execute(Some("alice"), Some("team"), &format!("/retract {removed}"))
+            .unwrap();
+        engine
+            .execute(Some("alice"), Some("other"), "left for later")
+            .unwrap();
+    }
+    let (status, replay) = request(
+        &app,
+        "sync-token",
+        "GET",
+        &format!("{path}&view=team&delta=1"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay["status"], "updated");
+    let conversations = replay["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|frame| frame["kind"] == "conversation_delta")
+        .collect::<Vec<_>>();
+    assert_eq!(conversations.len(), 1);
+    let upsert = conversations[0]["upsert"].as_array().unwrap();
+    assert_eq!(upsert.len(), 1);
+    assert_eq!(upsert[0]["text"], "edited");
+    let sequences = conversations[0]["sequences"].as_array().unwrap();
+    assert_eq!(sequences.len(), 2);
+    {
+        let mut engine = app.engine().unwrap();
+        let history = engine.history("alice", "team").unwrap();
+        let original = &history.messages[0].id;
+        engine
+            .execute(
+                Some("alice"),
+                Some("team"),
+                &format!("/edit {original} edited again"),
+            )
+            .unwrap();
+    }
+    let next = sync_path(replay["resume"].as_str().unwrap());
+    let (status, replay) = request(
+        &app,
+        "sync-token",
+        "GET",
+        &format!("{next}&view=team&delta=1"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let delta = replay["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|frame| frame["kind"] == "conversation_delta")
+        .expect("a second background checkpoint can produce a delta");
+    assert_eq!(
+        delta["base_revision"],
+        conversations[0]["unread"]["revision"]
+    );
+    assert_eq!(delta["upsert"].as_array().unwrap().len(), 1);
+    assert_eq!(delta["upsert"][0]["text"], "edited again");
+    let next = sync_path(replay["resume"].as_str().unwrap());
+    let (status, replay) = request(&app, "sync-token", "GET", &next, json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(replay["frames"].as_array().unwrap().iter().any(|frame| {
+        frame["kind"] == "conversation" && frame["messages"][0]["text"] == "left for later"
+    }));
+    let next = sync_path(replay["resume"].as_str().unwrap());
+    assert_eq!(
+        request(&app, "sync-token", "GET", &next, json!(null))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, fallback) = request(
+        &app,
+        "sync-token",
+        "GET",
+        &sync_path(&uuid::Uuid::new_v4().to_string()),
+        json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fallback["status"], "foreground");
+    let stats = app.admission.metrics.stats();
+    let sync = &stats["background_sync"];
+    assert_eq!(sync["delta"]["responses"], 2);
+    assert!(sync["delta"]["bytes"].as_u64().unwrap() > 0);
+    assert_eq!(sync["full_tail"]["responses"], 1);
+    assert_eq!(sync["foreground"]["responses"], 1);
+    assert_eq!(sync["unchanged"]["responses"], 2);
+    assert_eq!(sync["unchanged"]["bytes"], 0);
+}
+
 #[test]
 fn baselines_survive_unrelated_history_and_sessions_but_refresh_visible_changes() {
     let mut engine = Engine::open(std::path::Path::new(":memory:")).unwrap();
@@ -269,9 +423,10 @@ async fn browser_json_revalidates_only_after_current_access_checks() {
         assert_eq!(initial.status(), StatusCode::OK, "{path}");
         if path == "/api/me" {
             assert_eq!(initial.headers()["x-chat-client-metrics"], "25, 2");
+            assert_eq!(initial.headers()["x-chat-client-metrics-series"], "77");
             assert_eq!(
                 initial.headers()[header::ACCESS_CONTROL_EXPOSE_HEADERS],
-                "X-Chat-Client-Metrics, X-Chat-Session-Expires, X-Chat-Session-Id"
+                "X-Chat-Client-Metrics, X-Chat-Client-Metrics-Series, X-Chat-Session-Expires, X-Chat-Session-Id"
             );
             assert!(
                 initial.headers()["x-chat-session-expires"]
@@ -290,6 +445,7 @@ async fn browser_json_revalidates_only_after_current_access_checks() {
         assert_eq!(validated.status(), StatusCode::NOT_MODIFIED, "{path}");
         if path == "/api/me" {
             assert_eq!(validated.headers()["x-chat-client-metrics"], "25, 2");
+            assert_eq!(validated.headers()["x-chat-client-metrics-series"], "77");
             assert_eq!(
                 validated.headers()["x-chat-session-expires"],
                 initial.headers()["x-chat-session-expires"]

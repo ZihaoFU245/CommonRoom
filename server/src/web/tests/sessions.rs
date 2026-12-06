@@ -500,6 +500,51 @@ async fn remembered_sign_in_changes_only_the_current_session_and_cookie() {
 }
 
 #[tokio::test]
+async fn configured_offline_lease_respects_the_actual_session_expiry() {
+    use axum::http::header;
+    use tower::ServiceExt;
+    let mut app = login_test_app();
+    Arc::make_mut(&mut app.config).server.offline_session_lease = "7d".into();
+    let login = routed_login(&app, "correct-password", "198.51.100.1").await;
+    let cookie = login.headers()[header::SET_COOKIE].to_str().unwrap();
+    let (credentials, _) = cookie.split_once(';').unwrap();
+    let (_, token) = credentials.split_once('=').unwrap();
+    let (account, expiry) = {
+        let engine = app.engine_read().unwrap();
+        (
+            engine.active_account_id("alice").unwrap().to_owned(),
+            engine.browser_session(token).unwrap().expires,
+        )
+    };
+    let me = router(app.clone())
+        .oneshot(
+            axum::http::Request::get("/api/me")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::COOKIE, credentials)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(me.status(), StatusCode::OK);
+    assert_eq!(me.headers()["x-chat-session-expires"], expiry.to_string());
+    let before = crate::engine::media::timestamp();
+    let (status, lease) = crate::web::media::tests::request(
+        &app,
+        token,
+        "POST",
+        "/api/session",
+        json!({"account_id":account,"keep_logged_in":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let offline = lease["offline_expires"].as_u64().unwrap();
+    let week = 7 * 24 * 60 * 60;
+    assert!((before + week..=crate::engine::media::timestamp() + week).contains(&offline));
+    assert!(offline < lease["expires"].as_u64().unwrap());
+}
+
+#[tokio::test]
 async fn signed_in_device_revocation_is_private_durable_and_stops_push() {
     use crate::engine::browser_session_id;
     use crate::web::media::tests::{app, request};
@@ -591,6 +636,11 @@ async fn signed_in_device_revocation_is_private_durable_and_stops_push() {
     }
     assert!(matches!(changes.try_recv(), Ok(Change::Account(name)) if name == "alice"));
     assert!(changes.try_recv().is_err());
+    for path in ["/api/me", "/api/session"] {
+        let (status, response) = request(&app, target_token, "GET", path, json!(null)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(response["code"], "session_revoked");
+    }
     assert!(
         app.engine_read()
             .unwrap()
@@ -612,6 +662,7 @@ async fn signed_in_device_revocation_is_private_durable_and_stops_push() {
     drop(app);
     let reopened = Engine::open(&path).unwrap();
     assert!(reopened.browser_session(target_token).is_none());
+    assert!(reopened.remotely_revoked_device(target_token));
     assert!(reopened.browser_session("alice").is_some());
     assert!(reopened.browser_session("bob").is_some());
 }

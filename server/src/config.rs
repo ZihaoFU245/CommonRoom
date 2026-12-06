@@ -37,6 +37,7 @@ pub struct ServerConfig {
     pub write_timeout_seconds: u64,
     pub request_timeout_seconds: u64,
     pub ordering_timeout_seconds: u64,
+    pub offline_session_lease: String,
     pub cache: CacheConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_metrics_sample_percent: Option<u8>,
@@ -56,14 +57,34 @@ impl Default for ServerConfig {
             write_timeout_seconds: 30,
             request_timeout_seconds: 120,
             ordering_timeout_seconds: 5,
+            offline_session_lease: "12h".into(),
             cache: CacheConfig::default(),
             client_metrics_sample_percent: None,
         }
     }
 }
 impl ServerConfig {
+    pub(crate) fn offline_session_lease_seconds(&self) -> Result<u64, String> {
+        let duration = &self.offline_session_lease;
+        let seconds =
+            [("m", 60), ("h", 3600), ("d", 86400)]
+                .into_iter()
+                .find_map(|(unit, scale)| {
+                    let amount = duration.strip_suffix(unit)?;
+                    if amount.is_empty() || !amount.bytes().all(|byte| byte.is_ascii_digit()) {
+                        return None;
+                    }
+                    amount.parse::<u64>().ok()?.checked_mul(scale)
+                });
+        seconds.filter(|seconds| *seconds > 0).ok_or_else(|| {
+            "server.offline_session_lease must be a positive duration such as 30m, 12h or 7d."
+                .into()
+        })
+    }
+
     fn validate(&self) -> Result<(), String> {
         self.cache.validate()?;
+        self.offline_session_lease_seconds()?;
         if self
             .client_metrics_sample_percent
             .is_some_and(|percent| percent > 100)

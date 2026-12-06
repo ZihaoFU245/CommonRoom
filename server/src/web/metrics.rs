@@ -24,8 +24,66 @@ pub(crate) struct Metrics {
     pub password_rejections: AtomicU64,
     pub socket_rejections: AtomicU64,
     pub socket_replacements: AtomicU64,
+    background_sync: [ReplayCount; ReplayOutcome::ALL.len()],
     requests: OnceLock<std::collections::BTreeMap<String, Arc<Route>>>,
     unmatched: Arc<Route>,
+}
+#[derive(Default)]
+struct ReplayCount {
+    responses: AtomicU64,
+    bytes: AtomicU64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ReplayOutcome {
+    Unchanged,
+    Delta,
+    FullTail,
+    Mixed,
+    MetadataOnly,
+    Foreground,
+}
+impl ReplayOutcome {
+    const ALL: [Self; 6] = [
+        Self::Unchanged,
+        Self::Delta,
+        Self::FullTail,
+        Self::Mixed,
+        Self::MetadataOnly,
+        Self::Foreground,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Unchanged => "unchanged",
+            Self::Delta => "delta",
+            Self::FullTail => "full_tail",
+            Self::Mixed => "mixed",
+            Self::MetadataOnly => "metadata_only",
+            Self::Foreground => "foreground",
+        }
+    }
+
+    pub(super) fn for_frames(frames: &[axum::extract::ws::Utf8Bytes]) -> Self {
+        #[derive(serde::Deserialize)]
+        struct FrameKind<'a> {
+            kind: &'a str,
+        }
+        let mut delta = false;
+        let mut tail = false;
+        for frame in frames {
+            if let Ok(frame) = serde_json::from_str::<FrameKind<'_>>(frame.as_str()) {
+                delta |= frame.kind == "conversation_delta";
+                tail |= frame.kind == "conversation";
+            }
+        }
+        match (delta, tail) {
+            (true, true) => Self::Mixed,
+            (true, false) => Self::Delta,
+            (false, true) => Self::FullTail,
+            (false, false) => Self::MetadataOnly,
+        }
+    }
 }
 #[derive(Default)]
 struct Route {
@@ -127,6 +185,12 @@ fn add_duration(counter: &AtomicU64, duration_us: u64) {
 }
 pub(crate) struct Connection(Arc<Metrics>);
 impl Metrics {
+    pub(super) fn record_background_sync(&self, outcome: ReplayOutcome, bytes: usize) {
+        let counter = &self.background_sync[outcome as usize];
+        increment(&counter.responses);
+        counter.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
     pub fn connection(self: &Arc<Self>) -> Connection {
         increment(&self.accepted_connections);
         let active = self.active_connections.fetch_add(1, Ordering::Relaxed) + 1;
@@ -154,6 +218,19 @@ impl Metrics {
         }
     }
     pub fn stats(&self) -> Value {
+        let background_sync = ReplayOutcome::ALL
+            .into_iter()
+            .map(|outcome| {
+                let counter = &self.background_sync[outcome as usize];
+                (
+                    outcome.name().to_owned(),
+                    json!({
+                        "responses": counter.responses.load(Ordering::Relaxed),
+                        "bytes": counter.bytes.load(Ordering::Relaxed),
+                    }),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
         let mut routes = self
             .requests
             .get()
@@ -181,7 +258,8 @@ impl Metrics {
             "socket_replacements":self.socket_replacements.load(Ordering::Relaxed),
             "io_jobs":{"accepted":self.io_accepted.load(Ordering::Relaxed),
                 "active":self.io_active.load(Ordering::Relaxed),"peak":self.io_peak.load(Ordering::Relaxed)},
-            "routes":routes
+            "routes":routes,
+            "background_sync": background_sync
         })
     }
 }

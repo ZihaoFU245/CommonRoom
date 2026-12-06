@@ -272,6 +272,65 @@
   border-radius: 10px;
   background: var(--paper);
 }
+.storage-settings-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  align-items: center;
+  gap: 8px 12px;
+  min-block-size: 52px;
+  padding: 8px 12px;
+  border-block-end: 1px solid var(--line);
+}
+.storage-settings-metrics,
+.storage-settings-metrics dd {
+  margin: 0;
+}
+.storage-settings-value {
+  justify-self: end;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+.storage-settings-row:has(.storage-settings-controls) {
+  grid-template-columns: minmax(min(8rem, 42%), 1fr) minmax(0, auto);
+}
+.storage-settings-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}
+.storage-limit-editor {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.storage-limit-editor > .name-color-control {
+  inline-size: 8.5rem;
+}
+.storage-purge-dialog:modal {
+  overscroll-behavior: contain;
+}
+.storage-purge-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.storage-purge-button:not(:disabled) {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.storage-settings-row .profile-toggle-copy > .storage-settings-label {
+  color: inherit;
+  font-size: inherit;
+}
+@media (any-pointer: coarse) {
+  .storage-settings-row .account-setting-action {
+    min-block-size: 44px;
+    font-size: max(16px, 1em);
+  }
+}
 .signed-in-device-list {
   list-style: none;
 }

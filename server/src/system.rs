@@ -507,6 +507,30 @@ fn render_report(
             plain,
         );
     }
+    let replay = &http["background_sync"];
+    metric_table(
+        &mut text,
+        "Background sync responses",
+        &["Outcome", "Responses", "JSON body bytes"],
+        [
+            ("Unchanged", "unchanged"),
+            ("Delta", "delta"),
+            ("Full tail", "full_tail"),
+            ("Mixed delta and full tail", "mixed"),
+            ("Metadata only", "metadata_only"),
+            ("Foreground catch-up required", "foreground"),
+        ]
+        .into_iter()
+        .map(|(label, name)| {
+            vec![
+                label.into(),
+                number(&replay[name], "responses").to_string(),
+                number(&replay[name], "bytes").to_string(),
+            ]
+        })
+        .collect(),
+        plain,
+    );
     render_web_push_metrics(&mut text, web_push, plain);
     render_client_metrics(&mut text, client, plain);
     text.push_str("\n\nLatency measures backend response creation/upgrade, including body receipt, admission, security and awaited work. It excludes header receipt, proxy buffering before Rust, response transfer and subsequent S3 downloads. Histogram p95 is a bucket upper bound, not an exact percentile; n/a means no samples. Percentages use lifetime totals, not a recent window. Concurrent counter reads may briefly disagree.");
@@ -691,6 +715,25 @@ fn render_client_metrics(text: &mut String, client: &Value, plain: bool) {
         plain,
     );
     let summary = &client["summary"];
+    metric_table(
+        text,
+        "Client background sync",
+        &["Outcome", "Count"],
+        [
+            ("Replay applied", "background_sync.applied.count"),
+            ("Unchanged", "background_sync.unchanged.count"),
+            (
+                "Foreground catch-up required",
+                "background_sync.foreground.count",
+            ),
+            ("Timeout", "background_sync.timeout.count"),
+            ("Other replay failure", "background_sync.failed.count"),
+        ]
+        .into_iter()
+        .map(|(label, name)| vec![label.into(), number(client, name).to_string()])
+        .collect(),
+        plain,
+    );
     let timing_headers = &["Milestone", "Samples", "Median bound", "p95 bound"];
     metric_table(
         text,
@@ -699,6 +742,11 @@ fn render_client_metrics(text: &mut String, client: &Value, plain: bool) {
         client_rows(&summary["milestones"]),
         plain,
     );
+    text.push_str(&format!(
+        "\n\nSampled app shell launches include {} cached and {} network starts.",
+        number(client, "shell.cache_hit.count"),
+        number(client, "shell.cache_miss.count")
+    ));
     text.push_str("\n\nSend and upload timings start with the action. Image and sticker display require a loaded image in view.");
     metric_table(
         text,

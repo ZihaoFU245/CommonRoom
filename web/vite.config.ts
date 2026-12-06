@@ -188,6 +188,14 @@ function mediaWorker(): Plugin {
       handler(_options, bundle) {
         const worker = bundle["media-cache.js"];
         if (worker?.type !== "chunk") return;
+        const frame = bundle["markdown-frame.html"];
+        const frameVersion =
+          frame?.type === "asset"
+            ? createHash("sha256")
+                .update(frame.source)
+                .digest("hex")
+                .slice(0, 16)
+            : undefined;
         const paths = Object.keys(bundle)
           .filter(
             (name) =>
@@ -195,6 +203,11 @@ function mediaWorker(): Plugin {
               /^appearance-[a-f0-9]+\.js$/u.test(name) ||
               name === "markdown-frame.html" ||
               name === "favicon.svg",
+          )
+          .map((name) =>
+            name === "markdown-frame.html" && frameVersion
+              ? `${name}?v=${frameVersion}`
+              : name,
           )
           .concat(
             "commonroom.webmanifest",
@@ -216,6 +229,11 @@ function mediaWorker(): Plugin {
             `  <meta name="commonroom-build" content="${version}">\n  </head>`,
           );
         worker.code = `globalThis.__commonroomShell = ${JSON.stringify({ version, paths })};\n${worker.code}`;
+        this.emitFile({
+          type: "asset",
+          fileName: "commonroom-build.json",
+          source: JSON.stringify({ build: version }),
+        });
       },
     },
     configureServer(server) {

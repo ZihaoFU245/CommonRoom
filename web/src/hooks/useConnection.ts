@@ -23,7 +23,7 @@ import type {
 } from "../api/protocol.ts";
 import { applyAvatar } from "../features/preferences/avatar.ts";
 import { parseFrame } from "../api/protocol.ts";
-import { api, isUnauthorized } from "../api/client.ts";
+import { api, ApiError, isUnauthorized } from "../api/client.ts";
 import {
   boundSnapshot,
   applyConversation,
@@ -39,7 +39,7 @@ interface Callbacks {
   onSnapshot: (previous: Snapshot, data: Snapshot, baseline: boolean) => void;
   onResult: (data: Acknowledgement) => void;
   onDisconnect: () => void;
-  onLogout: () => void;
+  onLogout: (reason?: "remote" | "expired") => void;
   whenIdle?: (callback: () => void) => () => void;
 }
 export function useConnection(
@@ -91,11 +91,13 @@ export function useConnection(
         clearTimeout(resumeTimer);
         clearTimeout(saveTimer);
         socket.current?.close();
-        clearOfflineAccount(base, currentState.current.account_access.id)
-          .then(() => {
-            if (!disposed) callbacks.current.onLogout();
-          })
-          .catch(reportApplicationError);
+        clearOfflineAccount(base, currentState.current.account_access.id).catch(
+          reportApplicationError,
+        );
+        if (!disposed)
+          callbacks.current.onLogout(
+            error.code === "session_revoked" ? "remote" : "expired",
+          );
       }
       // Transient refresh failures retry on reconnect/focus; socket updates remain authoritative.
     };
@@ -120,7 +122,17 @@ export function useConnection(
       snapshotSync<Snapshot>(
         () => api.me(projection.current),
         (data, baseline, source) => {
+          if (
+            currentState.current.account_access.id !== data.account_access.id
+          ) {
+            handleSyncError(
+              new ApiError(401, "The signed-in account changed."),
+            );
+            return;
+          }
           if (source === "http") {
+            clearTimeout(saveTimer);
+            saveTimer = undefined;
             checkpoint = data.resume ? data : undefined;
             evictChangedRoomAvatars(data);
           }
@@ -128,6 +140,7 @@ export function useConnection(
           currentState.current = data;
           setState(data);
           if (
+            source === "socket" &&
             saveTimer === undefined &&
             offlineWriteSession(base) &&
             (data.rooms !== previous.rooms ||
@@ -421,18 +434,23 @@ export function useConnection(
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const server = serverBaseUrl();
-    offlineAccountDeadline(server)
-      .then((expires) => {
+    const check = () =>
+      offlineAccountDeadline(server).then((expires) => {
         if (!active || expires === undefined) return;
-        timer = setTimeout(
-          () => {
-            clearOfflineAccount(server).catch(console.error);
-            callbacks.current.onLogout();
-          },
-          Math.min(2_147_483_647, Math.max(0, expires - Date.now())),
-        );
-      })
-      .catch(console.error);
+        const remaining = expires - Date.now();
+        if (remaining > 0) {
+          timer = setTimeout(
+            () => {
+              check().catch(console.error);
+            },
+            Math.min(2_147_483_647, remaining),
+          );
+          return;
+        }
+        clearOfflineAccount(server).catch(console.error);
+        callbacks.current.onLogout("expired");
+      });
+    check().catch(console.error);
     return () => {
       active = false;
       clearTimeout(timer);

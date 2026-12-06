@@ -24,7 +24,7 @@ async function listen(server) {
   await once(server, "listening");
   return server.address().port;
 }
-function proxy(port, forwarded = false) {
+function proxy(port, forwarded = false, legacyMetrics = false) {
   return (req, res) => {
     const upstream = httpRequest(
       {
@@ -40,6 +40,8 @@ function proxy(port, forwarded = false) {
         },
       },
       (response) => {
+        if (legacyMetrics)
+          delete response.headers["x-chat-client-metrics-series"];
         res.writeHead(response.statusCode, response.headers);
         response.pipe(res);
       },
@@ -59,6 +61,7 @@ export async function startRemoteServer(
   sameOrigin = false,
   plainHttp = false,
   offlinePwa = false,
+  olderServer = false,
 ) {
   const work = await mkdtemp(join(tmpdir(), "commonroom-remote-browser-"));
   const servers = [];
@@ -83,6 +86,7 @@ export async function startRemoteServer(
   let apiPort;
   let pauseSockets = false;
   let online = true;
+  let rejectNextSync = false;
   function track(...listeners) {
     for (const server of listeners) {
       servers.push(server);
@@ -145,6 +149,11 @@ export async function startRemoteServer(
       // Never send this isolated browser's default bootstrap to an existing dev backend.
       if (sameOrigin && req.url.startsWith("/server/")) {
         recordApi(req, res);
+        if (rejectNextSync && req.url.startsWith("/server/api/sync?")) {
+          rejectNextSync = false;
+          res.writeHead(503).end();
+          return;
+        }
         // Match auto/debug.sh's preview: HTTP GETs lack browser Fetch Metadata.
         if (plainHttp && !req.headers.origin && !req.headers["sec-fetch-site"])
           req.headers.origin = uiOrigin;
@@ -254,7 +263,26 @@ export async function startRemoteServer(
     const storageOrigin = `${scheme}://${plainHttp ? "ui.test" : "store.test"}:${await listen(publicStorage)}`;
     const apiProxy = publicServer((req, res) => {
       recordApi(req, res);
-      proxy(apiPort, true)(req, res);
+      if (
+        olderServer &&
+        req.method === "GET" &&
+        req.url === "/server/api/version"
+      ) {
+        res.writeHead(200, {
+          "Access-Control-Allow-Origin": uiOrigin,
+          "Access-Control-Allow-Credentials": "true",
+          "Content-Type": "application/json",
+        });
+        res.end(
+          JSON.stringify({
+            server_version: "0.0.1",
+            server_commit: "older",
+            ui_build: null,
+          }),
+        );
+        return;
+      }
+      proxy(apiPort, true, olderServer)(req, res);
     });
     const upgrade = async (req, incoming, head) => {
       if (pauseSockets) {
@@ -495,6 +523,25 @@ export async function startRemoteServer(
       setOnline(value) {
         online = value;
       },
+      failNextSync() {
+        rejectNextSync = true;
+      },
+      async postBackgroundMessage() {
+        await openSeedSocket();
+        const id = 801;
+        socket.send(
+          JSON.stringify({
+            id,
+            room: "files",
+            text: "Saved by background sync",
+          }),
+        );
+        await until(
+          () => frames.some((frame) => frame.id === id),
+          "background message sent",
+        );
+        assert.notEqual(frames.find((frame) => frame.id === id).kind, "error");
+      },
       async revokeBrowserSession() {
         const { account_id, devices } = await (
           await api("session/devices")
@@ -540,8 +587,14 @@ export async function runRemoteServer({
   fixture,
   events,
   offlinePwa,
+  publishUpdate,
+  olderServer,
 }) {
-  async function evaluate(expression) {
+  const scopePath = new URL(fixture.url).pathname;
+  const mediaCacheName = JSON.stringify(
+    scopePath === "/" ? "commonroom-media" : `commonroom-media:${scopePath}`,
+  );
+  async function evaluate(expression, targetSession = sessionId) {
     const result = await command(
       "Runtime.evaluate",
       {
@@ -550,7 +603,7 @@ export async function runRemoteServer({
         returnByValue: true,
         userGesture: true,
       },
-      sessionId,
+      targetSession,
     );
     if (result.exceptionDetails)
       throw new Error(
@@ -562,6 +615,29 @@ export async function runRemoteServer({
   async function wait(expression, label) {
     await until(() => evaluate(expression), label);
   }
+  const flushClientMetrics = () =>
+    evaluate(`(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      try {
+        document.dispatchEvent(new Event("visibilitychange"));
+      } finally {
+        delete document.hidden;
+      }
+    })()`);
+  const pageBuild = `document.querySelector('meta[name="commonroom-build"]')?.content`;
+  const controllerBuild = `new Promise(resolve => {
+    const controller = navigator.serviceWorker.controller;
+    if (controller?.state !== "activated") return resolve(null);
+    const channel = new MessageChannel();
+    const finish = (build) => {
+      clearTimeout(timer);
+      channel.port1.close();
+      resolve(build);
+    };
+    const timer = setTimeout(() => finish(null), 300);
+    channel.port1.onmessage = ({ data }) => finish(data);
+    controller.postMessage("commonroom-app:build", [channel.port2]);
+  })`;
   async function pressEnter() {
     for (const type of ["keyDown", "keyUp"])
       await command(
@@ -609,6 +685,47 @@ export async function runRemoteServer({
     'document.querySelector(".connection")?.textContent.includes("Connected") || document.querySelector(".connection")?.classList.contains("online")',
     "cross-site WSS",
   );
+  async function openSettings() {
+    await evaluate(`document.querySelector('[aria-label="Settings"]').click()`);
+    await wait(
+      '!!document.querySelector("#user-profile")',
+      "profile settings open",
+    );
+  }
+  if (olderServer) {
+    await wait(
+      'document.querySelector(".server-compatibility-warning")?.textContent.includes("0.0.1")',
+      "older server is identified as a compatibility warning",
+    );
+    if (publishUpdate) {
+      const next = await publishUpdate();
+      await evaluate('window.dispatchEvent(new Event("online"))');
+      await wait(
+        `${controllerBuild}.then(build => build === ${JSON.stringify(next)})`,
+        "new UI worker activates independently of server compatibility",
+      );
+    }
+    await openSettings();
+    assert.ok(
+      await evaluate(
+        '!!document.querySelector("#user-profile .server-compatibility-warning") && !document.querySelector(".app-update-row")',
+      ),
+      "compatibility warning takes the place of the update prompt",
+    );
+    await flushClientMetrics();
+    await wait(
+      "window.clientMetricBatches.length > 0",
+      "legacy server continues to receive client batches",
+    );
+    assert.ok(
+      await evaluate(
+        "window.clientMetricBatches.every(batch => batch.rows.every(([index]) => index < 68))",
+      ),
+      "a server without the series header receives only the prior metric indices",
+    );
+    console.log("PASS older cross-origin server shows a compatibility warning");
+    return;
+  }
   if (offlinePwa) {
     assert.ok(
       await evaluate(`(() => {
@@ -641,7 +758,7 @@ export async function runRemoteServer({
       "online attachment appears",
     );
     await wait(
-      `caches.open("commonroom-media").then(cache => cache.match(${JSON.stringify(image)})).then(Boolean)`,
+      `caches.open(${mediaCacheName}).then(cache => cache.match(${JSON.stringify(image)})).then(Boolean)`,
       "complete image stored",
     );
     await until(
@@ -723,21 +840,504 @@ export async function runRemoteServer({
     await showMedia();
     await wait(recentMedia, "saved recent media list opens offline");
     await closeMedia();
+    await evaluate(`new Promise(resolve => {
+      navigator.locks.request(${mediaCacheName}, () => new Promise(unlock => {
+        window.releaseTestMediaCacheLock = unlock;
+        resolve();
+      }));
+    })`);
+    await openSettings();
+    await evaluate(
+      `document.querySelector('[data-profile-page="storage"]').click()`,
+    );
+    const editLimit = `document.querySelector('[aria-label="Edit cache limit"]')`;
+    const limitPicker = `document.querySelector('.storage-limit-editor [aria-haspopup="listbox"]')`;
+    const limitOptions = `document.querySelector('.storage-limit-editor [role="listbox"]:not([inert])')`;
+    const saveLimit = `document.querySelector('[aria-label="Save cache limit"]')`;
+    const currentLimit = (button) =>
+      `${button}?.form.querySelector(".storage-settings-value").textContent`;
+    await wait(
+      `${currentLimit(editLimit)} === "256 MiB"`,
+      "storage settings show the default budget",
+    );
+    await wait(
+      'document.querySelector("[data-storage-usage]")?.textContent.endsWith("B")',
+      "storage usage is available while another cache write holds the lock",
+    );
+    await evaluate(`${editLimit}.click()`);
+    await wait(
+      `Boolean(${limitPicker}?.getClientRects().length) && ${limitPicker}.textContent === "256 MiB"`,
+      "the pencil reveals the cache limit dropdown with the saved value",
+    );
+    assert.equal(
+      await evaluate(`getComputedStyle(${editLimit}).borderTopWidth`),
+      "0px",
+    );
+    const pickerMotion = await evaluate(`(async () => {
+      const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      ${limitPicker}.click();
+      for (let frame = 0; frame < 12; frame++) {
+        await new Promise(requestAnimationFrame);
+        const options = ${limitOptions};
+        if (options?.getAnimations().some(animation => animation.effect?.target === options))
+          return "animated";
+      }
+      return reduced ? "reduced" : "missing";
+    })()`);
+    assert.notEqual(
+      pickerMotion,
+      "missing",
+      "the cache limit listbox animates when motion is enabled",
+    );
+    assert.ok(
+      await evaluate(`(() => {
+        const options = ${limitOptions};
+        const row = options.closest(".security-settings-rows");
+        return getComputedStyle(options).backgroundColor === getComputedStyle(row).backgroundColor;
+      })()`),
+      "cache limit options use the same themed surface as the settings rows",
+    );
+    await evaluate(`(() => {
+      const options = ${limitOptions}.querySelectorAll('[role="option"]');
+      [...options].find(option => option.textContent === "512 MiB").click();
+    })()`);
+    await wait(
+      `Boolean(${saveLimit}?.querySelector(".picker-icon")) && ${currentLimit(saveLimit)} === "256 MiB"`,
+      "choosing a limit shows a checkmark and keeps the saved value",
+    );
+    await evaluate(`${saveLimit}.click()`);
+    await wait(
+      `${currentLimit(editLimit)} === "512 MiB" && !${limitPicker}`,
+      "storage budget can be saved while the cache write is active",
+    );
+    await evaluate("window.releaseTestMediaCacheLock()");
+    await evaluate(
+      `document.querySelector('[aria-label="Close profile"]')?.click()`,
+    );
+    await wait(
+      '!document.querySelector("#user-profile")',
+      "profile settings closed",
+    );
     fixture.setOnline(true);
     await network(false);
     await wait('!!document.querySelector(".connection.online")', "reconnect");
-    await fixture.revokeBrowserSession();
-    await wait('!!document.querySelector(".login-card")', "remote sign-out");
+    await openSettings();
+    await evaluate(
+      `document.querySelector('[data-profile-page="storage"]').click()`,
+    );
+    await wait(
+      `${currentLimit(editLimit)} === "512 MiB"`,
+      "storage reopens with the saved limit after reconnect",
+    );
+    const purge = `document.querySelector('[aria-label="Purge cache"]')`;
+    const usage = 'document.querySelector("[data-storage-usage]")';
+    await wait(`${purge}?.disabled === false`, "cached media can be purged");
+    assert.equal(
+      await evaluate(`${usage}.previousElementSibling.textContent`),
+      "Usage",
+    );
+    const purgeDialog = 'document.querySelector("dialog.storage-purge-dialog")';
+    const confirmDialog = `(${purgeDialog}?.open ? ${purgeDialog} : null)`;
+    const savedMedia = `caches.open(${mediaCacheName}).then(cache => cache.match(${JSON.stringify(image)})).then(Boolean)`;
+    await evaluate(`${purge}.click()`);
+    await wait(
+      `${confirmDialog}?.querySelector("h2").textContent === "Purge cache?"`,
+      "purging media asks for confirmation",
+    );
+    assert.equal(await evaluate("document.activeElement.value"), "cancel");
+    assert.ok(
+      await evaluate(savedMedia),
+      "opening confirmation keeps the cache",
+    );
+    await evaluate(
+      `${confirmDialog}.querySelector('[value="cancel"]').click()`,
+    );
+    await wait(
+      `!${purgeDialog} && !${purge}.disabled`,
+      "cancel keeps purge available",
+    );
+    assert.ok(await evaluate(savedMedia), "cancel leaves media cached");
+    await evaluate(
+      `document.querySelector('[aria-label="Close profile"]')?.click()`,
+    );
+    await wait(
+      '!document.querySelector("#user-profile")',
+      "profile settings closed after canceling purge",
+    );
+    if (publishUpdate) {
+      const holder = await command("Target.createTarget", {
+        url: new URL("commonroom-build.json", fixture.url).href,
+        background: true,
+      });
+      const { sessionId: holderSession } = await command(
+        "Target.attachToTarget",
+        {
+          targetId: holder.targetId,
+          flatten: true,
+        },
+      );
+      await until(
+        () =>
+          evaluate(
+            `location.origin === ${JSON.stringify(new URL(fixture.url).origin)}`,
+            holderSession,
+          ),
+        "media lock holder is on the app origin",
+      );
+      await evaluate(
+        `new Promise(resolve => {
+        navigator.locks.request(${mediaCacheName}, () => new Promise(() => resolve()));
+      })`,
+        holderSession,
+      );
+      await command("Page.bringToFront", {}, sessionId);
+      const previous = await evaluate(pageBuild);
+      const next = await publishUpdate();
+      await evaluate('window.dispatchEvent(new Event("online"))');
+      await evaluate(
+        "navigator.serviceWorker.getRegistration().then(registration => registration.update()).then(() => true)",
+      );
+      await wait(
+        `${controllerBuild}.then(build => build === ${JSON.stringify(next)})`,
+        "the prepared update becomes the active worker",
+      );
+      assert.equal(
+        await evaluate(pageBuild),
+        previous,
+        "the running page keeps its build",
+      );
+      await openSettings();
+      await wait(
+        'document.querySelector(".app-update-row")?.textContent.includes("Refresh to update")',
+        "new build is fully prepared before refresh",
+      );
+      fixture.setOnline(false);
+      await network(true);
+      await command("Page.reload", {}, sessionId);
+      await wait(
+        `${pageBuild} === ${JSON.stringify(next)} && document.querySelector('meta[name="commonroom-cached-start"]')?.content === "1" && document.querySelector('textarea[name="message"]')?.value === "Offline draft stays here" && location.hash.includes("room=files")`,
+        "normal offline reload works with a held media lock and preserves the route and draft",
+      );
+      await command("Target.closeTarget", { targetId: holder.targetId });
+      fixture.setOnline(true);
+      await network(false);
+      await wait(
+        '!!document.querySelector(".connection.online")',
+        "reconnect after update",
+      );
+    }
+    const backgroundRow = `document.querySelector('[data-profile-page="background"]')`;
+    await wait(
+      `Boolean(${backgroundRow})`,
+      "profile settings restored after update",
+    );
+    await evaluate(`(${backgroundRow}).click()`);
+    const syncToggle = `[...document.querySelectorAll("label.profile-toggle-row")].find(label => label.textContent.includes("Sync recent messages in the background"))?.querySelector("input")`;
+    await wait(
+      `Boolean((${syncToggle}) && !(${syncToggle}).disabled)`,
+      "background setting loaded",
+    );
+    const routineSyncStatus = `/background message sync is off|first successful background message sync|periodic checks are registered|last successful background message sync/i.test(document.querySelector(".profile-settings-content")?.textContent ?? "")`;
+    assert.equal(
+      await evaluate(routineSyncStatus),
+      false,
+      "unchecked toggles need no status text",
+    );
+    await evaluate(`(${syncToggle}).click()`);
+    await wait(
+      `Boolean((${syncToggle}).checked && !(${syncToggle}).disabled)`,
+      "background messages enabled",
+    );
+    assert.equal(
+      await evaluate(routineSyncStatus),
+      false,
+      "enabled toggles need no routine status text",
+    );
+    await command("ServiceWorker.enable", {}, sessionId);
+    const registrations = () =>
+      events
+        .filter(
+          ({ method }) => method === "ServiceWorker.workerRegistrationUpdated",
+        )
+        .flatMap(({ params }) => params.registrations);
+    await until(
+      () =>
+        registrations().some(
+          ({ scopeURL, isDeleted }) => scopeURL === fixture.url && !isDeleted,
+        ),
+      "worker registration for background wake",
+    );
+    const { registrationId } = registrations().find(
+      ({ scopeURL, isDeleted }) => scopeURL === fixture.url && !isDeleted,
+    );
+    const probe = await command("Target.createTarget", {
+      url: new URL("commonroom-build.json", fixture.url).href,
+      background: true,
+    });
+    const { sessionId: probeSession } = await command("Target.attachToTarget", {
+      targetId: probe.targetId,
+      flatten: true,
+    });
+    await until(
+      () =>
+        evaluate(
+          `location.origin === ${JSON.stringify(new URL(fixture.url).origin)}`,
+          probeSession,
+        ),
+      "the background-state probe is on the app origin",
+    );
+    const readOfflineRecord = (record) =>
+      evaluate(
+        `new Promise((resolve, reject) => {
+          const open = indexedDB.open("commonroom-offline", 1);
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const db = open.result;
+            const scope = ${JSON.stringify(fixture.url)};
+            const key = ${JSON.stringify(record)} ? [scope, ${JSON.stringify(record)}] : scope;
+            const request = db.transaction("accounts").objectStore("accounts").get(key);
+            request.onsuccess = () => { db.close(); resolve(request.result); };
+            request.onerror = () => { db.close(); reject(request.error); };
+          };
+        })`,
+        probeSession,
+      );
+    await command("Page.bringToFront", {}, sessionId);
+    await command("Page.navigate", { url: "about:blank" }, sessionId);
+    await wait(
+      'location.href === "about:blank"',
+      "chat page closed before background wake",
+    );
+    await command(
+      "ServiceWorker.startWorker",
+      { scopeURL: fixture.url },
+      sessionId,
+    );
+    const workerUrl = new URL("media-cache.js", fixture.url).href;
+    const workerTarget = async () =>
+      (await command("Target.getTargets")).targetInfos.find(
+        ({ type, url }) => type === "service_worker" && url === workerUrl,
+      );
+    await until(workerTarget, "the worker console is available");
+    const { sessionId: workerSession } = await command(
+      "Target.attachToTarget",
+      {
+        targetId: (await workerTarget()).targetId,
+        flatten: true,
+      },
+    );
+    await command("Runtime.enable", {}, workerSession);
+    const syncLogs = () =>
+      events
+        .filter(
+          ({ method, params, sessionId: target }) =>
+            target === workerSession &&
+            method === "Runtime.consoleAPICalled" &&
+            params.type === "debug" &&
+            params.args[0]?.value === "[CommonRoom] Background sync",
+        )
+        .map(({ params }) =>
+          Object.fromEntries(
+            (params.args[1]?.preview?.properties ?? []).map(
+              ({ name, value }) => [name, value],
+            ),
+          ),
+        );
+    const reconnectSync = () =>
+      command(
+        "ServiceWorker.dispatchSyncEvent",
+        {
+          origin: new URL(fixture.url).origin,
+          registrationId,
+          tag: "commonroom-reconnect",
+          lastChance: false,
+        },
+        sessionId,
+      );
+    await fixture.postBackgroundMessage();
+    fixture.failNextSync();
+    await reconnectSync();
+    await until(
+      () =>
+        fixture.apiRequests.some(
+          ({ path, status }) =>
+            path.startsWith("/server/api/sync?") && status === 503,
+        ),
+      "the first reconnect replay encounters a transient error",
+    );
+    await until(
+      () =>
+        syncLogs().some(
+          ({ trigger, status }) =>
+            trigger === "reconnect" && Number(status) === 503,
+        ),
+      "the worker logs a failed reconnect with its HTTP status",
+    );
+    await until(async () => {
+      const replay = (await readOfflineRecord())?.replay;
+      return replay && replay.inFlight === undefined;
+    }, "the failed attempt releases its replay claim");
+    await command(
+      "ServiceWorker.dispatchPeriodicSyncEvent",
+      {
+        origin: new URL(fixture.url).origin,
+        registrationId,
+        tag: "commonroom-periodic",
+      },
+      sessionId,
+    );
+    await until(
+      () =>
+        fixture.apiRequests.some(
+          ({ path, status }) =>
+            path.startsWith("/server/api/sync?") && status === 200,
+        ),
+      "periodic wake can immediately replay after the failed reconnect",
+    );
+    await until(
+      () =>
+        syncLogs().some(
+          ({ trigger, messages, frames }) =>
+            trigger === "periodic" &&
+            messages === "applied" &&
+            Number(frames) > 0,
+        ),
+      "the worker logs the number of frames it applied",
+    );
+    await command("Target.detachFromTarget", { sessionId: workerSession });
+    await until(async () => {
+      const outcomes = await readOfflineRecord("background-sync-metrics");
+      return outcomes?.applied === 1 && outcomes?.failed === 1;
+    }, "worker stores both replay outcomes for the next sampled tab");
     fixture.setOnline(false);
     await network(true);
+    await command("Page.navigate", { url: cold.href }, sessionId);
+    await wait(
+      'document.querySelector(".message-list")?.textContent.includes("Saved by background sync")',
+      "background replay is visible on the next offline open",
+    );
+    fixture.setOnline(true);
+    await network(false);
+    await wait(
+      '!!document.querySelector(".connection.online")',
+      "reconnect after background replay",
+    );
+    await until(
+      async () => !(await readOfflineRecord("background-sync-metrics")),
+      "the sampled tab collects worker outcomes",
+    );
+    await flushClientMetrics();
+    await wait(
+      `window.clientMetricBatches.some(batch => [68, 70, 74, 75].every(expected =>
+        batch.rows.some(([index]) => index === expected)))`,
+      "client batch includes cached launch, first chat latency, and worker outcomes",
+    );
+    await openSettings();
+    await evaluate(
+      `document.querySelector('[data-profile-page="storage"]').click()`,
+    );
+    await wait(
+      `${purge}?.disabled === false`,
+      "the combined cache can be purged",
+    );
+    const savedSnapshot = `new Promise((resolve, reject) => {
+      const open = indexedDB.open("commonroom-offline", 1);
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const request = db.transaction("accounts").objectStore("accounts")
+          .get([new URL(".", document.baseURI).href, "snapshot"]);
+        request.onsuccess = () => { db.close(); resolve(Boolean(request.result)); };
+        request.onerror = () => { db.close(); reject(request.error); };
+      };
+    })`;
+    assert.ok(
+      await evaluate(savedSnapshot),
+      "offline messages exist before the purge",
+    );
+    const siblingMedia = `caches.open("commonroom-media:/other-install/")`;
+    const siblingKey = JSON.stringify(image);
+    await evaluate(
+      `${siblingMedia}.then(cache => cache.put(${siblingKey}, new Response("sibling bytes")))`,
+    );
+    await evaluate(`${purge}.click()`);
+    await wait(
+      `${confirmDialog}?.querySelector("h2").textContent === "Purge cache?"`,
+      "combined purge asks for confirmation",
+    );
+    await evaluate(`${confirmDialog}.querySelector('[value="purge"]').click()`);
+    await wait(
+      `${purge}.disabled && ${usage}.textContent === "0 B"`,
+      "confirmed purge clears combined cache usage",
+    );
+    assert.equal(
+      await evaluate(savedMedia),
+      false,
+      "confirmed purge removes cached media",
+    );
+    assert.equal(
+      await evaluate(savedSnapshot),
+      false,
+      "confirmed purge removes offline messages",
+    );
+    assert.equal(
+      await evaluate(
+        `${siblingMedia}.then(cache => cache.match(${siblingKey})).then(Boolean)`,
+      ),
+      true,
+      "purge leaves a sibling installation’s media intact",
+    );
     await command("Page.navigate", { url: "about:blank" }, sessionId);
     await command("Page.navigate", { url: cold.href }, sessionId);
     await wait(
-      '!!document.querySelector(".loading [role=alert]") && !document.querySelector(".chat-shell")',
-      "revoked browser cannot restore private data",
+      '!!document.querySelector(".connection.online")',
+      "live chat reloads after purge",
+    );
+    await wait(
+      savedSnapshot,
+      "online reload rebuilds the offline cache before revocation",
+    );
+    await command("Page.navigate", { url: "about:blank" }, sessionId);
+    await wait(
+      'location.href === "about:blank"',
+      "chat closes before background revocation",
+    );
+    await evaluate(
+      `navigator.serviceWorker.addEventListener("message", ({ data }) => {
+        if (data === "commonroom-session:ended") window.backgroundSignout = true;
+      })`,
+      probeSession,
+    );
+    await fixture.revokeBrowserSession();
+    await reconnectSync();
+    await until(
+      () =>
+        fixture.apiRequests.some(
+          ({ path, status }) =>
+            path.startsWith("/server/api/sync?") && status === 401,
+        ),
+      "worker learns the session was revoked",
+    );
+    await until(
+      async () =>
+        (await readOfflineRecord("session-ended"))?.reason === "remote",
+      "worker persists the sign-out reason",
+    );
+    await until(
+      () => evaluate("window.backgroundSignout === true", probeSession),
+      "worker notifies open clients of the background sign-out",
+    );
+    await command("Target.closeTarget", { targetId: probe.targetId });
+    fixture.setOnline(false);
+    await network(true);
+    await command("Page.navigate", { url: cold.href }, sessionId);
+    await wait(
+      'document.querySelector(".login-card") && !document.querySelector(".chat-shell") && document.querySelector("dialog[open]")?.textContent.includes("signed out from another device")',
+      "an offline launch shows the prior background sign-out reason",
     );
     console.log(
-      "PASS production PWA opens cached chats and media offline, preserves drafts, reconnects and clears offline access after remote sign-out",
+      "PASS production PWA storage, staged refresh, background replay, offline drafts and remote sign-out",
     );
     return;
   }
@@ -932,7 +1532,7 @@ export async function runRemoteServer({
       "avatar after hard reload",
     );
   }
-  await evaluate('caches.delete("commonroom-media")');
+  await evaluate(`caches.delete(${mediaCacheName})`);
   const coldReads = storageReads();
   await hardReload();
   assert.equal(
@@ -942,7 +1542,7 @@ export async function runRemoteServer({
   );
   // Cache fills outlive response consumption; wait for both persistent entries.
   await wait(
-    'caches.open("commonroom-media").then(cache => cache.keys()).then(keys => keys.length === 2)',
+    `caches.open(${mediaCacheName}).then(cache => cache.keys()).then(keys => keys.length === 2)`,
     "completed image cache fills",
   );
   const readsBefore = storageReads(),
@@ -1229,7 +1829,7 @@ export async function runRemoteServer({
     fixture.url,
   );
   await wait(
-    `caches.open("commonroom-media").then(cache => cache.match(new URL(${JSON.stringify(fixture.notePath)}, ${JSON.stringify(fixture.base)}).href)).then(Boolean)`,
+    `caches.open(${mediaCacheName}).then(cache => cache.match(new URL(${JSON.stringify(fixture.notePath)}, ${JSON.stringify(fixture.base)}).href)).then(Boolean)`,
     "download fill persisted",
   );
   const readsAfterDownload = storageReads(),
@@ -1319,8 +1919,12 @@ export async function runRemoteServer({
   await evaluate(
     `fetch(new URL("api/logout", ${JSON.stringify(fixture.base)}), {method:"POST", credentials:"include"})`,
   );
+  await evaluate("window.signOutReloadProbe = true");
   await command("Page.reload", {}, sessionId);
-  await wait('!!document.querySelector(".login-server-trigger")', "logout");
+  await wait(
+    '!window.signOutReloadProbe && !!document.querySelector(".login-server-trigger")',
+    "logout after the new document commits",
+  );
   await evaluate('document.querySelector(".login-server-trigger").click()');
   await wait(
     `document.querySelector("#login-server-url")?.value === ${JSON.stringify(fixture.base)}`,

@@ -34,7 +34,7 @@ const COHORTS: usize = 48;
 type Counts = [[u64; BUCKETS]; SERIES.len()];
 
 // The versioned wire indices and duration bounds match web/src/api/clientMetrics.ts.
-const SERIES: [(&str, bool); 68] = [
+const SERIES: [(&str, bool); 77] = [
     ("upload.prepare", true),
     ("upload.allocate", true),
     ("upload.put", true),
@@ -103,7 +103,17 @@ const SERIES: [(&str, bool); 68] = [
     ("push.received", false),
     ("push.notification_accepted", false),
     ("push.notification_failed", false),
+    ("shell.cache_hit", false),
+    ("shell.cache_miss", false),
+    ("background_sync.applied", false),
+    ("background_sync.unchanged", false),
+    ("background_sync.foreground", false),
+    ("background_sync.timeout", false),
+    ("background_sync.failed", false),
+    ("first.chat_cached_shell", true),
+    ("first.chat_network_shell", true),
 ];
+pub(super) const SERIES_LIMIT: usize = SERIES.len();
 const LIMITS_MS: [u64; BUCKETS - 1] = [10, 50, 100, 250, 1_000, 5_000, 30_000];
 
 #[derive(Deserialize)]
@@ -433,6 +443,8 @@ fn milestones(counts: &Counts, show_empty: bool) -> Vec<Value> {
         &[
             (38, "First chat display"),
             (58, "First chat after sign-in"),
+            (75, "First chat with a cached app shell"),
+            (76, "First chat with a network app shell"),
             (39, "First chat image displayed"),
             (40, "First sticker displayed"),
             (41, "First message acknowledged"),
@@ -708,7 +720,13 @@ mod tests {
             [41, [0, 1, 0, 0, 0, 0, 0, 0]],
             [42, [0, 0, 0, 0, 1, 0, 0, 0]],
             [48, [3]],
-            [56, [1]]
+            [56, [1]],
+            [68, [1]],
+            [69, [2]],
+            [70, [4]],
+            [73, [1]],
+            [75, [0, 0, 1, 0, 0, 0, 0, 0]],
+            [76, [0, 0, 0, 1, 0, 0, 0, 0]]
         ]);
         let post = |body: Value| {
             service.clone().oneshot(
@@ -739,6 +757,16 @@ mod tests {
         assert_eq!(post(valid).await.unwrap().status(), StatusCode::NO_CONTENT);
         let report = crate::system::Command::Metrics.execute(&app).await.unwrap();
         assert!(report.contains("| First chat display | 2 | ≤ 100 ms | ≤ 1 s |"));
+        assert!(
+            report.contains("| First chat with a cached app shell | 1 | ≤ 100 ms | ≤ 100 ms |")
+        );
+        assert!(
+            report.contains("| First chat with a network app shell | 1 | ≤ 250 ms | ≤ 250 ms |")
+        );
+        assert!(
+            report.contains("Sampled app shell launches include 1 cached and 2 network starts.")
+        );
+        assert!(report.contains("| Replay applied | 4 |"));
         assert!(report.contains("| First sticker displayed | 1 | ≤ 5 s | ≤ 5 s |"));
         assert!(report.contains("| Phone · WebKit · Browser tab | API timeout | 3 |"));
         assert!(report.contains(

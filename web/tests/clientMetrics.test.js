@@ -8,7 +8,13 @@ test("sampled browser and worker metrics flush together at most once per minute"
   t.after(() => stop?.());
   let now = 1000;
   const batches = [];
-  const document = Object.assign(new EventTarget(), { hidden: false });
+  const document = Object.assign(new EventTarget(), {
+    hidden: false,
+    querySelector: (selector) =>
+      /^meta\[name="commonroom-(build|cached-start)"\]$/u.test(selector)
+        ? {}
+        : null,
+  });
   let epoch;
   let reads = 0;
   const controller = {
@@ -40,6 +46,8 @@ test("sampled browser and worker metrics flush together at most once per minute"
     },
     matchMedia: (query) => ({ matches: query === "(display-mode: browser)" }),
     performance: { now: () => now },
+    requestAnimationFrame: (callback) => setImmediate(callback),
+    cancelAnimationFrame: clearImmediate,
     fetch: (url, options) => {
       batches.push({
         url: url.href,
@@ -60,6 +68,7 @@ test("sampled browser and worker metrics flush together at most once per minute"
   const api = await import("../src/api/clientMetrics.ts");
   stop = api.stopClientMetrics;
   api.applyClientMetricsPolicy("https://remote.example/chat/", "25, 60");
+  api.recordClientMetric(metric.backgroundSyncApplied);
 
   const started = api.clientMetricClock();
   now += 75;
@@ -99,6 +108,13 @@ test("sampled browser and worker metrics flush together at most once per minute"
   ]);
 
   api.recordClientMetric(metric.uploadCancelled);
+  api.applyClientMetricsPolicy("https://remote.example/chat/", "25, 60", "77");
+  api.recordClientMetric(metric.backgroundSyncApplied);
+  document.hidden = false;
+  const cancelFirstChat = api.recordFirstChat(now - 75);
+  await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+  document.hidden = true;
+  cancelFirstChat?.();
   api.recordFirstClientDuration(metric.firstSend, now - 35);
   api.recordFirstClientDuration(metric.firstSend, now - 240);
   window.dispatchEvent(new Event("unhandledrejection"));
@@ -110,8 +126,12 @@ test("sampled browser and worker metrics flush together at most once per minute"
   assert.notEqual(batches[0].body.id, batches[1].body.id);
   assert.deepEqual(batches[1].body.rows, [
     [metric.uploadCancelled, [1]],
+    [metric.firstChat, [0, 0, 1, 0, 0, 0, 0, 0]],
     [metric.firstSend, [0, 1, 0, 0, 0, 0, 0, 0]],
     [metric.promiseError, [1]],
+    [metric.shellCacheHit, [1]],
+    [metric.backgroundSyncApplied, [1]],
+    [metric.firstChatCachedShell, [0, 0, 1, 0, 0, 0, 0, 0]],
   ]);
 });
 

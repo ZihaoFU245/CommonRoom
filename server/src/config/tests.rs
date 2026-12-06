@@ -54,6 +54,28 @@ fn server_budgets_validate_before_ownership_and_preserve_invalid_config() {
     assert_eq!(Config::load(dir.path()).unwrap().server, limits);
 }
 #[test]
+fn offline_session_lease_accepts_positive_durations() {
+    assert_eq!(
+        ServerConfig::default().offline_session_lease_seconds(),
+        Ok(12 * 60 * 60)
+    );
+    for (duration, seconds) in [("30m", 1800), ("12h", 43200), ("7d", 604800)] {
+        let config = ServerConfig {
+            offline_session_lease: duration.into(),
+            ..ServerConfig::default()
+        };
+        assert_eq!(config.offline_session_lease_seconds(), Ok(seconds));
+    }
+    for duration in ["0d", "-1h", "3", "7days", "18446744073709551615d"] {
+        let config = ServerConfig {
+            offline_session_lease: duration.into(),
+            ..ServerConfig::default()
+        };
+        assert!(config.validate().is_err(), "{duration}");
+    }
+}
+
+#[test]
 fn client_metrics_sampling_validates_and_uses_mode_defaults() {
     let mut config = Config::default();
     assert_eq!(config.client_metrics_sample_percent(), 100);

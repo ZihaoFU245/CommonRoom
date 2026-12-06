@@ -277,6 +277,7 @@ export function applyConversation(
     message_display_names?:
       import("../../api/protocol.ts").MessageDisplayNames | undefined;
   },
+  enforceBudget = true,
 ): Snapshot | null {
   const room = previous.rooms.find(
     (room) => room.name === update.view && room.id === update.id,
@@ -288,44 +289,42 @@ export function applyConversation(
     update.name_colors.version !== previous.color_version
   )
     return null;
-  return boundSnapshot(
-    {
-      ...previous,
-      message_display_names: direct
-        ? mergeDisplayNames(
-            previous.message_display_names,
-            update.message_display_names,
-            [...previous.direct, ...update.messages],
-          )
-        : previous.message_display_names,
-      name_colors: direct
-        ? mergeMessageColors(previous.name_colors, update.name_colors, [
-            ...previous.direct,
-            ...update.messages,
-          ])
-        : previous.name_colors,
-      rooms: room
-        ? previous.rooms.map((item) =>
-            item.id === update.id
-              ? {
-                  ...item,
-                  messages: update.messages,
-                  message_display_names: update.message_display_names,
-                  name_colors: update.name_colors,
-                }
-              : item,
-          )
-        : previous.rooms,
-      direct: direct
-        ? [
-            ...previous.direct.filter(
-              (message) => message.private_id !== update.id,
-            ),
-            ...update.messages,
-          ].sort((a, b) => a.sequence - b.sequence)
-        : previous.direct,
-      unread: { ...previous.unread, [update.view]: update.unread },
-    },
-    update.id,
-  );
+  const snapshot = {
+    ...previous,
+    message_display_names: direct
+      ? mergeDisplayNames(
+          previous.message_display_names,
+          update.message_display_names,
+          [...previous.direct, ...update.messages],
+        )
+      : previous.message_display_names,
+    name_colors: direct
+      ? mergeMessageColors(previous.name_colors, update.name_colors, [
+          ...previous.direct,
+          ...update.messages,
+        ])
+      : previous.name_colors,
+    rooms: room
+      ? previous.rooms.map((item) =>
+          item.id === update.id
+            ? {
+                ...item,
+                messages: update.messages,
+                message_display_names: update.message_display_names,
+                name_colors: update.name_colors,
+              }
+            : item,
+        )
+      : previous.rooms,
+    direct: direct
+      ? [
+          ...previous.direct.filter(
+            (message) => message.private_id !== update.id,
+          ),
+          ...update.messages,
+        ].sort((a, b) => a.sequence - b.sequence)
+      : previous.direct,
+    unread: { ...previous.unread, [update.view]: update.unread },
+  };
+  return enforceBudget ? boundSnapshot(snapshot, update.id) : snapshot;
 }

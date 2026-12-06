@@ -210,8 +210,15 @@ substring to isolate a cold-browser scenario, for example
 `rtk pnpm --dir web test:browser --remote-server same-origin --built --offline-pwa`
 disables the network and HTTP cache, cold-launches the production service worker's
 cached app, and verifies older loaded messages, a cached image and recent
-media list, an unsent draft, reconnection, and no private offline view after
-the browser observes remote sign-out.
+media list, a saved cache budget, and scope-isolated purge. A normal offline
+reload opens a prepared update and preserves the unsent draft while a second
+tab holds the media lock. The fixture also injects a transient reconnect error,
+replays messages without an open chat, and checks delivery of the remote
+sign-out reason to an open client and on the next offline launch. The
+cross-origin variant
+`rtk pnpm --dir web test:browser --remote-server --built --offline-pwa --older-server`
+checks that an older server produces a compatibility warning while the UI build
+activates independently.
 `rtk pnpm --dir web test:browser --remote-server http --built` builds the debug
 bundle and runs a real non-loopback HTTP UI/API/storage fixture with
 `production=false`. Chrome must expose neither service workers nor `randomUUID`.
@@ -343,6 +350,14 @@ encryption. To verify delivery through a live provider, use a deployment with
 [Web Push](deployment.md#web-push) enabled and two accounts. Install on the
 recipient device, close its tab or Home Screen app, send a direct message from
 the other account, and tap the notification to reopen the conversation.
+
+To see CommonRoom's background-sync diagnostics, open the service worker
+inspector, enable Verbose in its Console, and filter for
+`[CommonRoom] Background sync`. Trigger Periodic Sync with
+`commonroom-periodic` or one-off Sync with `commonroom-reconnect`. Starting the
+worker by itself does not run sync. Each entry contains the trigger, replay and
+build-check outcomes, duration, and any applicable HTTP status and replay
+frame count.
 
 Save-feedback browser regressions exercise actual color HTTP requests returning
 403/502/503 and network errors, retaining the selected color and showing an alert

@@ -27,6 +27,15 @@ impl IntoResponse for ApiError {
     }
 }
 impl ApiError {
+    pub(super) fn remote_signout() -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: "This device was signed out from another device.".into(),
+            code: "session_revoked",
+            retryable: false,
+        }
+    }
+
     pub(super) fn push_disabled() -> Self {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,

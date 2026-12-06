@@ -1,7 +1,7 @@
 import {
   recordClientMetric,
   applyClientMetricsPolicy,
-  collectPushOutcomes,
+  collectWorkerOutcomes,
 } from "./clientMetrics.ts";
 import { metric } from "./clientMetricSchema.ts";
 import { mediaConfigCache } from "./mediaConfigCache.ts";
@@ -71,7 +71,7 @@ export class ApiError extends Error {
         : undefined;
   }
 }
-export function isUnauthorized(error: unknown) {
+export function isUnauthorized(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 401;
 }
 
@@ -122,6 +122,7 @@ async function request<T>(
       applyClientMetricsPolicy(
         base,
         response.headers.get("X-Chat-Client-Metrics"),
+        response.headers.get("X-Chat-Client-Metrics-Series"),
       );
     }
     phase = "response";
@@ -559,15 +560,19 @@ export const api = {
     if (serverBaseUrl() === base) {
       mediaConfigCache.observeInstance(base, result.sync?.instance);
       if (expires) {
+        const bounded = boundSnapshot(result);
         await beginOfflineAccount(
           base,
-          boundSnapshot(result),
+          bounded,
           expires,
           sessionId,
           cacheRevision,
+          nameColors,
+          bounded.direct.length === result.direct.length &&
+            bounded.rooms.every((room, index) => room === result.rooms[index]),
         );
         if (sessionId)
-          void collectPushOutcomes(base, sessionId).catch(() => {});
+          void collectWorkerOutcomes(base, sessionId).catch(() => {});
       }
     }
     return result;
@@ -613,13 +618,11 @@ export const api = {
   version: (signal: AbortSignal) =>
     request(
       "version",
-      (value): value is { ui_build: string | null } =>
+      (value): value is { server_version: string } =>
         typeof value === "object" &&
         value !== null &&
-        "ui_build" in value &&
-        (value.ui_build === null ||
-          (typeof value.ui_build === "string" &&
-            /^[a-f0-9]{20}$/u.test(value.ui_build))),
+        "server_version" in value &&
+        typeof value.server_version === "string",
       undefined,
       signal,
       5000,

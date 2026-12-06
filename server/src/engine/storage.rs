@@ -15,6 +15,7 @@ mod receipts;
 pub(super) use entities::data_from_snapshot;
 #[cfg(test)]
 pub(super) use entities::load_entities;
+pub(super) use entities::state_json_with_revocations;
 use entities::*;
 #[cfg(test)]
 pub(super) use maintenance::CLEANUP_COUNTS_SQL;

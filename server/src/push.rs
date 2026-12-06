@@ -395,7 +395,7 @@ impl Sender {
         event: &Event,
         view: String,
         scope: Option<&url::Url>,
-        metrics_session: Option<&str>,
+        push_session: Option<(&str, bool)>,
     ) -> Option<Request<Vec<u8>>> {
         let remaining = TTL.saturating_sub(event.queued.elapsed());
         if remaining.as_secs() == 0 {
@@ -413,8 +413,11 @@ impl Sender {
             "title": title,
             "body": body,
         });
-        if let Some(session) = metrics_session {
-            payload["metrics_session"] = session.into();
+        if let Some((session, collect_metrics)) = push_session {
+            payload["sync_session"] = session.into();
+            if collect_metrics {
+                payload["metrics_session"] = session.into();
+            }
         }
         if let Some(scope) = scope {
             let mut navigate = scope.clone();
@@ -447,7 +450,7 @@ impl Sender {
         subscription: &Subscription,
         event: &Event,
         view: String,
-        metrics_session: Option<&str>,
+        push_session: (&str, bool),
     ) -> bool {
         let Some((provider, builder)) = subscription.builder() else {
             metrics
@@ -461,7 +464,7 @@ impl Sender {
             event,
             view,
             subscription.scope.as_ref(),
-            metrics_session,
+            Some(push_session),
         ) else {
             metrics.recipients.preparation_failed.fetch_add(1, Relaxed);
             tracing::warn!("Could not prepare a Web Push notification");
@@ -563,15 +566,14 @@ async fn dispatch_event(
                         return;
                     }
                 };
-                let metrics_session = (app.config.client_metrics_sample_percent() > 0)
-                    .then(|| crate::engine::browser_session_id_from_digest(&digest));
+                let session = crate::engine::browser_session_id_from_digest(&digest);
                 if sender
                     .send(
                         metrics,
                         &subscription,
                         event,
                         view,
-                        metrics_session.as_deref(),
+                        (&session, app.config.client_metrics_sample_percent() > 0),
                     )
                     .await
                     && let Err(error) =
@@ -790,7 +792,7 @@ mod tests {
                 &event,
                 "@direct:bob".into(),
                 subscription.scope.as_ref(),
-                Some("browser-session"),
+                Some(("browser-session", true)),
             )
             .unwrap();
         assert_eq!(same.headers()[header::AUTHORIZATION], auth);
@@ -800,6 +802,7 @@ mod tests {
         .unwrap();
         assert_eq!(payload["web_push"], 8030);
         assert_eq!(payload["metrics_session"], "browser-session");
+        assert_eq!(payload["sync_session"], "browser-session");
         assert_eq!(payload["view"], "@direct:bob");
         assert_eq!(
             payload["notification"]["navigate"],

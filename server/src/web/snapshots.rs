@@ -26,6 +26,19 @@ pub(super) struct Baseline {
     resume: Option<String>,
 }
 type Value = Arc<OnceCell<Result<Baseline, SnapshotError>>>;
+
+struct BackgroundCheckpoint {
+    token: String,
+    key: Key,
+    tails: Option<super::deltas::Tails>,
+    bytes: usize,
+}
+
+enum ReplayBaseline {
+    Snapshot(Baseline),
+    Tails(super::deltas::Tails),
+}
+
 #[derive(Default)]
 pub struct SnapshotCache {
     limits: crate::config::SnapshotCacheConfig,
@@ -39,6 +52,8 @@ pub struct SnapshotCache {
     failures: u64,
     incomplete: u64,
     evictions: u64,
+    background: VecDeque<BackgroundCheckpoint>,
+    background_bytes: usize,
 }
 impl SnapshotCache {
     pub(crate) fn new(limits: crate::config::SnapshotCacheConfig) -> Self {
@@ -121,6 +136,59 @@ impl SnapshotCache {
             (baseline.resume.as_deref() == Some(token))
                 .then(|| (previous.2.clone(), baseline.clone()))
         })
+    }
+    fn background_stamp(
+        &self,
+        key: &Key,
+        token: &str,
+    ) -> Option<(crate::engine::SnapshotStamp, Option<ReplayBaseline>)> {
+        self.background
+            .iter()
+            .find(|checkpoint| {
+                let previous = &checkpoint.key;
+                checkpoint.token == token
+                    && previous.0 == key.0
+                    && previous.2.metadata == key.2.metadata
+                    && previous.2.elevated == key.2.elevated
+                    && previous.4 == key.4
+                    && previous.6 == key.6
+            })
+            .map(|checkpoint| {
+                (
+                    checkpoint.key.2.clone(),
+                    checkpoint.tails.clone().map(ReplayBaseline::Tails),
+                )
+            })
+            .or_else(|| {
+                self.resume_stamp(key, token)
+                    .map(|(stamp, baseline)| (stamp, Some(ReplayBaseline::Snapshot(baseline))))
+            })
+    }
+
+    fn remember_background(&mut self, key: Key, tails: super::deltas::Tails) -> String {
+        let token = uuid::Uuid::new_v4().to_string();
+        let limit = self.limits.max_entries.min(64);
+        let budget = (self.limits.max_bytes / 4) as usize;
+        let bytes = tails.estimated_bytes();
+        let (tails, bytes) = if bytes <= budget {
+            (Some(tails), bytes)
+        } else {
+            (None, 0)
+        };
+        while self.background.len() >= limit || self.background_bytes + bytes > budget {
+            let Some(old) = self.background.pop_front() else {
+                return token;
+            };
+            self.background_bytes -= old.bytes;
+        }
+        self.background_bytes += bytes;
+        self.background.push_back(BackgroundCheckpoint {
+            token: token.clone(),
+            key,
+            tails,
+            bytes,
+        });
+        token
     }
     fn finish(&mut self, key: &Key, value: &Value, size: usize) {
         if let Some((current, accounted)) = self.entries.get_mut(key)
@@ -369,10 +437,68 @@ pub(super) async fn resume_browser(
     interests: &mut super::transport::Interests,
     tails: Option<&mut super::deltas::Tails>,
 ) -> Result<Option<Vec<Utf8Bytes>>, EngineError> {
+    let replay = prepare_replay(app, headers, token, interests, tails, ReplayMode::Socket).await?;
+    Ok(replay.map(|(mut frames, _)| {
+        frames.push(Utf8Bytes::from_static(r#"{"kind":"resumed"}"#));
+        frames
+    }))
+}
+
+pub(super) async fn resume_background(
+    app: &App,
+    headers: &axum::http::HeaderMap,
+    token: String,
+    view: Option<String>,
+    prefer_delta: bool,
+) -> Result<Option<(Vec<Utf8Bytes>, String)>, EngineError> {
+    let mut interests = super::transport::Interests::default();
+    let mut tails = super::deltas::Tails::default();
+    let Some((frames, current)) = prepare_replay(
+        app,
+        headers,
+        token.clone(),
+        &mut interests,
+        prefer_delta.then_some(&mut tails),
+        ReplayMode::Background { view },
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    if frames.is_empty() {
+        return Ok(Some((frames, token)));
+    }
+    let next = app
+        .snapshots
+        .lock()
+        .map_err(|_| EngineError::Unavailable("Snapshot cache unavailable.".into()))?
+        .remember_background(current, tails);
+    Ok(Some((frames, next)))
+}
+
+enum ReplayMode {
+    Socket,
+    Background { view: Option<String> },
+}
+
+async fn prepare_replay(
+    app: &App,
+    headers: &axum::http::HeaderMap,
+    token: String,
+    interests: &mut super::transport::Interests,
+    tails: Option<&mut super::deltas::Tails>,
+    mode: ReplayMode,
+) -> Result<Option<(Vec<Utf8Bytes>, Key)>, EngineError> {
+    let background = matches!(mode, ReplayMode::Background { .. });
+    let view = match mode {
+        ReplayMode::Socket => None,
+        ReplayMode::Background { view } => view,
+    };
+    let targeted = view.is_some();
     let viewer = Viewer::Browser {
         headers: headers.clone(),
         bot: false,
-        view: None,
+        view,
     };
     let (current, history, user) = app
         .inspect_engine({
@@ -382,31 +508,53 @@ pub(super) async fn resume_browser(
         .await
         .map_err(EngineError::from)?;
     history.ensure_available_async().await?;
-    let previous = app
-        .snapshots
-        .lock()
-        .map_err(|_| EngineError::Unavailable("Snapshot cache unavailable.".into()))?
-        .resume_stamp(&current, &token);
+    let previous = {
+        let cache = app
+            .snapshots
+            .lock()
+            .map_err(|_| EngineError::Unavailable("Snapshot cache unavailable.".into()))?;
+        if background {
+            cache.background_stamp(&current, &token)
+        } else {
+            cache
+                .resume_stamp(&current, &token)
+                .map(|(stamp, baseline)| (stamp, Some(ReplayBaseline::Snapshot(baseline))))
+        }
+    };
     let Some((previous, baseline)) = previous else {
         return Ok(None);
     };
+    let mut checkpoint = current.clone();
+    if targeted && current.5.is_none() {
+        return Ok(Some((Vec::new(), checkpoint)));
+    }
 
     // Render authoritative tails first. Delta-capable clients reconstruct them
     // from the exact checkpoint and can safely overlap the live subscription.
-    let mut changes = vec![Change::Presence];
-    if previous.read != current.2.read {
+    let mut changes = Vec::new();
+    if !background {
+        changes.push(Change::Presence);
+    }
+    if targeted {
+        checkpoint.2.read = previous.read;
+    } else if previous.read != current.2.read {
         changes.push(Change::Read(user.clone()));
     }
     if previous.history.len() != current.2.history.len() {
         return Ok(None);
     }
     let mut changed = 0;
-    for ((old_id, old_revision), (id, revision)) in previous.history.iter().zip(&current.2.history)
+    for (index, ((old_id, old_revision), (id, revision))) in
+        previous.history.iter().zip(&current.2.history).enumerate()
     {
         if old_id != id || old_revision > revision {
             return Ok(None);
         }
         if old_revision != revision {
+            if targeted && current.5.as_ref() != Some(id) {
+                checkpoint.2.history[index].1 = *old_revision;
+                continue;
+            }
             changed += 1;
             if changed > 4 {
                 return Ok(None);
@@ -414,38 +562,51 @@ pub(super) async fn resume_browser(
             changes.push(Change::Conversation(id.clone()));
         }
     }
-    let (resolved, mut frames) =
+    let (resolved, mut frames) = if changes.is_empty() {
+        (user.clone(), Vec::new())
+    } else {
         super::updates::browser_with_interests_async(app, headers, false, &changes, interests)
-            .await?;
+            .await?
+    };
     let same = app
-        .inspect_engine(move |engine, config| -> Result<_, EngineError> {
-            let (latest, _, _) = viewer.capture(engine, config)?;
-            Ok(user == resolved
-                && latest.0 == current.0
-                && latest.2 == current.2
-                && latest.4 == current.4
-                && latest.6 == current.6)
+        .inspect_engine({
+            let current = current.clone();
+            move |engine, config| -> Result<_, EngineError> {
+                let (latest, _, _) = viewer.capture(engine, config)?;
+                Ok(user == resolved
+                    && latest.0 == current.0
+                    && latest.2 == current.2
+                    && latest.4 == current.4
+                    && latest.6 == current.6)
+            }
         })
         .await?;
     if !same {
         return Ok(None);
     }
     let candidate = tails.as_ref().map(|_| {
-        let mut candidate = super::deltas::Tails::default();
-        candidate.encode(baseline.frame);
+        let mut candidate = match baseline {
+            Some(ReplayBaseline::Tails(saved)) => saved,
+            Some(ReplayBaseline::Snapshot(baseline)) => {
+                let mut candidate = super::deltas::Tails::default();
+                candidate.encode(baseline.frame);
+                candidate
+            }
+            None => super::deltas::Tails::default(),
+        };
         for frame in &mut frames {
             *frame = candidate.encode(std::mem::take(frame));
         }
         candidate
     });
-    if frames.iter().map(|frame| frame.len()).sum::<usize>() > 512 * 1024 {
+    let limit = if background { 64 * 1024 } else { 512 * 1024 };
+    if frames.iter().map(|frame| frame.len()).sum::<usize>() > limit {
         return Ok(None);
     }
     if let Some((tails, candidate)) = tails.zip(candidate) {
         *tails = candidate;
     }
-    frames.push(Utf8Bytes::from_static(r#"{"kind":"resumed"}"#));
-    Ok(Some(frames))
+    Ok(Some((frames, checkpoint)))
 }
 pub(crate) async fn bot_value_async(
     app: &App,

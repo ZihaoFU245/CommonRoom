@@ -53,11 +53,17 @@ pub(crate) struct SessionWrite {
     after: BTreeMap<String, Session>,
     event: Option<AuthEvent>,
     at: u64,
+    revocations: Option<(VecDeque<(String, u64)>, String)>,
 }
 impl SessionWrite {
     pub(crate) async fn save(self) -> Result<Self, EngineError> {
-        let batch =
+        let mut batch =
             storage::session_write(&self.before, &self.after, self.at, self.event.as_ref())?;
+        if let Some((_, json)) = &self.revocations {
+            batch
+                .operations
+                .push(database::MetadataOp::State { json: json.clone() });
+        }
         self.store.database.save_metadata(&batch).await?;
         drop(batch);
         Ok(self)
@@ -69,6 +75,7 @@ impl Engine {
         token: &str,
         choice: Option<bool>,
         device: Option<String>,
+        offline_lease_seconds: u64,
     ) -> Option<SessionRefresh> {
         let at = now();
         let current = self.browser_session(token)?;
@@ -91,7 +98,7 @@ impl Engine {
             session.device = device;
         }
         let expires = session.expires;
-        let offline_expires = session.offline_expires();
+        let offline_expires = session.offline_expires(at, offline_lease_seconds);
         let cookie_age = u32::try_from(expires.checked_sub(at)?).ok()?;
         let write = if &session == current {
             None
@@ -104,6 +111,7 @@ impl Engine {
                 after,
                 event: None,
                 at,
+                revocations: None,
             })
         };
         Some(SessionRefresh {
@@ -141,7 +149,7 @@ impl Engine {
         id: &str,
         event: AuthEvent,
     ) -> Result<Option<SessionWrite>, EngineError> {
-        let Some((digest, _)) = self.data.sessions.iter().find(|(digest, session)| {
+        let Some((digest, session)) = self.data.sessions.iter().find(|(digest, session)| {
             session.username == user && browser_session_id_from_digest(digest) == id
         }) else {
             return Ok(None);
@@ -151,7 +159,29 @@ impl Engine {
                 "Use Sign out for this device.".into(),
             ));
         }
-        Ok(self.prepare_logout_digest(digest, event).1)
+        let mut pending = self.prepare_logout_digest(digest, event).1;
+        if let Some(write) = &mut pending
+            && session.expires > write.at
+        {
+            let mut revoked = self.data.revoked_devices.clone();
+            revoked.retain(|(_, expires)| *expires > write.at);
+            while revoked.len() >= 1024 {
+                revoked.pop_front();
+            }
+            revoked.push_back((digest.clone(), session.expires));
+            let json = storage::state_json_with_revocations(&self.data, &revoked)?;
+            write.revocations = Some((revoked, json));
+        }
+        Ok(pending)
+    }
+
+    pub(crate) fn remotely_revoked_device(&self, token: &str) -> bool {
+        let digest = session_digest(token);
+        let at = now();
+        self.data
+            .revoked_devices
+            .iter()
+            .any(|(key, until)| *key == digest && *until > at)
     }
 
     pub(crate) fn prepare_push_subscription(
@@ -189,6 +219,7 @@ impl Engine {
             after,
             at: now(),
             event: None,
+            revocations: None,
         })
     }
 
@@ -217,6 +248,7 @@ impl Engine {
             after,
             at: now(),
             event: Some(event),
+            revocations: None,
         })
     }
     pub(crate) fn prepare_logout(
@@ -250,6 +282,7 @@ impl Engine {
                 after,
                 event,
                 at: now(),
+                revocations: None,
             }),
         )
     }
@@ -261,6 +294,9 @@ impl Engine {
             ));
         }
         self.data.sessions = pending.after;
+        if let Some((revoked, _)) = pending.revocations {
+            self.data.revoked_devices = revoked;
+        }
         self.revision = self.revision.wrapping_add(1);
         Ok(())
     }

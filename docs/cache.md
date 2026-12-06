@@ -337,3 +337,10 @@ the **Client metrics** section of both report formats. The text format also
 includes raw browser counters and buckets for comparisons. Receiver admission
 statistics appear in that section. Requests to `/api/drop` are excluded from
 the product HTTP route rollup.
+
+**First events** splits first chat display timing by cached or network app
+shell and reports sampled launch counts. The worker stores bounded sync
+outcome counts for the active session, and a sampled tab includes them in its
+next batch. **Background sync responses** counts server replays by shape and
+records JSON body bytes before transport encoding. The server and client
+counters measure different populations.

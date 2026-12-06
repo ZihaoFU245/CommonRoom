@@ -4,6 +4,8 @@ export const settingsSections = {
   alias: "Alias",
   preferences: "Preferences",
   notifications: "Notifications",
+  storage: "Storage",
+  background: "Background Sync",
   security: "Security",
 } as const;
 

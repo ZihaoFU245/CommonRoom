@@ -48,6 +48,10 @@ import {
 import type { ComposerSubmission } from "../features/conversation/submission.ts";
 
 import { useCommandComposer } from "./useCommandComposer.ts";
+import {
+  saveReloadDraft,
+  takeReloadDraft,
+} from "../features/conversation/reloadDraft.ts";
 
 interface Context {
   setNotificationsMuted: (muted: boolean) => Promise<void>;
@@ -125,17 +129,32 @@ export function useCommands({
     logout,
   });
   const outbox = useOutgoingMessages();
+  const reloadIdentity = JSON.stringify([
+    serverBaseUrl(),
+    state.account_access.id,
+  ]);
+  const [restored] = useState(() => takeReloadDraft(reloadIdentity));
   const replyScope = room?.id ?? state.private_access[selected]?.id ?? selected;
   const [selectionDrafts, setSelectionDrafts] = useState(
-    () => new Map<string, readonly SelectionReply[]>(),
+    () => restored?.replies ?? new Map<string, readonly SelectionReply[]>(),
   );
   const selectionReplies = selectionDrafts.get(replyScope);
-  const quoteKey = useRef(0);
-  const [selectionEditor, setSelectionEditor] = useState<{
-    scope: string;
-    key: number;
-    previous?: SelectionReply;
-  }>();
+  const quoteKey = useRef(
+    Math.max(
+      0,
+      ...[...selectionDrafts.values()].flatMap((replies) =>
+        replies.map(({ key }) => key),
+      ),
+    ),
+  );
+  const [selectionEditor, setSelectionEditor] = useState<
+    | {
+        scope: string;
+        key: number;
+        previous?: SelectionReply;
+      }
+    | undefined
+  >(restored?.editor);
   const activeReply =
     selectionEditor?.scope === replyScope
       ? selectionReplies?.find(({ key }) => key === selectionEditor.key)
@@ -204,6 +223,8 @@ export function useCommands({
     serverCommands,
     availableCommands,
     send,
+    initialDraft: restored?.draft,
+    initialReply: restored?.selected === selected ? restored?.reply : undefined,
   });
   const plainText = expandAlias(draft.trim(), aliases);
   const commandDraft = plainText.startsWith("/");
@@ -510,6 +531,15 @@ export function useCommands({
     permissions,
     debug: navigation.debug,
     draft,
+    saveDraftForReload: () =>
+      saveReloadDraft(
+        reloadIdentity,
+        draftRef.current,
+        selected,
+        replyTarget,
+        selectionDrafts,
+        selectionEditor,
+      ),
     commandDraft,
     pending:
       pending ||

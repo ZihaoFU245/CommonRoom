@@ -38,6 +38,8 @@ interface Context {
   serverCommands: Command[];
   availableCommands: Command[];
   send: (event: Event) => void;
+  initialDraft?: string | undefined;
+  initialReply?: ReplyTarget | null | undefined;
 }
 /** Composer editing, completion, keyboard controls and reply selection. */
 export function useCommandComposer({
@@ -54,10 +56,15 @@ export function useCommandComposer({
   serverCommands,
   availableCommands,
   send,
+  initialDraft,
+  initialReply,
 }: Context) {
-  const [draft, updateDraft] = useState("");
+  const [draft, updateDraft] = useState(initialDraft ?? "");
   const draftVersion = useRef(0);
-  const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
+  const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(
+    initialReply ?? null,
+  );
+  const replyView = useRef(selected);
   const [hintIndex, setHintIndex] = useState(0);
   const [hintDismissed, setHintDismissed] = useState(false);
   const [caret, setCaret] = useState(0);
@@ -92,7 +99,8 @@ export function useCommandComposer({
     }
   }, [pending, draft]);
   useEffect(() => {
-    setReplyTarget(null);
+    if (replyView.current !== selected) setReplyTarget(null);
+    replyView.current = selected;
     setCycle(null);
     setHintIndex(0);
   }, [selected, input]);

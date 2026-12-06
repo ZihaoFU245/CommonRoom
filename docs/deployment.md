@@ -70,12 +70,14 @@ The binary and UI can ship independently when their protocol versions match; a r
 build pairs them. Static files come from Nginx, so the server does not need Node or
 pnpm installed.
 
-The authenticated `GET /api/version` endpoint reads the UI build fingerprint
-from `dist/index.html` under the server's working directory. When Nginx serves
-the UI from a different directory, set `CHAT_UI_INDEX` to the absolute path of
-the same deployed index and give the server read access. Deploy the build
-assets before publishing its index. The UI checks for updates when it uses its
-own deployment URL as the API base.
+Publish hashed assets before switching the UI host to the new index, worker,
+and `commonroom-build.json`. The latter reports the build installed on the UI
+host, including when its users connect to a different API origin. The web app
+stages code before offering a refresh. It reports an older separately hosted
+server as a compatibility warning in place of the update prompt.
+`GET /api/version` reports the server version and reads the UI fingerprint from
+`dist/index.html` under the server's working directory. Set `CHAT_UI_INDEX` if
+this endpoint should report a fingerprint from another directory.
 
 ## Install and first start
 
@@ -839,9 +841,18 @@ queued alerts.
 
 ## Offline web app
 
+Set `server.offline_session_lease` in `config.json` to change how long an
+authenticated device can reopen saved private content offline. It defaults to
+`"12h"` and accepts positive whole minutes, hours, or days such as `"7d"`.
+The server caps the issued lease at the session's expiration. Changes take
+effect after restart and are sent to devices on their next authentication.
+
 After an online visit, the service worker stores the versioned production
-app under its install scope. Recent messages and previously loaded history
-windows are saved separately for the current browser session and server. Media
+app under its install scope. A complete cached build starts immediately and can
+show the last authorized view while the session reconnects. A device revoked
+remotely returns to the sign-in screen with the reason. Recent messages and
+previously loaded history windows are saved separately for the current browser
+session and server. Media
 is readable offline once the app has cached its complete bytes and authorized
 metadata. Unopened or evicted items may need a connection. An expired file or
 session cannot be reopened from the offline cache.
@@ -853,6 +864,31 @@ draft. The app reconnects when the network returns. Signing out clears access to
 the saved session and its history.
 Avoid using a shared browser profile for accounts that should have separate
 local copies.
+
+Settings → Storage shows combined media and offline-message usage and local hit
+rates for this installation. Installations under different paths on the same
+origin have separate media caches and limits. Subpath installations refill
+media as it is opened.
+The default combined limit is 256 MiB. The app reserves 24 MiB for offline
+messages, including up to 8 MiB for the startup snapshot and 16 MiB for history.
+Under pressure, media evicts least recently used files and offline history
+evicts least recently used conversation histories. Browser quota and storage
+pressure can further limit the available cache. Select Purge in the Usage row
+and confirm to remove both caches from this device. The installed app and open
+composer stay available, and later network activity can rebuild the caches.
+
+Settings → Background Sync enables update checks by default and offers
+opt-in message sync when the browser can run the worker. Settings →
+Notifications offers a separate opt-in to sync on notification delivery.
+In Chrome, install CommonRoom and launch the installed app to register periodic
+checks. Chrome decides when registered checks run. Storage settings and normal
+foreground sync are also available in a regular Chrome tab. Push still
+displays the notification if synchronization fails, and foreground reconnect
+always catches up. The worker checks for new builds with a small request. An
+open app stages an available build and offers to refresh. Once the worker has
+cached the complete build, the next normal reload or open uses it immediately,
+even offline. Tabs already open continue running their loaded version until
+they reload.
 
 ## External agent workers
 

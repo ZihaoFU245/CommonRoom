@@ -12,6 +12,7 @@ All paths are relative to the configured `base_url`. Nginx serves web assets and
 | `GET /api/session/devices` | Cookie credential | `{account_id,devices:[{id,label,last_active_at,current}]}` lists the account's active browser sessions. Last activity is Unix seconds or null. |
 | `POST /api/session/devices` | `{account_id,device_id}` | `{ok:true}`; revoke another active session of the same account. A missing target is an idempotent success. The current session uses `POST /api/logout`. |
 | `GET /api/version` | Cookie credential | `{server_version,server_commit,ui_build}`; `ui_build` is null when the deployed UI fingerprint is unavailable |
+| `GET /api/sync` | `resume`, `session_id`, optional `colors` and `delta` (0 or 1), and optional `view` | 204 when unchanged, `{status:"updated",resume,frames}` for a bounded replay, or `{status:"foreground"}` when a fresh foreground snapshot is needed |
 | `POST /api/account` | Cookie credential | Self-service username or password update |
 | `GET /api/me?room=...` | Session cookie, optional preferred room view and `colors=0|1` | Authorized `Snapshot` with the preferred visible tail prioritized |
 | `GET /api/history?view=...` | View + sequence cursors/range + limit | `{view,messages,revision,has_before,has_after,name_colors}` |
@@ -467,7 +468,10 @@ without overlapping a socket that is already connecting.
 Successful browser sign-in and account reads, including conditional account
 reads returning `304`, advertise `X-Chat-Client-Metrics`. The value is two
 comma-separated integers, the sampling percentage and first-batch delay in
-seconds. The API exposes this header to allowed UI origins.
+seconds. `X-Chat-Client-Metrics-Series` advertises the supported version 2
+series count. Clients cap their metric indices at this count and use the
+previous 68-series limit when the header is absent. The API exposes both
+headers to allowed UI origins.
 
 `POST /api/drop` uses the selected server's base path, an allowed Origin and a
 live browser session. It accepts the application client's versioned JSON
@@ -783,7 +787,21 @@ Production deployments at `/` use `__Host-chat_session`; other deployments use
 Successful `GET /api/me` and its 304 revalidations advertise the offline
 deadline as `X-Chat-Session-Expires` in Unix seconds and a public session
 identifier as `X-Chat-Session-Id`. Remembered sessions renew their online
-cookie. An offline cache lease lasts up to 12 hours after online authentication.
+cookie. An offline cache lease lasts for `server.offline_session_lease` after
+online authentication, capped at the authenticated session's expiration.
+
+Background replay uses the same authorization, projections and conversation
+revisions as socket resume. The request's session identifier must match the
+authenticated cookie. The worker receives up to four changed conversation tails
+and read state, with a 64 KiB frame budget. With an exact cached baseline, the
+worker may request compact deltas. Replacement tails cover other checkpoints.
+Both frame types reflect edits and removals. A push can select one conversation
+using `view`. Its checkpoint
+keeps pending changes in other conversations for a later replay.
+Checkpoints expire with the bounded server cache or a server
+restart. Unsupported or stale checkpoints request a foreground refresh.
+Signed-in devices revoked remotely receive `session_revoked` (401) while the
+server retains a bounded revocation record.
 
 Native v1 bot commands preserve domain failure classes: invalid arguments return
 400, denied authority returns 403, conflicting state returns 409, and persistence

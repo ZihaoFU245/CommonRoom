@@ -356,9 +356,11 @@ and daily by default, with short retries for incomplete work. Quota remains
 reserved until confirmed storage deletion. `mediaWorker.ts` intercepts only
 application media and managed avatar file GETs, including cross-origin API files
 and UI-scoped top-level download navigations, and uses
-`features/conversation/mediaCache.ts` for a 128-entry/256 MiB persistent byte
-cache with bounded read leases and range support. Cache names remain stable
-across releases. Reads validate stored response status, body presence, length
+`features/conversation/mediaCache.ts` for a persistent byte cache with a
+default budget of 128 entries and 256 MiB. Settings → Storage adjusts the
+budget and offers manual purging by time since last use. Read leases and range
+support apply at any budget. Cache names remain stable across releases. Reads
+validate stored response status, body presence, length
 and content headers; incompatible entries are deleted and fetched again without
 migrations or buffering cached bodies for validation. `mediaController.ts` owns
 a single 15-second initialization handshake, including reclaiming uncontrolled

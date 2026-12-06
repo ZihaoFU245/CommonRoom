@@ -54,9 +54,18 @@ struct StateMetadata<'a> {
     private: BTreeMap<String, ()>,
     next_sequence: u64,
     sessions: BTreeMap<String, ()>,
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    revoked_devices: &'a VecDeque<(String, u64)>,
     policy: PolicyMetadata<'a>,
 }
 pub(super) fn state_json(data: &Data) -> Result<String, EngineError> {
+    state_json_with_revocations(data, &data.revoked_devices)
+}
+
+pub(in crate::engine) fn state_json_with_revocations(
+    data: &Data,
+    revoked_devices: &VecDeque<(String, u64)>,
+) -> Result<String, EngineError> {
     let metadata = StateMetadata {
         bots: &data.bots,
         invites: &data.invites,
@@ -65,6 +74,7 @@ pub(super) fn state_json(data: &Data) -> Result<String, EngineError> {
         private: BTreeMap::new(),
         next_sequence: 0,
         sessions: BTreeMap::new(),
+        revoked_devices,
         policy: PolicyMetadata {
             revision: data.policy.revision,
             assignments: &data.policy.assignments,

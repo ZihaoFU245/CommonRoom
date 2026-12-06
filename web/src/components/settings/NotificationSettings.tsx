@@ -17,6 +17,7 @@ import {
 import { NotificationRules } from "./NotificationRules.tsx";
 import { ScopePicker } from "./ScopePicker.tsx";
 import { ResetDefaultsDialog } from "../ResetDefaultsDialog.tsx";
+import { BackgroundSyncSettings } from "./BackgroundSyncSettings.tsx";
 
 import {
   decodePushKey,
@@ -325,6 +326,9 @@ export function NotificationSettings({
           {remove ? "Uninstall" : loadFailed ? "Retry" : "Install"}
         </button>
       </div>
+      <BackgroundSyncSettings
+        pushInstalled={Boolean(state?.installed && state.matches)}
+      />
       <NotificationDefaults context={context} />
     </>
   );

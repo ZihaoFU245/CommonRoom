@@ -9,11 +9,13 @@ import { readStorage, writeStorage } from "../api/browserStorage.ts";
 import { useChatListPreferences } from "../hooks/useChatListPreferences.ts";
 import { UserCards } from "./UserCard.tsx";
 import { resolveDisplayNames } from "../features/preferences/displayNames.ts";
+import { serverBaseUrl } from "../api/server.ts";
 import { DisplayNamesContext } from "./DisplayNamesContext.ts";
 import { usePreferenceSync } from "../hooks/usePreferenceSync.ts";
 import { controlMotion } from "../features/preferences/motion.ts";
 import { useChatNavigation } from "../hooks/useChatNavigation.ts";
-import { useAppUpdate } from "../hooks/useAppUpdate.ts";
+import type { useAppUpdate } from "../hooks/useAppUpdate.ts";
+import { useServerCompatibility } from "../hooks/useServerCompatibility.ts";
 import { useLocalConsole } from "../hooks/useLocalConsole.ts";
 import { useCommands } from "../hooks/useCommands.ts";
 import { useReadTracking } from "../hooks/useReadTracking.ts";
@@ -84,12 +86,14 @@ const UserProfile = lazy(() =>
 export function Chat({
   initial,
   cached = false,
+  appUpdate,
   onLogout,
   appearance,
 }: {
   initial: Snapshot;
   cached?: boolean;
-  onLogout: () => void;
+  appUpdate: ReturnType<typeof useAppUpdate>;
+  onLogout: (reason?: "remote" | "expired") => void;
   appearance: ReturnType<typeof useTheme>;
 }) {
   const {
@@ -170,7 +174,7 @@ export function Chat({
     showNameColors,
     cached,
   );
-  const appUpdate = useAppUpdate(status === "online");
+  const compatibility = useServerCompatibility();
   const {
     selected,
     selectedRef,
@@ -444,6 +448,11 @@ export function Chat({
       logout().catch(reportUnexpectedError);
     },
   });
+  const saveDraftOnPageHide = useEvent(commands.saveDraftForReload);
+  useEffect(() => {
+    window.addEventListener("pagehide", saveDraftOnPageHide);
+    return () => window.removeEventListener("pagehide", saveDraftOnPageHide);
+  }, [saveDraftOnPageHide]);
   const {
     composerDraft,
     pending,
@@ -512,8 +521,11 @@ export function Chat({
   }, [selected, conversationDisplayed, room?.id]);
   useLayoutEffect(() => {
     if (!conversationDisplayed || !historyReady) return;
-    return recordFirstChat(displayStart.current);
-  }, [selected, conversationDisplayed, room?.id, historyReady]);
+    return recordFirstChat(
+      displayStart.current,
+      cached ? serverBaseUrl() : undefined,
+    );
+  }, [selected, conversationDisplayed, room?.id, historyReady, cached]);
   const viewDisplayNames = useMemo(
     () =>
       resolveDisplayNames(
@@ -815,7 +827,16 @@ export function Chat({
             openProfile={openProfile}
             profileOpen={profileOpen}
             settingsButton={settingsButton}
-            updateUnread={appUpdate.unread}
+            updateUnread={
+              !compatibility.waiting &&
+              !compatibility.warning &&
+              appUpdate.available
+            }
+            compatibilityWarning={
+              conversationListOpen && !covered
+                ? compatibility.warning
+                : undefined
+            }
             toggleNotifications={() => {
               toggleNotifications().catch(reportUnexpectedError);
             }}
@@ -845,6 +866,11 @@ export function Chat({
                 username={state.username}
                 status={status}
               />
+              {!conversationListOpen && !covered && compatibility.warning && (
+                <p class="server-compatibility-warning" role="status">
+                  {compatibility.warning}
+                </p>
+              )}
               <div class="history-notices" ref={historyNotices}>
                 {preferenceSyncError && (
                   <p role="status">{preferenceSyncError}</p>
@@ -1030,7 +1056,18 @@ export function Chat({
                         {...settingsProps}
                         heading={profileHeading}
                         screen={profile}
-                        appUpdate={appUpdate}
+                        appUpdate={
+                          compatibility.waiting || compatibility.warning
+                            ? undefined
+                            : {
+                                ...appUpdate,
+                                refresh: () =>
+                                  appUpdate.refresh(
+                                    commands.saveDraftForReload,
+                                  ),
+                              }
+                        }
+                        compatibilityWarning={compatibility.warning}
                         onOpenPage={openProfilePage}
                         onBack={backToProfile}
                         onClose={dismissPane}

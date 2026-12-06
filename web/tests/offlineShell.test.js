@@ -10,6 +10,7 @@ test("online navigation repairs a failed precache without mixing builds", async 
     keys: async () => [],
     match: async (url) => cache.get(url)?.clone(),
     open: async () => ({
+      keys: async () => [...cache.keys()].map((url) => new Request(url)),
       addAll: async (requests) => {
         assert.deepEqual(
           requests.map(({ url }) => url),
@@ -29,10 +30,14 @@ test("online navigation repairs a failed precache without mixing builds", async 
     globalThis.__commonroomShell = previous;
   });
   let online = false;
+  let requests = 0;
   let deployed = "different";
   t.mock.method(globalThis, "fetch", async () => {
+    requests++;
     if (!online) throw new TypeError("Network unavailable");
-    return new Response(`<meta name="commonroom-build" content="${deployed}">`);
+    return new Response(
+      `<html><head><meta name="commonroom-build" content="${deployed}"></head></html>`,
+    );
   });
   const shell = offlineShell(scope, storage);
   const navigation = {
@@ -59,6 +64,13 @@ test("online navigation repairs a failed precache without mixing builds", async 
     /original/,
   );
   await Promise.all(pending.splice(0));
+  const warmRequests = requests;
+  deployed = "new release";
+  assert.match(
+    await (await shell.respond(navigation, waitUntil)).text(),
+    /commonroom-cached-start/,
+  );
+  assert.equal(requests, warmRequests);
   online = false;
   assert.match(
     await (await shell.respond(navigation, waitUntil)).text(),
@@ -70,4 +82,23 @@ test("online navigation repairs a failed precache without mixing builds", async 
     ).text(),
     "app code",
   );
+  cache.delete(asset);
+  assert.equal((await shell.respond(navigation, waitUntil)).status, 503);
+});
+
+test("a worker keeps the live tab's build through multiple activations", async (t) => {
+  const scope = "https://chat.test/commonroom/";
+  const prefix = `commonroom-shell:${scope}:`;
+  const builds = ["live", "obsolete", "previous", "current"];
+  const deleted = [];
+  t.mock.property(globalThis, "__commonroomShell", {
+    version: "current",
+    paths: [],
+  });
+  const shell = offlineShell(scope, {
+    keys: async () => builds.map((build) => prefix + build),
+    delete: async (name) => deleted.push(name),
+  });
+  await shell.activate(new Set(["live"]));
+  assert.deepEqual(deleted, [prefix + "obsolete"]);
 });
