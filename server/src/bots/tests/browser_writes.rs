@@ -986,11 +986,7 @@ async fn postgres_async_sends_release_engine_and_order_metadata_after_cancelled_
         let first = if ingress == 2 {
             app.engine_read()
                 .unwrap()
-                .browser_message_conversation(
-                    "admin",
-                    None,
-                    "/tell helper accepted work survives cancellation",
-                )
+                .browser_send_conversation("admin", None, Some("helper"), true)
                 .unwrap()
         } else {
             conversation(&app)

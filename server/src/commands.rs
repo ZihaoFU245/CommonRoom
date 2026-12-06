@@ -122,7 +122,6 @@ pub struct Command {
     pub requirements: &'static str,
     pub section: &'static str,
     pub admin: bool,
-    pub console: bool,
     /// Wrapped commands available through sudo, independent of direct grants.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub subcommands: Vec<Command>,
@@ -304,7 +303,6 @@ fn catalogue(admin: bool, console: bool) -> Vec<Command> {
             section,
             requirements: requirements(name),
             admin,
-            console: false,
             subcommands: Vec::new(),
         })
         .collect();
@@ -316,7 +314,6 @@ fn catalogue(admin: bool, console: bool) -> Vec<Command> {
             section: "General",
             requirements: requirements("/clear"),
             admin: false,
-            console: false,
             subcommands: Vec::new(),
         });
         result.push(Command {
@@ -326,7 +323,6 @@ fn catalogue(admin: bool, console: bool) -> Vec<Command> {
             section: "Account",
             requirements: requirements("/logout"),
             admin: false,
-            console: false,
             subcommands: Vec::new(),
         });
     }

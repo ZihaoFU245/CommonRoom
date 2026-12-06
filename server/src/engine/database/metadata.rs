@@ -81,15 +81,6 @@ pub(crate) enum MetadataOp<'a> {
         revision: u64,
         limit: usize,
     },
-    #[cfg(test)]
-    CommandReceipt {
-        account: &'a str,
-        key: &'a str,
-        digest: &'a str,
-        created: u64,
-        expired_before: u64,
-        outcome: &'a str,
-    },
     AuthEvent(&'a AuthEvent),
     ExpireSessions {
         before: u64,

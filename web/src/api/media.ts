@@ -26,21 +26,6 @@ export interface MediaInfo extends CompletedMedia {
   saved?: boolean;
   unavailable?: boolean;
 }
-export function isMediaInfo(value: unknown): value is MediaInfo {
-  return (
-    isCompletedMedia(value) &&
-    record(value) &&
-    typeof value.expired === "boolean" &&
-    (value.library === undefined || typeof value.library === "boolean") &&
-    (value.saved === undefined || typeof value.saved === "boolean") &&
-    (value.unavailable === undefined ||
-      typeof value.unavailable === "boolean") &&
-    (value.expires === null ||
-      (typeof value.expires === "number" &&
-        Number.isSafeInteger(value.expires) &&
-        value.expires >= 0))
-  );
-}
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -202,18 +187,6 @@ export function attachmentKind(type: string): AttachmentKind | null {
   if (type === "image/svg+xml") return "svg";
   return null;
 }
-// A Markdown title is a display hint only; verify server metadata before loading.
-export function attachmentLink(href: string, title: string, base: string) {
-  const hint = title.startsWith("media:") ? title.slice(6) : "";
-  const kind: AttachmentKind | null =
-    hint === "audio" || hint === "video" || hint === "html" || hint === "svg"
-      ? hint
-      : null;
-  if (!kind) return null;
-  const parsed = managedMediaLink(href, base);
-  return parsed ? { ...parsed, kind } : null;
-}
-
 /** Only canonical attachment URLs belonging to this application. */
 export function managedMediaLink(href: string, base: string) {
   const parsed = mediaFileUrl(href, base);

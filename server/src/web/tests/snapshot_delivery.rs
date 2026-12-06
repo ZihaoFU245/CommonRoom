@@ -20,6 +20,13 @@ async fn background_sync_reuses_bounded_replay_and_advances_a_session_checkpoint
             .execute(None, None, "/room add alice #other")
             .unwrap();
         engine
+            .provision("bob", "hash".into(), false, false)
+            .unwrap();
+        engine.execute(None, None, "/room new seen").unwrap();
+        engine.execute(None, None, "/room add alice #seen").unwrap();
+        engine.execute(None, None, "/room add bob #seen").unwrap();
+        engine.execute(Some("bob"), Some("seen"), "unread").unwrap();
+        engine
             .execute(Some("alice"), Some("team"), "original")
             .unwrap();
         engine
@@ -32,22 +39,25 @@ async fn background_sync_reuses_bounded_replay_and_advances_a_session_checkpoint
     let session_id = crate::engine::browser_session_id("sync-token");
     let (status, baseline) = request(&app, "sync-token", "GET", "/api/me", json!(null)).await;
     assert_eq!(status, StatusCode::OK);
-    let sync_path = |token: &str| format!("/api/sync?resume={token}&session_id={session_id}");
-    let path = sync_path(baseline["resume"].as_str().unwrap());
+    assert_eq!(baseline["unread"]["seen"]["count"], 1);
+    let sync = |token: &str| json!({"resume":token,"session_id":session_id});
+    let input = sync(baseline["resume"].as_str().unwrap());
     assert_eq!(
-        request(&app, "sync-token", "GET", &path, json!(null))
+        request(&app, "sync-token", "POST", "/api/sync", input.clone())
             .await
             .0,
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        request(&app, "other-token", "GET", &path, json!(null))
+        request(&app, "other-token", "POST", "/api/sync", input.clone())
             .await
             .0,
         StatusCode::CONFLICT
     );
     {
         let mut engine = app.engine().unwrap();
+        let through = engine.history("alice", "seen").unwrap().messages[0].sequence;
+        engine.mark_read("alice", "seen", through).unwrap();
         let history = engine.history("alice", "team").unwrap();
         let original = &history.messages[0].id;
         let removed = &history.messages[1].id;
@@ -68,13 +78,24 @@ async fn background_sync_reuses_bounded_replay_and_advances_a_session_checkpoint
     let (status, replay) = request(
         &app,
         "sync-token",
-        "GET",
-        &format!("{path}&view=team&delta=1"),
-        json!(null),
+        "POST",
+        "/api/sync",
+        json!({"resume":input["resume"],"session_id":session_id,"view":"team","delta":1}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(replay["status"], "updated");
+    let read = replay["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|frame| frame["kind"] == "read")
+        .unwrap();
+    assert_eq!(read["unread"]["seen"]["count"], 0);
+    assert_eq!(
+        read["unread"]["seen"]["revision"],
+        baseline["unread"]["seen"]["revision"]
+    );
     let conversations = replay["frames"]
         .as_array()
         .unwrap()
@@ -85,8 +106,8 @@ async fn background_sync_reuses_bounded_replay_and_advances_a_session_checkpoint
     let upsert = conversations[0]["upsert"].as_array().unwrap();
     assert_eq!(upsert.len(), 1);
     assert_eq!(upsert[0]["text"], "edited");
-    let sequences = conversations[0]["sequences"].as_array().unwrap();
-    assert_eq!(sequences.len(), 2);
+    let removed = conversations[0]["removed"].as_array().unwrap();
+    assert_eq!(removed.len(), 1);
     {
         let mut engine = app.engine().unwrap();
         let history = engine.history("alice", "team").unwrap();
@@ -99,13 +120,13 @@ async fn background_sync_reuses_bounded_replay_and_advances_a_session_checkpoint
             )
             .unwrap();
     }
-    let next = sync_path(replay["resume"].as_str().unwrap());
+    let next = sync(replay["resume"].as_str().unwrap());
     let (status, replay) = request(
         &app,
         "sync-token",
-        "GET",
-        &format!("{next}&view=team&delta=1"),
-        json!(null),
+        "POST",
+        "/api/sync",
+        json!({"resume":next["resume"],"session_id":session_id,"view":"team","delta":1}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -121,15 +142,15 @@ async fn background_sync_reuses_bounded_replay_and_advances_a_session_checkpoint
     );
     assert_eq!(delta["upsert"].as_array().unwrap().len(), 1);
     assert_eq!(delta["upsert"][0]["text"], "edited again");
-    let next = sync_path(replay["resume"].as_str().unwrap());
-    let (status, replay) = request(&app, "sync-token", "GET", &next, json!(null)).await;
+    let next = sync(replay["resume"].as_str().unwrap());
+    let (status, replay) = request(&app, "sync-token", "POST", "/api/sync", next).await;
     assert_eq!(status, StatusCode::OK);
     assert!(replay["frames"].as_array().unwrap().iter().any(|frame| {
         frame["kind"] == "conversation" && frame["messages"][0]["text"] == "left for later"
     }));
-    let next = sync_path(replay["resume"].as_str().unwrap());
+    let next = sync(replay["resume"].as_str().unwrap());
     assert_eq!(
-        request(&app, "sync-token", "GET", &next, json!(null))
+        request(&app, "sync-token", "POST", "/api/sync", next)
             .await
             .0,
         StatusCode::NO_CONTENT
@@ -137,9 +158,9 @@ async fn background_sync_reuses_bounded_replay_and_advances_a_session_checkpoint
     let (status, fallback) = request(
         &app,
         "sync-token",
-        "GET",
-        &sync_path(&uuid::Uuid::new_v4().to_string()),
-        json!(null),
+        "POST",
+        "/api/sync",
+        sync(&uuid::Uuid::new_v4().to_string()),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

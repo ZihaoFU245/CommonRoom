@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 
 const TTL: u64 = crate::bots::models::RECEIPT_TTL;
 const MAX_RESULT: usize = 65536;
-#[cfg(test)]
-const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct CommandOutcome {
@@ -186,9 +184,12 @@ impl Engine {
                 PendingCommand::Message(pending) => {
                     let created = pending.creates_conversation();
                     let id = pending.conversation.clone();
-                    let commit = committed.commit.message.ok_or_else(|| {
-                        EngineError::unavailable("Missing committed command message")
-                    })?;
+                    let Some(commit) = committed.commit.message else {
+                        self.recovery_failed = true;
+                        return Err(EngineError::unavailable(
+                            "Missing committed command message",
+                        ));
+                    };
                     self.publish_message(*pending, commit)?;
                     if created {
                         CommandChange::Metadata(self.metadata_change())
@@ -215,155 +216,52 @@ impl Engine {
             .map_err(Error::storage)?
     }
     #[cfg(test)]
-    pub(crate) fn bot_command_once(
+    pub(crate) fn test_command_once(
         &mut self,
         account: &str,
         key: &str,
         digest: &str,
-        execute: impl FnOnce(&mut Self) -> Result<String, Error>,
-    ) -> Result<CommandOutcome, Error> {
-        let original = self.store.db.clone();
-        self.store.db = original.command_scope_blocking().map_err(Error::storage)?;
-        let result = self.bot_command_in_context(account, key, digest, execute);
-        self.store.db = original;
-        result
-    }
-    #[cfg(test)]
-    pub(in crate::engine) fn bot_command_in_context(
-        &mut self,
-        account: &str,
-        key: &str,
-        digest: &str,
-        execute: impl FnOnce(&mut Self) -> Result<String, Error>,
+        prepare: impl FnOnce(&mut Self) -> Result<(String, PendingCommand), Error>,
     ) -> Result<CommandOutcome, Error> {
         if let Some((previous, outcome)) = self.bot_command_receipt(account, key)? {
             return if previous == digest {
                 Ok(outcome)
             } else {
-                Err(Error::new(
-                    Code::IdempotencyConflict,
-                    "Key already belongs to a different command request.",
-                ))
+                Err(Error::new(Code::IdempotencyConflict, "Key changed."))
             };
         }
-        let created = now();
-        {
-            let (count, bytes) = self
-                .store
-                .db
-                .command_receipt_usage_blocking(account, created.saturating_sub(TTL))
-                .map_err(Error::storage)?;
-            if count >= crate::bots::models::RECEIPT_LIMIT || bytes + MAX_RESULT > MAX_BYTES {
-                return Err(Error::new(
-                    Code::IdempotencyCapacity,
-                    "Wait for command receipts to expire.",
-                ));
-            }
-            self.store
-                .db
-                .lock()
-                .map_err(Error::storage)?
-                .begin_command()
-                .map_err(Error::storage)?;
-        }
-        let revision = self.revision;
-        let changed = self.changed_conversation.clone();
-        let outcome = execute(self).and_then(|result| {
-            if result.len() > MAX_RESULT / 2 {
-                return Err(Error::new(
-                    Code::PayloadTooLarge,
-                    "Command result is too large; use paged history.",
-                ));
-            }
-            Ok(result)
-        });
-        // SQLITE_FULL/IOERR and RAISE(ROLLBACK) may abort the whole outer
-        // transaction. Restore memory even when there is no savepoint left.
-        if self
-            .store
-            .db
-            .lock()
-            .map_err(Error::storage)?
-            .is_autocommit()
-        {
-            self.restore_command_state(revision, changed)?;
-            return Err(Error::storage("Command transaction aborted."));
-        }
-        // A command may have touched multiple savepoints. Roll back the complete
-        // effect on rejection, then persist the rejected outcome in the receipt.
-        if outcome.is_err() {
-            self.store
-                .db
-                .lock()
-                .map_err(Error::storage)?
-                .rollback_command_effect()
-                .map_err(Error::storage)?;
-            self.restore_command_state(revision, changed.clone())?;
-        }
-        // Availability failures are transient; no effect or terminal receipt.
-        if let Err(error) = &outcome
-            && error.code == Code::Unavailable
-        {
-            self.store
-                .db
-                .lock()
-                .map_err(Error::storage)?
-                .finish_command()
-                .map_err(Error::storage)?;
-            return Err(error.clone());
-        }
-        let outcome = CommandOutcome {
-            result: outcome.as_ref().ok().cloned(),
-            error: outcome.err(),
-            created,
-            expires: created + TTL,
-            replayed: false,
-            system_authority: None,
-        };
-        let persist = (|| {
-            let raw = serde_json::to_string(&outcome).map_err(Error::storage)?;
-            if raw.len() > MAX_RESULT {
-                return Err(Error::new(
-                    Code::PayloadTooLarge,
-                    "Command receipt is too large.",
-                ));
-            }
-            let batch = MetadataWrite {
-                operations: vec![MetadataOp::CommandReceipt {
-                    account,
-                    key,
-                    digest,
-                    created,
-                    expired_before: created.saturating_sub(TTL),
-                    outcome: &raw,
-                }],
-            };
-            self.store
-                .db
-                .save_metadata_blocking(&batch)
-                .map_err(Error::storage)?;
-            self.store
-                .db
-                .lock()
-                .map_err(Error::storage)?
-                .finish_command()
-                .map_err(Error::storage)
-        })();
-        if let Err(error) = persist {
-            let rollback = {
-                let db = self.store.db.lock().map_err(Error::storage)?;
-                if db.is_autocommit() {
-                    Ok(())
-                } else {
-                    db.abort_command().map_err(Error::storage)
-                }
-            };
-            self.restore_command_state(revision, changed)?;
-            rollback?;
-            return Err(error);
-        }
-        Ok(outcome)
+        let (reply, effect) = prepare(self)?;
+        let receipts = self.command_receipts();
+        let committed = database::block_on_storage(receipts.commit(
+            account,
+            key,
+            digest,
+            Ok(reply),
+            effect,
+            None,
+        ))
+        .map_err(Error::storage)??;
+        self.publish_command(committed)
+            .map(|(outcome, _)| outcome)
+            .map_err(Error::from)
     }
+
+    #[cfg(test)]
+    pub(crate) fn test_room_command(
+        &mut self,
+        actor: Option<&str>,
+        view: Option<&str>,
+        input: &str,
+    ) -> Result<(String, PendingCommand), Error> {
+        let (reply, effect) = self.prepare_metadata_command(actor, view, input)?;
+        Ok((
+            reply,
+            effect.map_or(PendingCommand::None, |p| {
+                PendingCommand::Metadata(Box::new(p))
+            }),
+        ))
+    }
+
     #[cfg(test)]
     pub(in crate::engine) fn restore_command_state(
         &mut self,
@@ -384,6 +282,7 @@ impl Engine {
         self.bot_index = crate::bots::models::Index::build(&data);
         self.read_model.advance();
         self.data = data;
+        self.refresh_push_sessions();
         self.revision = revision;
         self.changed_conversation = changed;
         self.store.read_positions = cursors;
@@ -414,25 +313,23 @@ mod tests {
         let mut engine = fixture(&path);
         let account = engine.data.users["helper"].id.clone();
         let run = |engine: &mut Engine| {
-            engine
-                .execute_formatted(Some("helper"), Some("support"), "/new room effect", true)
-                .map_err(Error::storage)
+            engine.test_room_command(Some("helper"), Some("support"), "/new room effect")
         };
         let first = engine
-            .bot_command_once(&account, "key", "digest", run)
+            .test_command_once(&account, "key", "digest", run)
             .unwrap();
         assert!(!first.replayed);
         let revision = engine.revision;
         assert!(
             engine
-                .bot_command_once(&account, "key", "digest", run)
+                .test_command_once(&account, "key", "digest", run)
                 .unwrap()
                 .replayed
         );
         assert_eq!(engine.revision, revision);
         assert_eq!(
             engine
-                .bot_command_once(&account, "key", "different", run)
+                .test_command_once(&account, "key", "different", run)
                 .unwrap_err()
                 .code,
             Code::IdempotencyConflict
@@ -440,7 +337,7 @@ mod tests {
         drop(engine);
         let mut engine = Engine::open(&path).unwrap();
         let replay = engine
-            .bot_command_once(&account, "key", "digest", run)
+            .test_command_once(&account, "key", "digest", run)
             .unwrap();
         assert!(replay.replayed);
         assert_eq!(replay.result, first.result);
@@ -449,9 +346,8 @@ mod tests {
         let before = engine.data.clone();
         assert!(
             engine
-                .bot_command_once(&account, "rollback", "rollback", |engine| engine
-                    .execute_formatted(Some("helper"), Some("support"), "/new room rollback", true)
-                    .map_err(Error::storage))
+                .test_command_once(&account, "rollback", "rollback", |engine| engine
+                    .test_room_command(Some("helper"), Some("support"), "/new room rollback"))
                 .is_err()
         );
         assert!(engine.data == before);
@@ -474,18 +370,19 @@ mod tests {
             )
             .unwrap();
         assert!(!stored);
-        // Message writes use nested savepoints too, and must roll back together.
+        // A failed receipt insert also rolls back the native message effect.
         let sequence = engine.data.next_sequence;
         assert!(
             engine
-                .bot_command_once(&account, "message", "message", |engine| engine
-                    .execute_formatted(
-                        Some("helper"),
+                .test_command_once(&account, "message", "message", |engine| {
+                    let pending = engine.prepare_browser_message(
+                        "helper",
                         Some("support"),
                         "/tell helper must roll back",
-                        true
-                    )
-                    .map_err(Error::storage))
+                        true,
+                    )?;
+                    Ok(("sent".into(), PendingCommand::Message(Box::new(pending))))
+                })
                 .is_err()
         );
         assert_eq!(engine.data.next_sequence, sequence);
@@ -495,9 +392,8 @@ mod tests {
         let revision = engine.revision;
         assert!(
             engine
-                .bot_command_once(&account, "aborted", "aborted", |engine| engine
-                    .execute_formatted(Some("helper"), Some("support"), "/new room aborted", true)
-                    .map_err(Error::storage))
+                .test_command_once(&account, "aborted", "aborted", |engine| engine
+                    .test_room_command(Some("helper"), Some("support"), "/new room aborted"))
                 .is_err()
         );
         assert!(engine.data == before);
@@ -523,8 +419,9 @@ mod limits_tests {
         let account = engine.data.users["helper"].id.clone();
         let created = now();
         engine.store.db.lock().unwrap().execute("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<4096) INSERT INTO bot_command_receipts SELECT ?1,CAST(x AS TEXT),'digest',?2,'{}' FROM n",params![account,created]).unwrap();
-        let result =
-            engine.bot_command_once(&account, "new", "digest", |_| Ok("should never run".into()));
+        let result = engine.test_command_once(&account, "new", "digest", |_| {
+            Ok(("at capacity".into(), PendingCommand::None))
+        });
         assert_eq!(result.unwrap_err().code, Code::IdempotencyCapacity);
         engine
             .store
@@ -539,7 +436,10 @@ mod limits_tests {
         assert!(engine.bot_command_receipt(&account, "1").unwrap().is_none());
         assert!(
             !engine
-                .bot_command_once(&account, "1", "digest", |_| Ok("fresh invocation".into()))
+                .test_command_once(&account, "1", "digest", |_| Ok((
+                    "fresh invocation".into(),
+                    PendingCommand::None
+                )))
                 .unwrap()
                 .replayed
         );

@@ -67,7 +67,7 @@ test("sampled browser and worker metrics flush together at most once per minute"
   t.mock.method(Math, "random", () => 0);
   const api = await import("../src/api/clientMetrics.ts");
   stop = api.stopClientMetrics;
-  api.applyClientMetricsPolicy("https://remote.example/chat/", "25, 60");
+  api.applyClientMetricsPolicy("https://remote.example/chat/", "25, 60", "68");
   api.recordClientMetric(metric.backgroundSyncApplied);
 
   const started = api.clientMetricClock();
@@ -186,7 +186,7 @@ test("missing, disabled and below-draw policies skip collection", async (t) => {
   t.mock.method(Math, "random", () => 0.5);
   const api = await import("../src/api/clientMetrics.ts?unsampled");
   for (const policy of [null, "0, 2", "25, 60", "101, 60", "100, 1"]) {
-    api.applyClientMetricsPolicy("https://remote.example/chat/", policy);
+    api.applyClientMetricsPolicy("https://remote.example/chat/", policy, "77");
     assert.equal(api.clientMetricClock(), undefined);
   }
 });

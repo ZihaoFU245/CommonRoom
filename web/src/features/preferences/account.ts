@@ -1,20 +1,8 @@
 import { messagePreviewMin } from "./messagePreview.ts";
-import {
-  readStorage,
-  readStorageJson,
-  writeStorage,
-} from "../../api/browserStorage.ts";
+import { readStorageJson, writeStorage } from "../../api/browserStorage.ts";
 import { serverBaseUrl } from "../../api/server.ts";
-import { loadFonts, loadSeeds, loadTheme } from "./settings.ts";
-import {
-  loadLatex,
-  loadNameColors,
-  loadMessageBars,
-  loadMessageBarOpacity,
-  loadNameBorders,
-} from "./formatting.ts";
-import { loadMarkdown } from "./markdown.ts";
-import { loadMarkdownHtml } from "./security.ts";
+import { defaultFonts, defaultTheme } from "./settings.ts";
+import { defaultSeeds } from "./palette.ts";
 
 export interface PreferenceState {
   values: Record<string, string>;
@@ -227,37 +215,22 @@ export function changePreference(key: string, value: string): void {
   }, 150);
 }
 
-function localValues(): Record<string, string> {
-  const fonts = loadFonts();
-  const seeds = loadSeeds();
-  const theme = loadTheme();
-  const external = readStorage("commonroom-external-avatars") === "true";
-  const notifications = readStorage("commonroom-notifications");
+function defaultPreferences(): Record<string, string> {
   return {
-    theme,
-    "palette.base": seeds.base,
-    "palette.accent": seeds.accent,
-    ...(seeds.sidebar !== undefined && { "palette.sidebar": seeds.sidebar }),
-    ...(seeds.textTone !== undefined && {
-      "palette.text_tone": String(seeds.textTone),
-    }),
-    ...(seeds.borderStrength !== undefined && {
-      "palette.border_strength": String(seeds.borderStrength),
-    }),
-    "font.chat": String(fonts.chat),
-    "font.ui": String(fonts.ui),
-    markdown: String(loadMarkdown()),
-    latex: String(loadLatex()),
-    name_colors: String(loadNameColors()),
-    message_bars: String(loadMessageBars()),
-    message_bar_opacity: String(loadMessageBarOpacity()),
+    theme: defaultTheme,
+    "palette.base": defaultSeeds.base,
+    "palette.accent": defaultSeeds.accent,
+    "font.chat": String(defaultFonts.chat),
+    "font.ui": String(defaultFonts.ui),
+    markdown: "true",
+    latex: "false",
+    name_colors: "true",
+    message_bars: "true",
+    message_bar_opacity: "50",
     message_preview_height: String(messagePreviewMin),
-    name_borders: String(loadNameBorders()),
-    allow_html: String(loadMarkdownHtml()),
-    external_avatars: String(external),
-    ...(notifications === null
-      ? {}
-      : { notifications: String(notifications === "on") }),
+    name_borders: "false",
+    allow_html: "false",
+    external_avatars: "false",
   };
 }
 
@@ -267,12 +240,11 @@ export async function connectPreferences(
   transport: Transport,
   initial?: PreferenceState,
   background = false,
-  imported: Record<string, string> = {},
   seedMissing = true,
 ): Promise<PreferenceState> {
   disconnectPreferences();
   const attempt = generation;
-  const local = { ...localValues(), ...imported };
+  const local = defaultPreferences();
   const cached = readStorageJson(cacheKey(id));
   if (typeof cached === "object" && cached !== null) {
     for (const [key, value] of Object.entries(cached)) {
@@ -280,7 +252,7 @@ export async function connectPreferences(
         local[key] = value;
     }
   }
-  // Bound migration batches to the browser API's 4 KiB request body budget.
+  // Keep initialization within the preference endpoint’s request budget.
   const seed = async (): Promise<PreferenceState> => {
     const entries = Object.entries(local);
     let result: PreferenceState | undefined;

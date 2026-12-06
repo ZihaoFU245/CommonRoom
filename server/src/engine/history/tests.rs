@@ -1262,19 +1262,19 @@ fn deep_range_query_uses_a_bounded_primary_key_seek() {
                 .unwrap();
             let plans = query
                 .query_map(
-                    params![engine.data.rooms["lobby"].id, 1000, 1099, 100],
+                    params![engine.data.rooms["lobby"].id, 1000, 1099, 100, None::<i64>],
                     |row| row.get::<_, String>(3),
                 )
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap()
                 .join(" ");
-            assert!(plans.contains("SEARCH messages"), "{plans}");
             assert!(
-                plans.contains("sequence>?") && plans.contains("sequence<?"),
+                plans.contains(
+                    "SEARCH m USING PRIMARY KEY (conversation=? AND sequence>? AND sequence<?)"
+                ),
                 "{plans}"
             );
-            assert!(!plans.contains("TEMP B-TREE"), "{plans}");
             Ok(())
         })
         .unwrap();

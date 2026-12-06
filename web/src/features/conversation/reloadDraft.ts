@@ -1,5 +1,6 @@
 import { readStorageJson, writeStorage } from "../../api/browserStorage.ts";
 import { isMessage } from "../../api/protocol.ts";
+import { redactCommand } from "./console.ts";
 import type { SelectionReply } from "./selectionReply.ts";
 import type { ReplyTarget } from "./submission.ts";
 
@@ -66,6 +67,7 @@ export function takeReloadDraft(identity: string) {
       value.expires <= Date.now() ||
       !("draft" in value) ||
       typeof value.draft !== "string" ||
+      redactCommand(value.draft.trimStart()) !== value.draft.trimStart() ||
       !("selected" in value) ||
       typeof value.selected !== "string"
     )
@@ -106,12 +108,18 @@ export function takeReloadDraft(identity: string) {
 export function saveReloadDraft(
   identity: string,
   draft: string,
+  expanded: string,
   selected: string,
   reply: ReplyTarget | null,
   replies: Map<string, readonly SelectionReply[]>,
   editor: SelectionEditor | undefined,
 ) {
-  const hasDraft = Boolean(draft || reply || replies.size);
+  const command = draft.trimStart();
+  const safeDraft =
+    redactCommand(command) === command && redactCommand(expanded) === expanded
+      ? draft
+      : "";
+  const hasDraft = Boolean(safeDraft || reply || replies.size);
   try {
     const storage = globalThis.sessionStorage;
     if (!hasDraft) {
@@ -125,7 +133,7 @@ export function saveReloadDraft(
         expires: Date.now() + 5 * 60_000,
         identity,
         selected,
-        draft,
+        draft: safeDraft,
         reply,
         replies: [...replies],
         editor,

@@ -294,6 +294,7 @@ impl Engine {
             ));
         }
         self.data.sessions = pending.after;
+        self.refresh_push_sessions();
         if let Some((revoked, _)) = pending.revocations {
             self.data.revoked_devices = revoked;
         }

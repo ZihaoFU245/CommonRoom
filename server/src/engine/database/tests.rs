@@ -192,9 +192,8 @@ fn populate(e: &mut Engine) -> crate::bots::models::MessageInput {
     e.send_bot_message("helper", &request, Some("send-key"))
         .unwrap();
     let account = e.data.users["helper"].id.clone();
-    e.bot_command_once(&account, "command-key", "digest", |e| {
-        e.execute(None, None, "/room new created")
-            .map_err(crate::bots::error::Error::storage)
+    e.test_command_once(&account, "command-key", "digest", |e| {
+        e.test_room_command(None, None, "/room new created")
     })
     .unwrap();
     let room = e.data.rooms["lobby"].id.clone();
@@ -363,9 +362,9 @@ fn postgres_sqlite_migration_preserves_every_table_and_retries() {
     let helper = pg.data.users["helper"].id.clone();
     let mut executed = false;
     assert!(
-        pg.bot_command_once(&helper, "command-key", "digest", |_| {
+        pg.test_command_once(&helper, "command-key", "digest", |_| {
             executed = true;
-            Ok("unexpected".into())
+            Ok(("unexpected".into(), crate::engine::PendingCommand::None))
         })
         .unwrap()
         .replayed
@@ -687,10 +686,12 @@ fn postgres_media_receipts_and_failures_are_atomic() {
     let helper = e.data.users["helper"].id.clone();
     e.store.db.lock().unwrap().execute_batch("CREATE FUNCTION reject_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END; $$; CREATE TRIGGER reject_command BEFORE INSERT ON bot_command_receipts FOR EACH ROW EXECUTE FUNCTION reject_receipt(); CREATE TRIGGER reject_send BEFORE INSERT ON bot_receipts FOR EACH ROW EXECUTE FUNCTION reject_receipt();").unwrap();
     assert!(
-        e.bot_command_once(&helper, "fail", "digest", |e| e
-            .execute(None, None, "/room new rollback")
-            .map_err(crate::bots::error::Error::storage))
-            .is_err()
+        e.test_command_once(&helper, "fail", "digest", |e| e.test_room_command(
+            None,
+            None,
+            "/room new rollback"
+        ))
+        .is_err()
     );
     assert!(e.data == before);
     assert!(

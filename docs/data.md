@@ -298,18 +298,14 @@ Pinning and unpinning patch the affected conversation. A reorder saves the new
 pin ranks together. Both sync through the existing same-account snapshots.
 Stable IDs preserve pins across renames and prevent name reuse from inheriting a
 pin. No database migration is needed.
-On login, visible browser-local pins are imported in their existing order using
-fill-missing initialization, in bounded batches. Established server entries win,
-including explicit unpins, so stale local pins cannot restore them. Unavailable
-legacy conversations are skipped. Mark-as-unread flags remain browser-local.
+Pins sync by stable conversation identity. Mark-as-unread flags remain browser-local.
 
 
 Account-wide settings use `metadata["@global"]["preferences.<key>"]` string
 values in the existing account JSON. No SQL layout or schema version changes are
 required: SQLite remains v21 and unpublished PostgreSQL remains v1. Existing
 accounts begin with these keys absent. Absent values remain unset until a device
-logs in; that login atomically fills each missing key from its local settings,
-including validated defaults. Later logins pull established server values.
+logs in. That login atomically fills missing fixed settings with defaults or values cached for the same account. Later logins pull established server values.
 Concurrent initializations never overwrite an already-set value.
 
 Recognized keys are `theme`, `palette.base`, `palette.accent`, `palette.sidebar`,

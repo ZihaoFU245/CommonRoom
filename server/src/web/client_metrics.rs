@@ -29,7 +29,6 @@ const MAX_RECENT: usize = 8192;
 const MAX_COUNT: u32 = 256;
 const MAX_BATCH_COUNT: u32 = 1024;
 const BUCKETS: usize = 8;
-const V1_SERIES: usize = 38;
 const COHORTS: usize = 48;
 type Counts = [[u64; BUCKETS]; SERIES.len()];
 
@@ -126,23 +125,17 @@ struct Batch {
 }
 impl Batch {
     fn valid(&self) -> bool {
-        let series_limit = match (self.v, self.c) {
-            (1, None) => V1_SERIES,
-            (2, Some(c)) if usize::from(c) < COHORTS => SERIES.len(),
-            _ => return false,
-        };
-        self.id != 0
+        self.v == 2
+            && self.c.is_some_and(|cohort| usize::from(cohort) < COHORTS)
+            && self.id != 0
             && !self.rows.is_empty()
-            && self.rows.len() <= series_limit
+            && self.rows.len() <= SERIES.len()
             && self.rows.windows(2).all(|pair| pair[0].0 < pair[1].0)
             && self.rows.iter().all(|(index, counts)| {
-                SERIES[..series_limit]
-                    .get(*index)
-                    .is_some_and(|(_, timed)| {
-                        counts.len() == if *timed { BUCKETS } else { 1 }
-                            && (1..=MAX_COUNT)
-                                .contains(&counts.iter().copied().map(u32::from).sum())
-                    })
+                SERIES.get(*index).is_some_and(|(_, timed)| {
+                    counts.len() == if *timed { BUCKETS } else { 1 }
+                        && (1..=MAX_COUNT).contains(&counts.iter().copied().map(u32::from).sum())
+                })
             })
             && self
                 .rows
@@ -642,7 +635,7 @@ mod tests {
             json!([[0, [256, 1, 0, 0, 0, 0, 0, 0]]]),
             json!([[5, [256]], [6, [256]], [7, [256]], [8, [256]], [9, [1]]]),
         ] {
-            let invalid = json!({"v":1,"id":41,"rows":rows});
+            let invalid = json!({"v":2,"c":16,"id":41,"rows":rows});
             assert_eq!(
                 post(invalid.to_string(), origin, token)
                     .await
@@ -817,9 +810,9 @@ mod tests {
     fn dedup_window_survives_intervening_batches_and_releases_state() {
         let mut totals = Totals::default();
         let batch = |id| Batch {
-            v: 1,
+            v: 2,
             id,
-            c: None,
+            c: Some(0),
             rows: vec![(22, vec![1, 0, 0, 0, 0, 0, 0, 0])],
         };
         let now = Instant::now();

@@ -1,3 +1,4 @@
+import { memo } from "preact/compat";
 import { DisplayName } from "./DisplayName.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { errorMessage, type Snapshot } from "../api/protocol.ts";
@@ -64,7 +65,7 @@ interface Props {
   notifications: boolean;
   logout: () => void;
 }
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   mobile,
   active,
   status,
@@ -542,4 +543,4 @@ export function Sidebar({
       </div>
     </aside>
   );
-}
+});

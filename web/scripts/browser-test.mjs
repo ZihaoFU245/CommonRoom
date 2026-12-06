@@ -112,11 +112,21 @@ try {
                 name: "push-probe",
                 configureServer(probeServer) {
                   probeServer.middlewares.use((request, response, next) => {
-                    if (request.url?.startsWith("/push-chat/api/sync?")) {
-                      pushSyncRequests.push(
-                        new URL(request.url, "http://localhost").searchParams,
-                      );
-                      response.writeHead(204).end();
+                    if (
+                      request.method === "POST" &&
+                      request.url === "/push-chat/api/sync"
+                    ) {
+                      request.setEncoding("utf8");
+                      let body = "";
+                      request.on("data", (chunk) => (body += chunk));
+                      request.on("end", () => {
+                        try {
+                          pushSyncRequests.push(JSON.parse(body));
+                          response.writeHead(204).end();
+                        } catch {
+                          response.writeHead(400).end();
+                        }
+                      });
                       return;
                     }
                     if (request.url === "/push-controls/") {
@@ -528,8 +538,8 @@ try {
         () => pushSyncRequests.length === 1,
         "opt-in push sync request",
       );
-      assert.equal(pushSyncRequests[0].get("session_id"), metricsSession);
-      assert.equal(pushSyncRequests[0].get("view"), "@direct:bob");
+      assert.equal(pushSyncRequests[0].session_id, metricsSession);
+      assert.equal(pushSyncRequests[0].view, "@direct:bob");
       console.log(
         "PASS Web Push shows notifications, records outcomes, and only syncs with opt-in for the matching session",
       );

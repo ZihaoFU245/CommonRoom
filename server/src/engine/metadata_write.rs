@@ -26,6 +26,7 @@ pub(crate) struct PendingMetadata {
     audit: Vec<authorization::Audit>,
     authorization: authorization::CompiledPolicy,
     notice: MetadataNotice,
+    viewer_metadata: bool,
     removed_rooms: Vec<String>,
     renamed_cursors: Vec<(String, String)>,
     removed_accounts: Vec<(String, String)>,
@@ -33,6 +34,11 @@ pub(crate) struct PendingMetadata {
     removed_cursors: BTreeSet<String>,
 }
 impl PendingMetadata {
+    pub(super) fn viewer_metadata(mut self) -> Self {
+        self.viewer_metadata = true;
+        self
+    }
+
     pub(super) fn room_id(&self, name: &str) -> Option<&str> {
         self.after
             .view()
@@ -319,14 +325,15 @@ impl Engine {
             },
         );
         let result = (|| {
-            self.data
-                .private
-                .entry(key)
-                .or_insert(PrivateChat { id, revision: 0 });
-            if let Some(pending) = self.prepare_preferences(
+            self.data.private.entry(key).or_insert_with(|| PrivateChat {
+                id: id.clone(),
+                revision: 0,
+            });
+            if let Some(pending) = self.prepare_preferences_for(
                 user,
                 [(pin_key, Some(position.to_string()))].into(),
                 false,
+                Some(&id),
             )? {
                 pending.after.restore(&mut self.data);
             }
@@ -486,6 +493,7 @@ impl Engine {
             audit,
             authorization,
             notice,
+            viewer_metadata: false,
             removed_rooms,
             renamed_cursors,
             removed_accounts: vec![],
@@ -535,8 +543,13 @@ impl Engine {
             }
         }
 
+        if pending.viewer_metadata {
+            self.finish_viewer_metadata_commit(pending.notice);
+            return Ok(());
+        }
         self.authorization = pending.authorization;
         self.bot_index = crate::bots::models::Index::build(&self.data);
+        self.refresh_push_sessions();
         self.advance_colors();
         match profiles {
             Some(names) => self.finish_profile_commit(pending.notice, names),

@@ -67,10 +67,15 @@ pub struct Data {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) invites: BTreeMap<String, super::invites::Invite>,
     pub bots: BTreeMap<String, crate::bots::models::Registration>,
+    #[serde(default)]
     pub users: BTreeMap<String, Account>,
+    #[serde(default)]
     pub rooms: BTreeMap<String, Room>,
+    #[serde(default)]
     pub private: BTreeMap<String, PrivateChat>,
+    #[serde(default)]
     pub next_sequence: u64,
+    #[serde(default)]
     pub sessions: BTreeMap<String, Session>,
     #[serde(default, skip_serializing_if = "std::collections::VecDeque::is_empty")]
     pub(super) revoked_devices: std::collections::VecDeque<(String, u64)>,

@@ -172,6 +172,7 @@ export async function profileAppearanceRegressions() {
       );
       render(
         h(Chat, {
+          appUpdate: { available: false },
           initial: state,
           onLogout() {},
           appearance: {

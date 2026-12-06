@@ -12,8 +12,7 @@ and history. SQLx owns prepared-statement caches. SQLite has one writer lease;
 PostgreSQL has up to eight write leases and a separate ownership session.
 PostgreSQL readers default to two through eight connections, with configurable
 reader and writer limits; SQLite uses two to
-four readers. PostgreSQL pages and unread batches use one coherent statement
-snapshot. Shared history caches contain no SQL. Shared storage coordinates domain
+four readers. Both backends read each history page and unread batch in one coherent statement. Shared history caches contain no SQL. Shared storage coordinates domain
 metadata and publication through typed requests. Browser/bot history, snapshots
 and socket notification plans await native readers. Metadata capture/revalidation
 uses short engine guards, with database health checks outside those guards.
@@ -76,8 +75,7 @@ fallback errors validate in memory; sudo local controls use the read-only query
 path. Startup retention/media cleanup and shutdown checkpoints await native
 storage. Accepted I/O and password-only login jobs drain through publication before
 checkpointing. The stdin reader owns no database reference. Test-only command
-adapters bridge to native preparation, persistence and publication; explicit
-command sessions are test-only. Synchronous SQLx utilities handle bootstrap,
+adapters use the same native preparation, persistence and publication as the server. Synchronous SQLx utilities handle bootstrap,
 offline transfer and final pool draining. Backend
 switching preserves single-process ownership and wire contracts. See
 [PostgreSQL](postgresql.md) for runtime and offline transfer details. SQLite/WAL and
@@ -243,7 +241,7 @@ One `Arc<RwLock<Engine>>` permits simultaneous engine readers and serializes sho
 - `markdown-frame.html` is a single generated static resource with an inline bootstrap compiled from `markdownFrame.ts`. Vite exposes its content-versioned URL, and Nginx serves it with a dedicated CSP and immutable caching. It has no bundle/font/CSS subrequests. Each selected preview is an iframe with only `sandbox="allow-scripts"`; same-origin access, forms, popups and top navigation remain disabled. A one-shot parent message supplies the source; the frame applies a leading CSP again before executing the HTML. It reports bounded heights via source-checked messages and ResizeObserver, without polling. Frames unmount outside the virtual window; remounts use the browser's cached shell and restart the selected preview. No hidden frame pool or persistent game state is kept.
 - The frame allows inline CSS/JavaScript and data images/media/fonts, but blocks fetches, external resources, nested frames, base URLs and form actions. The app's leading `frame-src 'self'` meta policy also applies without Nginx; the frame carries its own leading CSP meta. Production headers add frame-ancestor restrictions and preserve a strict script/style policy on the main app. Full HTML code remains untrusted and never runs with the chat's origin.
 
-Server snapshots are authoritative for membership, scoped permissions and commands, peer directories, and messages. The legacy wire `admin` flag is informational; UI controls use effective grants. Presentation, formatting, Security and notification choices persist in the account metadata tree and synchronize across authenticated devices. Browser storage keeps an account/deployment-scoped settings cache, legacy settings for first-login import, browser-local command aliases, and a bounded cache of downloaded immutable media bytes. Notification permission itself remains browser-local. Stable event callbacks and memoized message lists keep draft edits from sorting and rendering the transcript again. Keep pure helpers independent of browser APIs where possible.
+Server snapshots are authoritative for membership, scoped permissions and commands, peer directories, and messages. The legacy wire `admin` flag is informational; UI controls use effective grants. Presentation, formatting, Security and notification choices persist in the account metadata tree and synchronize across authenticated devices. Browser storage keeps an account/deployment-scoped settings cache, browser-local command aliases, and a bounded cache of downloaded immutable media bytes. Notification permission itself remains browser-local. Stable event callbacks and memoized message lists keep draft edits from sorting and rendering the transcript again. Keep pure helpers independent of browser APIs where possible.
 
 ## Scaling and extension
 
@@ -680,7 +678,7 @@ Bot credential/registration changes refresh the bot and owners, with compact com
 catalogue invalidations for other current readers. Coalescing unions account and
 catalogue audiences, including catalogue invalidations alongside forced recovery.
 Directory identity changes target authorized directory viewers. Profile-only metadata commits preserve authority templates and patch bounded
-cached avatar projections. Self-service avatar APIs use compact profile events.
+cached avatar projections. Preferences, pin moves and invite changes invalidate only affected viewers. Self-service avatar APIs use compact profile events.
 Identity, membership and policy changes invalidate authority templates. The global policy revision is a version of
 captured authority, not a promise that unrelated clients receive every server mutation.
 
@@ -690,13 +688,9 @@ empty-history domain objects. Owned pending messages supply browser and bot muta
 command adapters use the same prepare/commit/publication operations; there is no
 working-message scratch state or duplicate message/history mutation executor. Message actions resolve stable IDs through the existing conversation
 index; reactions carry one membership delta and edits capture only prior attachment
-IDs. Postcommit metadata invalidation is shared, while the outer command
-receipt transaction still encloses nested savepoints and reloads on failure.
+IDs. A native command effect and its receipt commit in the same writer transaction. Failed publication schedules recovery from durable state.
 
-Cold snapshot/read-notification unread misses share one reader transaction and
-reuse cached statements; per-conversation failures still omit only that entry.
-Pagination uses shared ascending/descending SQL definitions, one edge-existence
-query and allocation-free exact serialized-size counting. Revision-keyed caches,
+Cold snapshot and read-notification misses use a batched unread statement. SQLite retries individual conversations if the batch fails to preserve healthy results. Pagination reads conversation edges and reactions alongside the bounded page and counts its exact serialized size. Revision-keyed caches,
 reader limits, engine-lock release and transport authorization rechecks remain
 part of the read contract.
 

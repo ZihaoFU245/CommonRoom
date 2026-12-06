@@ -71,7 +71,8 @@ fn metadata_bytes(value: &serde_json::Value) -> usize {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct SnapshotStamp {
     pub(crate) metadata: u64,
-    pub(crate) history: Vec<(String, u64)>,
+    pub(crate) history: Arc<Vec<(String, u64)>>,
+    pub(crate) viewer_metadata: u64,
     pub(crate) read: u64,
     pub(crate) elevated: bool,
 }
@@ -87,6 +88,7 @@ impl MetadataClock {
 pub(super) struct ReadModel {
     pub(super) revision: u64,
     clock: MetadataClock,
+    viewers: BTreeMap<String, u64>,
     notice: Option<(u64, Arc<MetadataNotice>)>,
     cache: Mutex<Cache>,
     // Shared across viewers and invalidated with metadata templates.
@@ -124,8 +126,25 @@ impl ReadModel {
         self.revision = self.revision.wrapping_add(1);
         self.clock.0.store(self.revision, Ordering::Release);
         self.cache = Mutex::default();
+        self.viewers.clear();
         self.display_names.take();
         self.notice = None;
+    }
+    fn invalidate(&mut self, notice: &MetadataNotice) {
+        let cache = self
+            .cache
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.entries.retain(|(id, _), _| !notice.targets(id));
+        cache.order.retain(|(id, _)| !notice.targets(id));
+        cache.bytes = cache.entries.values().map(|(_, bytes)| bytes).sum();
+    }
+
+    pub(super) fn advance_viewers(&mut self, notice: &MetadataNotice, revision: u64) {
+        for id in notice.accounts() {
+            self.viewers.insert(id.clone(), revision);
+        }
+        self.invalidate(notice);
     }
     pub(super) fn refresh_profiles(&mut self, profiles: &BTreeMap<String, Option<String>>) {
         self.revision = self.revision.wrapping_add(1);
@@ -158,7 +177,7 @@ impl ReadModel {
             }
         }
     }
-    fn conversations(&self, id: &str, bot: bool) -> Option<Vec<String>> {
+    pub(super) fn conversations(&self, id: &str, bot: bool) -> Option<Vec<String>> {
         if self.suspended > 0 {
             return None;
         }
@@ -238,6 +257,7 @@ impl ReadModel {
 pub(crate) struct DeliveryStamp {
     metadata: u64,
     read: u64,
+    viewer_metadata: u64,
     presence: Option<u64>,
     history: Vec<(String, u64)>,
 }
@@ -252,9 +272,26 @@ impl DeliveryStamp {
         self.metadata == other.metadata && self.history == other.history
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ViewEpoch {
+    engine: u64,
+    metadata: u64,
+    read: u64,
+    presence: u64,
+}
+
 impl Engine {
     pub(crate) fn metadata_clock(&self) -> MetadataClock {
         self.read_model.clock.clone()
+    }
+
+    pub(crate) fn view_epoch(&self, account: &str) -> ViewEpoch {
+        ViewEpoch {
+            engine: self.revision,
+            metadata: self.read_model.revision,
+            read: self.read_revisions.get(account).copied().unwrap_or(0),
+            presence: self.presence_revision(),
+        }
     }
 
     pub(crate) fn delivery_stamp(
@@ -269,8 +306,8 @@ impl Engine {
         let history = ids
             .iter()
             .map(|id| {
-                self.conversation_position(user, id)
-                    .map(|(revision, _)| (id.clone(), revision))
+                self.conversation_revision(id)
+                    .map(|revision| (id.clone(), revision))
                     .ok_or_else(|| {
                         EngineError::Conflict("Conversation changed; retry shortly.".into())
                     })
@@ -279,6 +316,7 @@ impl Engine {
         Ok(DeliveryStamp {
             metadata: self.read_model.revision,
             read: self.read_revisions.get(account).copied().unwrap_or(0),
+            viewer_metadata: self.read_model.viewers.get(account).copied().unwrap_or(0),
             presence: presence.then(|| self.presence_revision()),
             history,
         })
@@ -315,8 +353,8 @@ impl Engine {
         let history = ids
             .into_iter()
             .map(|id| {
-                let (revision, _) = self
-                    .conversation_position(user, &id)
+                let revision = self
+                    .conversation_revision(&id)
                     .ok_or("Conversation metadata unavailable.")?;
                 Ok((id, revision))
             })
@@ -324,10 +362,25 @@ impl Engine {
         Ok(SnapshotStamp {
             metadata: self.read_model.revision,
             elevated: self.read_model.suspended > 0,
-            history,
+            history: Arc::new(history),
+            viewer_metadata: self
+                .read_model
+                .viewers
+                .get(&account.id)
+                .copied()
+                .unwrap_or(0),
             read: self.read_revisions.get(&account.id).copied().unwrap_or(0),
         })
     }
+    fn conversation_revision(&self, id: &str) -> Option<u64> {
+        let view = self.bot_index.conversations.get(id)?;
+        if let Some(key) = view.strip_prefix("@private:") {
+            self.data.private.get(key).map(|chat| chat.revision)
+        } else {
+            self.data.rooms.get(view).map(|room| room.revision)
+        }
+    }
+
     // These lookups refresh only dynamic cursors/content revisions on an already
     // authorized template. Authority changes invalidate templates; profile-only
     // commits refresh their bounded profile values without rebuilding authority.

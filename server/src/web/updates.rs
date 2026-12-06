@@ -119,14 +119,15 @@ pub(crate) async fn browser_with_interests_async(
     changes: &[Change],
     interests: &mut super::transport::Interests,
 ) -> Result<(String, Vec<Utf8Bytes>), EngineError> {
+    let changes: std::sync::Arc<[Change]> = changes.into();
     for _ in 0..3 {
         if app.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(EngineError::Unavailable("Server stopping.".into()));
         }
-        let (user, stamp, ids, presence, plans, refreshed, history) = app
+        let (user, stamp, epoch, ids, presence, plans, refreshed, history) = app
             .inspect_engine({
                 let headers = headers.clone();
-                let changes = changes.to_vec();
+                let changes = changes.clone();
                 let interests = interests.clone();
                 move |engine, config| -> Result<_, EngineError> {
                     let user = auth::identity(engine, config, &headers)
@@ -155,8 +156,8 @@ pub(crate) async fn browser_with_interests_async(
                             engine.snapshot_stamp(&user, bot).map(|stamp| {
                                 stamp
                                     .history
-                                    .into_iter()
-                                    .map(|(id, _)| id)
+                                    .iter()
+                                    .map(|(id, _)| id.clone())
                                     .collect::<BTreeSet<_>>()
                             })
                         })
@@ -165,7 +166,7 @@ pub(crate) async fn browser_with_interests_async(
                         ids.extend(refreshed.iter().flatten().cloned());
                         plans.push(Plan::Baseline);
                     }
-                    for change in &changes {
+                    for change in changes.iter() {
                         let missing_catalogue = catalogue.is_none();
                         match change {
                             Change::Presence if !bot => plans
@@ -249,9 +250,11 @@ pub(crate) async fn browser_with_interests_async(
                         );
                     }
                     let stamp = engine.delivery_stamp(&user, &ids, presence)?;
+                    let epoch = engine.view_epoch(account);
                     Ok((
                         user,
                         stamp,
+                        epoch,
                         ids,
                         presence,
                         plans,
@@ -284,14 +287,16 @@ pub(crate) async fn browser_with_interests_async(
                     if auth::identity(engine, config, &headers).as_deref() != Some(&user) {
                         return Err(EngineError::Forbidden("Credential revoked.".into()));
                     }
-                    if engine.delivery_stamp(&user, &ids, presence).as_ref().ok() != Some(&stamp) {
+                    let account = engine
+                        .active_account_id(&user)
+                        .ok_or("Account unavailable.")?;
+                    if engine.view_epoch(account) != epoch
+                        && engine.delivery_stamp(&user, &ids, presence).as_ref().ok()
+                            != Some(&stamp)
+                    {
                         return Ok(None);
                     }
-                    interests.bind(
-                        engine
-                            .active_account_id(&user)
-                            .ok_or("Account unavailable.")?,
-                    );
+                    interests.bind(account);
                     if let Some(ids) = refreshed {
                         interests.refresh(ids, engine.metadata_clock());
                     }

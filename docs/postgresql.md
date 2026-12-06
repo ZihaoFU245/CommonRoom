@@ -190,7 +190,7 @@ Application cache settings live under `server.cache`, independently of the
 backend. History defaults to 32 MiB, 10,000 message entries, 256 pages and 1,000
 entries per conversation; unread and snapshot budgets are configurable too.
 See [Cache configuration](cache.md#read-reuse-and-committed-writes) for the full
-configuration, validation ranges and migration from `database.history_cache`.
+configuration and validation ranges.
 Response-held pages, metadata, SQLx and PostgreSQL allocations use additional
 memory. Recovery clears cached pages while retaining configured limits.
 

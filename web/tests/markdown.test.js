@@ -5,7 +5,6 @@ import {
   markdownNodes,
   htmlPreview,
 } from "../src/features/conversation/richMarkdown.ts";
-import { hasRawHtml } from "../src/features/conversation/markdown.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { markdownNodes as plainNodes } from "../src/features/conversation/markdown.ts";
@@ -144,27 +143,6 @@ test("format is captured for room, private, explicit tell and reply submissions"
   assert.equal(isMessage({ ...message, markdown: "on" }), false);
 });
 
-test("raw HTML detection follows tokens, excluding code, autolinks and images", () => {
-  for (const text of [
-    "**hello**",
-    "$x^2$",
-    "![x](https://example.com/x)",
-    "<https://example.com>",
-    "<a@example.com>",
-    "`<b>literal</b>`",
-    "```html\n<b>literal</b>\n```",
-    "1 < 2",
-  ])
-    assert.equal(hasRawHtml(text), false, text);
-  for (const text of [
-    "<b>hello</b>",
-    "<!-- comment -->",
-    "<div>block</div>",
-    "text <img src=x>",
-  ])
-    assert.equal(hasRawHtml(text), true, text);
-});
-
 test("Markdown images validate URLs on both paths and raw media never renders", () => {
   const input =
     '<video src="https://example.com/movie.mp4"><source src="https://example.com/x"></video><audio src="https://example.com/a"></audio><picture><img src="https://example.com/raw"></picture>\n\n![**gif**](https://example.com/demo.gif)';
@@ -236,7 +214,6 @@ test("snake game message keeps its board but cannot run scripts or controls", ()
   assert.doesNotThrow(
     () => new Script(snakeSource.split("<script>")[1].split("</script>")[0]),
   );
-  assert.equal(hasRawHtml(snakeSource), true);
   const text = flatten(plainNodes(snakeSource));
   assert.ok(
     text.some((node) => typeof node === "string" && node.includes("<script>")),

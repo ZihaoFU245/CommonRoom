@@ -1,7 +1,6 @@
 import { api } from "./client.ts";
 import { loadNameColors } from "../features/preferences/formatting.ts";
 import { connectPreferences } from "../features/preferences/account.ts";
-import { legacyChatPins } from "../features/preferences/chatPins.ts";
 import type { Snapshot } from "./protocol.ts";
 
 export async function connectAccountPreferences(
@@ -16,7 +15,6 @@ export async function connectAccountPreferences(
       ? { values: account.preferences, sync: account.sync }
       : undefined,
     true,
-    offline ? {} : legacyChatPins(account),
     !offline,
   );
 }

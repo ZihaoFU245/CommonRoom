@@ -13,7 +13,6 @@ const aliasCommand: Command = {
   requirements: "",
   section: "General",
   admin: false,
-  console: false,
 };
 const versionCommand: Command = {
   name: "/version",
@@ -22,7 +21,6 @@ const versionCommand: Command = {
   requirements: "",
   section: "General",
   admin: false,
-  console: false,
 };
 
 export function browserCommands(

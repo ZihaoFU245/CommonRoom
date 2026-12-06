@@ -42,14 +42,9 @@ pub(crate) async fn upgrade(
         .resume
         .filter(|token| uuid::Uuid::parse_str(token).is_ok());
     let account = identity.account;
-    let profile = if super::auth::bearer(&headers).is_some() {
-        super::admission::Profile::Bot
-    } else {
-        super::admission::Profile::Browser
-    };
     let lease = app
         .admission
-        .socket(account, profile)
+        .socket(account, super::admission::Profile::Browser)
         .map_err(|message| error(StatusCode::SERVICE_UNAVAILABLE, &message))?;
     Ok(ws
         .max_message_size(crate::web::transport::MAX_FRAME_BYTES)
@@ -73,11 +68,10 @@ pub(crate) async fn upgrade(
 async fn snapshot(
     app: &App,
     socket: &mut WebSocket,
-    bot: bool,
     headers: &HeaderMap,
     tails: Option<&mut deltas::Tails>,
 ) -> bool {
-    let value = super::snapshots::value_async(app, headers, bot).await;
+    let value = super::snapshots::value_async(app, headers, false).await;
     match value {
         Ok(value) => {
             let value = match tails {
@@ -87,11 +81,7 @@ async fn snapshot(
             send(socket, Message::Text(value)).await
         }
         Err(error) => {
-            let frame = if bot {
-                json!({"kind":"error", "id":null, "error":crate::bots::error::Error::storage(error)})
-            } else {
-                json!({"kind":"error", "id":0, "text":error.message()})
-            };
+            let frame = json!({"kind":"error", "id":0, "text":error.message()});
             let _sent = send(socket, Message::Text(frame.to_string().into())).await;
             let _closed = send(socket, Message::Close(None)).await;
             false
@@ -256,7 +246,6 @@ pub(crate) async fn connection(
     resume: Option<String>,
     delta: bool,
 ) {
-    let bot = super::auth::bearer(&headers).is_some();
     let mut events = crate::web::transport::Events::new(&app, true);
     let mut recovery = Recovery::default();
     let presence_app = app.clone();
@@ -277,27 +266,26 @@ pub(crate) async fn connection(
     if presence.authenticate(&headers).await.is_err() {
         return;
     }
-    let (mut notifications, _push_socket) = if bot {
-        (None, None)
-    } else if let Some(token) = super::auth::token(&app.config, &headers) {
-        let digest = crate::engine::session_digest(token);
-        app.inspect_engine(move |engine, _| {
-            Ok::<_, crate::engine::EngineError>(
-                engine
-                    .push
-                    .as_ref()
-                    .map(|runtime| (Some(runtime.subscribe()), runtime.open_socket(digest)))
-                    .unwrap_or_default(),
-            )
-        })
-        .await
-        .unwrap_or_default()
-    } else {
-        (None, None)
-    };
+    let (mut notifications, _push_socket) =
+        if let Some(token) = super::auth::token(&app.config, &headers) {
+            let digest = crate::engine::session_digest(token);
+            app.inspect_engine(move |engine, _| {
+                Ok::<_, crate::engine::EngineError>(
+                    engine
+                        .push
+                        .as_ref()
+                        .map(|runtime| (Some(runtime.subscribe()), runtime.open_socket(digest)))
+                        .unwrap_or_default(),
+                )
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            (None, None)
+        };
     let mut interests = crate::web::transport::Interests::default();
-    let mut tails = (delta && !bot).then(deltas::Tails::default);
-    let resumed = if let Some(token) = resume.filter(|_| !bot) {
+    let mut tails = delta.then(deltas::Tails::default);
+    let resumed = if let Some(token) = resume {
         match snapshots::resume_browser(&app, &headers, token, &mut interests, tails.as_mut()).await
         {
             Ok(frames) => frames,
@@ -315,7 +303,7 @@ pub(crate) async fn connection(
         }
     } else {
         interests = Default::default();
-        if !snapshot(&app, &mut socket, bot, &headers, tails.as_mut()).await {
+        if !snapshot(&app, &mut socket, &headers, tails.as_mut()).await {
             return;
         }
     }
@@ -382,11 +370,6 @@ pub(crate) async fn connection(
                 }
                 changes.retain(|change| {
                     !interests.excludes(change) && !matches!(change, Change::Read(name) | Change::Account(name) if name != &user)
-                        && !(bot
-                            && matches!(
-                                change,
-                                Change::Avatar(_) | Change::BotCommands(_) | Change::Presence
-                            ))
                 });
                 if changes.is_empty() {
                     continue;
@@ -400,7 +383,7 @@ pub(crate) async fn connection(
                     let (current, frames) = super::updates::browser_with_interests_async(
                         &read_app,
                         &read_headers,
-                        bot,
+                        false,
                         &changes,
                         &mut routed,
                     )
@@ -478,9 +461,6 @@ pub(crate) async fn connection(
                 let Ok(activity) = activity else {
                     continue;
                 };
-                if bot {
-                    continue;
-                }
                 let old = user.clone();
                 let id = activity["conversation_id"]
                     .as_str()
@@ -536,13 +516,6 @@ pub(crate) async fn connection(
                 match message {
                     Message::Text(raw) => {
                         let admitted = budget.admit(Instant::now());
-                        if bot {
-                            let frame = json!({"kind":"error","id":null,"error":crate::bots::error::Error::new(crate::bots::error::Code::InvalidRequest,"Use /api/bot/v1/ws for bot controls.")});
-                            if !send(&mut socket, Message::Text(frame.to_string().into())).await {
-                                break;
-                            }
-                            continue;
-                        }
                         let parsed = serde_json::from_str::<BrowserInput>(&raw);
                         let (id, result) = match parsed {
                             Ok(input) if admitted => {

@@ -118,27 +118,45 @@ impl Engine {
                 && self.allows(Some(viewer), &Scope::Server, Action::Directory));
         let mut conversations = Vec::new();
         if !known {
-            for room in self.data.rooms.values() {
-                if conversations_scope.is_some_and(|ids| !ids.contains(&room.id)) {
+            let viewer_id = self.active_account_id(viewer)?;
+            let cached = conversations_scope
+                .is_none()
+                .then(|| self.read_model.conversations(viewer_id, false))
+                .flatten();
+            let candidates: Box<dyn Iterator<Item = &String>> =
+                if let Some(ids) = conversations_scope {
+                    Box::new(ids.iter())
+                } else if let Some(ids) = &cached {
+                    Box::new(ids.iter())
+                } else {
+                    Box::new(self.bot_index.conversations.keys())
+                };
+            for id in candidates {
+                let Some(view) = self.bot_index.conversations.get(id) else {
                     continue;
-                }
-                let scope = Scope::Room(room.id.clone());
-                if self.allows(Some(viewer), &scope, Action::Read) {
-                    known |= self.allows(Some(viewer), &scope, Action::Members)
-                        && room.members.contains(owner);
-                    conversations.push(room.id.clone());
-                }
-            }
-            for (key, chat) in &self.data.private {
-                if conversations_scope.is_some_and(|ids| !ids.contains(&chat.id)) {
-                    continue;
-                }
-                let scope = self.private_scope(key);
-                if self.allows(Some(viewer), &scope, Action::Read) {
-                    known |= private_peer(key, viewer) == Some(owner)
-                        || (self.allows(Some(viewer), &scope, Action::Members)
-                            && key.split(':').any(|name| name == owner));
-                    conversations.push(chat.id.clone());
+                };
+                let (scope, member) = if let Some(key) = view.strip_prefix("@private:") {
+                    let scope = Scope::Private(id.clone());
+                    let member = private_peer(key, viewer) == Some(owner)
+                        || (key.split(':').any(|name| name == owner)
+                            && self.allows(Some(viewer), &scope, Action::Members));
+                    (scope, member)
+                } else {
+                    let Some(room) = self.data.rooms.get(view) else {
+                        continue;
+                    };
+                    let scope = Scope::Room(id.clone());
+                    let member = room.members.contains(owner)
+                        && self.allows(Some(viewer), &scope, Action::Members);
+                    (scope, member)
+                };
+                if cached.is_some() || self.allows(Some(viewer), &scope, Action::Read) {
+                    if member {
+                        known = true;
+                        conversations.clear();
+                        break;
+                    }
+                    conversations.push(id.clone());
                 }
             }
         }

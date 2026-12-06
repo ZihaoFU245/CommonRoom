@@ -208,7 +208,7 @@ test("a delta with a missing base reconnects without a checkpoint", (t) => {
       view: "lobby",
       id: "unknown",
       base_revision: 1,
-      sequences: [],
+      removed: [],
       upsert: [],
       unread: { revision: 2, count: 0, first: null, oldest: 0, through: 0 },
     }),

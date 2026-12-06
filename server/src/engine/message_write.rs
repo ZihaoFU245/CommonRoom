@@ -57,10 +57,10 @@ impl Engine {
         text: &str,
         markdown: bool,
     ) -> Result<PendingMessage, EngineError> {
-        let text = text.trim();
-        crate::limits::validate_input(text).map_err(EngineError::Invalid)?;
         if text.split_whitespace().next() == Some("/tell") {
-            return self.prepare_browser_tell(user, view, text, markdown);
+            crate::limits::validate_input(text).map_err(EngineError::Invalid)?;
+            let (recipient, body) = tell_content(text)?;
+            return self.prepare_browser_tell(user, view, recipient, body, markdown);
         }
         self.prepare_browser_text(user, view, text, markdown)
     }
@@ -91,25 +91,6 @@ impl Engine {
         }
         self.prepare_append_at(user, view, scope, revision, text, markdown)
     }
-    pub(crate) fn browser_message_conversation(
-        &self,
-        user: &str,
-        view: Option<&str>,
-        input: &str,
-    ) -> Result<String, EngineError> {
-        let scope = if input.split_whitespace().next() == Some("/tell") {
-            self.require_command(Some(user), view, "/tell")?;
-            let (recipient, _) = tell_content(input)?;
-            self.browser_tell_target(user, recipient, true)?.1
-        } else {
-            self.browser_text_target(user, view.ok_or("Select a room first.")?)?
-                .0
-        };
-        match scope {
-            authorization::Scope::Room(id) | authorization::Scope::Private(id) => Ok(id),
-            _ => Err("Invalid message scope.".into()),
-        }
-    }
     fn browser_tell_target(
         &self,
         user: &str,
@@ -132,15 +113,15 @@ impl Engine {
         self.require(Some(user), &scope, Action::Send)?;
         Ok((key, scope, revision))
     }
-    fn prepare_browser_tell(
+    pub(crate) fn prepare_browser_tell(
         &self,
         user: &str,
         view: Option<&str>,
-        input: &str,
+        recipient: &str,
+        text: &str,
         markdown: bool,
     ) -> Result<PendingMessage, EngineError> {
         self.require_command(Some(user), view, "/tell")?;
-        let (recipient, text) = tell_content(input)?;
         self.prepare_browser_direct(user, recipient, text, markdown, true)
     }
     pub(crate) fn browser_send_conversation(
@@ -148,9 +129,13 @@ impl Engine {
         user: &str,
         view: Option<&str>,
         recipient: Option<&str>,
+        tell: bool,
     ) -> Result<String, EngineError> {
+        if tell {
+            self.require_command(Some(user), view, "/tell")?;
+        }
         let scope = match recipient {
-            Some(recipient) => self.browser_tell_target(user, recipient, false)?.1,
+            Some(recipient) => self.browser_tell_target(user, recipient, tell)?.1,
             None => {
                 self.browser_text_target(user, view.ok_or("Select a room first.")?)?
                     .0
@@ -438,8 +423,13 @@ impl Engine {
                 "Committed conversation unavailable; recovery required, retry shortly.".into(),
             ));
         };
-        let previous_revision = *revision;
-        *revision = (*revision).max(commit.revision);
+        if !created && *revision != append.revision {
+            self.recovery_failed = true;
+            return Err(EngineError::unavailable(
+                "Committed conversation revision changed",
+            ));
+        }
+        *revision = commit.revision;
         self.data.next_sequence = self.data.next_sequence.max(commit.sequence);
         self.revision = self.revision.wrapping_add(1);
         self.changed_conversation = (!created).then_some(commit.conversation.clone());
@@ -449,15 +439,18 @@ impl Engine {
             );
         }
         append.message.sequence = commit.sequence;
-        if previous_revision == append.revision {
-            append.history.publish_committed(
+        if !created
+            && let Err(error) = append.history.publish_committed(
                 &append.conversation,
                 append.revision,
                 commit.revision,
                 &append.message,
                 matches!(append.mutation, PendingMutation::Append),
                 append.retention,
-            )?;
+            )
+        {
+            self.recovery_failed = true;
+            return Err(error);
         }
         if let Some(push) = &self.push
             && matches!(append.mutation, PendingMutation::Append)
@@ -659,7 +652,7 @@ impl PendingMessage {
     }
 }
 
-fn tell_content(input: &str) -> Result<(&str, &str), EngineError> {
+pub(crate) fn tell_content(input: &str) -> Result<(&str, &str), EngineError> {
     let content = input
         .trim()
         .strip_prefix("/tell")
@@ -671,9 +664,6 @@ fn tell_content(input: &str) -> Result<(&str, &str), EngineError> {
     let text = text.trim();
     if text.is_empty() {
         return Err("Usage: /tell user message".into());
-    }
-    if text.chars().count() > crate::limits::MAX_MESSAGE_CHARS {
-        return Err("Messages support at most 4000 characters.".into());
     }
     Ok((recipient, text))
 }

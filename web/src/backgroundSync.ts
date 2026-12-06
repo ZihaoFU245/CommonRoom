@@ -79,15 +79,19 @@ async function syncMessages(
       throw new Error("Background replay is already in progress.");
     return;
   }
-  const url = new URL("api/sync", claim.server);
-  url.searchParams.set("resume", claim.replay.cursor);
-  url.searchParams.set("session_id", claim.sessionId);
-  url.searchParams.set("colors", claim.replay.colors ? "1" : "0");
-  if (claim.replay.exact) url.searchParams.set("delta", "1");
-  if (push) url.searchParams.set("view", push.view);
+  const request = {
+    resume: claim.replay.cursor,
+    session_id: claim.sessionId,
+    colors: claim.replay.colors ? 1 : 0,
+    delta: claim.replay.exact ? 1 : 0,
+    view: push?.view,
+  };
   const deadline = requestAbort(4000);
   try {
-    const response = await fetch(url, {
+    const response = await fetch(new URL("api/sync", claim.server), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
       credentials: "include",
       cache: "no-store",
       redirect: "error",

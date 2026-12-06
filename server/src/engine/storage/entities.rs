@@ -49,11 +49,6 @@ struct StateMetadata<'a> {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     invites: &'a BTreeMap<String, invites::Invite>,
     bots: &'a BTreeMap<String, crate::bots::models::Registration>,
-    users: BTreeMap<String, ()>,
-    rooms: BTreeMap<String, ()>,
-    private: BTreeMap<String, ()>,
-    next_sequence: u64,
-    sessions: BTreeMap<String, ()>,
     #[serde(skip_serializing_if = "VecDeque::is_empty")]
     revoked_devices: &'a VecDeque<(String, u64)>,
     policy: PolicyMetadata<'a>,
@@ -69,11 +64,6 @@ pub(in crate::engine) fn state_json_with_revocations(
     let metadata = StateMetadata {
         bots: &data.bots,
         invites: &data.invites,
-        users: BTreeMap::new(),
-        rooms: BTreeMap::new(),
-        private: BTreeMap::new(),
-        next_sequence: 0,
-        sessions: BTreeMap::new(),
         revoked_devices,
         policy: PolicyMetadata {
             revision: data.policy.revision,
@@ -362,6 +352,15 @@ pub(in crate::engine) fn data_from_snapshot(
     snapshot: MetadataSnapshot,
 ) -> Result<Data, EngineError> {
     let mut data: Data = serde_json::from_str(&snapshot.state)?;
+    // Retired commands have no grant bit. Normalize old records when loaded.
+    for grant in &mut data.policy.grants {
+        grant
+            .permissions
+            .retain(|name| !matches!(name.as_str(), "/console" | "/configs"));
+    }
+    data.policy
+        .grants
+        .retain(|grant| !grant.permissions.is_empty());
     apply_entities(snapshot, &mut data)?;
     Ok(data)
 }

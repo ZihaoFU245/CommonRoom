@@ -194,7 +194,6 @@ const COMMANDS: &[&str] = &[
     "/rm",
     "/grant",
     "/revoke",
-    "/configs", // Retained only to read legacy persisted grants; no executable command.
     "/clean",
     "/clear",
     "/logout",
@@ -556,10 +555,6 @@ impl CompiledPolicy {
         for grant in &data.policy.grants {
             let mut mask = Rights::default();
             for p in &grant.permissions {
-                // Older databases may contain a grant for the removed browser command.
-                if p == "/console" {
-                    continue;
-                }
                 if matches!(p.as_str(), "w:account.color.own" | "w:account.color.any")
                     && !matches!(grant.scope, Scope::Room(_))
                 {

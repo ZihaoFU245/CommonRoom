@@ -406,33 +406,9 @@ impl Default for Config {
     }
 }
 impl Config {
-    /// Normalize the previous cache location before strict typed validation.
     fn parse(bytes: &[u8]) -> Result<Self, String> {
-        let strict_json::UniqueValue(mut value) =
+        let strict_json::UniqueValue(value) =
             serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-        let legacy = value
-            .get_mut("database")
-            .and_then(serde_json::Value::as_object_mut)
-            .and_then(|database| database.remove("history_cache"));
-        if let Some(legacy) = legacy.filter(|v| !v.is_null()) {
-            let root = value
-                .as_object_mut()
-                .ok_or("Configuration must be an object.")?;
-            let server = root
-                .entry("server")
-                .or_insert_with(|| serde_json::json!({}))
-                .as_object_mut()
-                .ok_or("server must be an object.")?;
-            let cache = server
-                .entry("cache")
-                .or_insert_with(|| serde_json::json!({}))
-                .as_object_mut()
-                .ok_or("server.cache must be an object.")?;
-            if cache.contains_key("history") {
-                return Err("Use only server.cache.history; remove database.history_cache when both are present.".into());
-            }
-            cache.insert("history".into(), legacy);
-        }
         serde_json::from_value(value).map_err(|e| e.to_string())
     }
 

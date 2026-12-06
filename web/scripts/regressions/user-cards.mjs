@@ -580,6 +580,7 @@ export async function userCardsRegressions() {
     try {
       render(
         h(Chat, {
+          appUpdate: { available: false },
           initial: empty,
           onLogout() {},
           appearance: {
@@ -868,6 +869,7 @@ export async function userCardsRegressions() {
     try {
       render(
         h(Chat, {
+          appUpdate: { available: false },
           initial: state,
           onLogout() {},
           appearance: {

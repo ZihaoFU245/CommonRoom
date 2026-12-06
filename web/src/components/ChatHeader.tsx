@@ -1,9 +1,10 @@
+import { memo } from "preact/compat";
 import { DisplayName } from "./DisplayName.tsx";
 import { OnlineUsers } from "./OnlineUsers.tsx";
 import { Avatar } from "./Avatar.tsx";
 import type { RefObject } from "preact";
 import type { ConnectionStatus } from "../hooks/useConnection.ts";
-export function ChatHeader({
+export const ChatHeader = memo(function ChatHeader({
   heading,
   infoButton,
   onInfo,
@@ -90,7 +91,7 @@ export function ChatHeader({
       </div>
     </header>
   );
-}
+});
 
 const connectionLabel: Record<ConnectionStatus, string> = {
   online: "Connected",

@@ -121,8 +121,8 @@ impl Cache {
     }
     pub(super) fn remove(&mut self, index: usize) {
         if let Some(page) = self.pages.remove(index) {
-            self.messages -= page.messages.len();
-            self.bytes -= page.bytes;
+            self.messages = self.messages.saturating_sub(page.messages.len());
+            self.bytes = self.bytes.saturating_sub(page.bytes);
         }
     }
     pub(super) fn insert(&mut self, page: CachedPage) {

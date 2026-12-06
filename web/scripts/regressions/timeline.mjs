@@ -121,6 +121,7 @@ export async function timelineRegressions() {
       history.replaceState(null, "", "#room=a");
       render(
         h(Chat, {
+          appUpdate: { available: false },
           initial: state,
           onLogout() {},
           appearance: {
@@ -288,6 +289,7 @@ export async function timelineRegressions() {
       const mount = () =>
         render(
           h(Chat, {
+            appUpdate: { available: false },
             initial: snapshot,
             onLogout() {},
             appearance: {
@@ -1227,6 +1229,7 @@ export async function timelineRegressions() {
     try {
       render(
         h(Chat, {
+          appUpdate: { available: false },
           initial: state,
           onLogout() {},
           appearance: {
@@ -1412,6 +1415,7 @@ export async function timelineRegressions() {
       try {
         render(
           h(Chat, {
+            appUpdate: { available: false },
             initial: state,
             onLogout() {},
             appearance: {
@@ -1914,6 +1918,7 @@ export async function timelineRegressions() {
     try {
       render(
         h(Chat, {
+          appUpdate: { available: false },
           initial: state,
           onLogout() {},
           appearance: {

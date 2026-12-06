@@ -60,7 +60,6 @@ export interface Command {
   requirements?: string;
   section: string;
   admin: boolean;
-  console: boolean;
   /** Commands available inside /sudo, which can differ from direct grants. */
   subcommands?: Command[];
 }
@@ -174,7 +173,7 @@ export interface ConversationDelta extends Omit<
 > {
   kind: "conversation_delta";
   base_revision: number;
-  sequences: number[];
+  removed: number[];
   upsert: Message[];
 }
 export interface AvatarUpdate {
@@ -330,7 +329,6 @@ const commands = (v: unknown, depth = 0): v is Command[] =>
       (c.requirements === undefined || typeof c.requirements === "string") &&
       typeof c.section === "string" &&
       typeof c.admin === "boolean" &&
-      typeof c.console === "boolean" &&
       (c.subcommands === undefined ||
         (depth === 0 && commands(c.subcommands, depth + 1))),
   );
@@ -469,10 +467,11 @@ export const isHistory = (v: unknown): v is History =>
   (v.name_colors === undefined || messageColors(v.name_colors));
 export const isOk = (v: unknown): v is { ok: true } =>
   record(v) && v.ok === true;
+const frameEncoder = new TextEncoder();
 export function parseFrame(raw: string): ServerFrame | null {
   if (
     raw.length > MAX_JSON_BYTES ||
-    new TextEncoder().encode(raw).byteLength > MAX_JSON_BYTES
+    frameEncoder.encode(raw).byteLength > MAX_JSON_BYTES
   )
     return null;
   let value: unknown;
@@ -555,18 +554,18 @@ export function parseFrame(raw: string): ServerFrame | null {
       !integer(value.base_revision) ||
       !unread(value.unread) ||
       value.base_revision >= value.unread.revision ||
-      !Array.isArray(value.sequences) ||
-      value.sequences.length > 50 ||
-      !value.sequences.every(integer) ||
-      !value.sequences.every(
+      !Array.isArray(value.removed) ||
+      value.removed.length > 50 ||
+      !value.removed.every(integer) ||
+      !value.removed.every(
         (sequence, index, all) =>
           index === 0 || sequence > (all[index - 1] ?? -1),
       ) ||
       !Array.isArray(value.upsert) ||
-      value.upsert.length > value.sequences.length ||
+      value.upsert.length > 50 ||
       !messages(value.upsert) ||
-      !value.upsert.every((message) =>
-        (value.sequences as number[]).includes(message.sequence),
+      value.upsert.some((message) =>
+        (value.removed as number[]).includes(message.sequence),
       ) ||
       new Set(value.upsert.map((message) => message.sequence)).size !==
         value.upsert.length ||
@@ -580,7 +579,7 @@ export function parseFrame(raw: string): ServerFrame | null {
       view: value.view,
       id: value.id,
       base_revision: value.base_revision,
-      sequences: value.sequences,
+      removed: value.removed,
       upsert: value.upsert,
       unread: value.unread,
       name_colors: value.name_colors,

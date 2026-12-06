@@ -540,22 +540,16 @@ async fn dispatch_event(
         metrics.events.no_candidates.fetch_add(1, Relaxed);
         return;
     }
-    let existence = tokio::sync::Mutex::new(None);
     stream::iter(sessions)
         .for_each_concurrent(4, |digest| {
             let event = &event;
             let history = &history;
-            let existence = &existence;
             async move {
                 let Ok(_permit) = permits.acquire().await else {
                     return;
                 };
                 if event.expired() {
                     metrics.recipients.expired.fetch_add(1, Relaxed);
-                    return;
-                }
-                if !message_exists(history, event, existence).await {
-                    metrics.recipients.message_unavailable.fetch_add(1, Relaxed);
                     return;
                 }
                 let (subscription, view) = match delivery_target(app, event, &digest).await {
@@ -566,6 +560,10 @@ async fn dispatch_event(
                         return;
                     }
                 };
+                if !message_exists(history, event).await {
+                    metrics.recipients.message_unavailable.fetch_add(1, Relaxed);
+                    return;
+                }
                 let session = crate::engine::browser_session_id_from_digest(&digest);
                 if sender
                     .send(
@@ -587,25 +585,11 @@ async fn dispatch_event(
         .await;
 }
 
-async fn message_exists(
-    history: &crate::engine::HistoryStore,
-    event: &Event,
-    existence: &tokio::sync::Mutex<Option<(Instant, bool)>>,
-) -> bool {
-    let mut checked = existence.lock().await;
-    if let Some((at, exists)) = *checked
-        && at.elapsed() < Duration::from_millis(250)
-    {
-        return exists;
-    }
-    // Concurrent recipients share the lookup. Later waves recheck after delays.
-    let at = Instant::now();
-    let exists = history
+async fn message_exists(history: &crate::engine::HistoryStore, event: &Event) -> bool {
+    history
         .contains_sequence_async(&event.conversation, event.sequence)
         .await
-        .unwrap_or(false);
-    *checked = Some((at, exists));
-    exists
+        .unwrap_or(false)
 }
 
 async fn delivery_target(
@@ -719,7 +703,7 @@ mod tests {
             )
             .unwrap();
         let history = app.engine_read().unwrap().history_store().clone();
-        assert!(!message_exists(&history, &event, &tokio::sync::Mutex::new(None)).await);
+        assert!(!message_exists(&history, &event).await);
     }
 
     #[test]

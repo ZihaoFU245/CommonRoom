@@ -20,6 +20,9 @@ impl MetadataNotice {
     pub(crate) fn targets(&self, account: &str) -> bool {
         self.all || self.accounts.contains(account)
     }
+    pub(super) fn accounts(&self) -> impl Iterator<Item = &String> {
+        self.accounts.iter()
+    }
     pub(crate) fn catalogues(&self) -> impl Iterator<Item = &String> {
         self.catalogues.iter()
     }
@@ -323,11 +326,16 @@ impl Engine {
         self.revision = self.revision.wrapping_add(1);
         self.record_metadata(notice);
     }
-    /// Publish metadata invalidation only after the owning savepoint succeeds.
-    /// An outer command receipt can still roll it back and reload authoritative state.
+    /// Invalidate metadata projections after the native write commits.
     pub(super) fn finish_metadata_commit(&mut self, notice: MetadataNotice) {
         self.read_model.advance();
         self.revision = self.revision.wrapping_add(1);
+        self.record_metadata(notice);
+    }
+
+    pub(super) fn finish_viewer_metadata_commit(&mut self, notice: MetadataNotice) {
+        self.revision = self.revision.wrapping_add(1);
+        self.read_model.advance_viewers(&notice, self.revision);
         self.record_metadata(notice);
     }
 }

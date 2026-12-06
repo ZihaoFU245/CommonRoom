@@ -15,7 +15,6 @@ pub(crate) const INVALID_INVITE: &str = "This invite is invalid or no longer ava
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Invite {
     digest: String,
-    issuer: String,
     pub(super) expires: u64,
     pub(super) redeemed_at: Option<u64>,
     pub(super) redeemed_by: Option<String>,
@@ -125,10 +124,6 @@ impl Engine {
             let time = now();
             match parts {
                 ["/invite", "new"] => {
-                    let issuer = engine
-                        .principal_id(actor)
-                        .ok_or("Account unavailable.")?
-                        .to_owned();
                     let stale: BTreeSet<_> = engine
                         .data
                         .invites
@@ -172,7 +167,6 @@ impl Engine {
                     engine.data.invites.insert(
                         id.clone(),
                         Invite {
-                            issuer,
                             digest,
                             expires: time + LIFETIME,
                             redeemed_at: None,
@@ -211,7 +205,7 @@ impl Engine {
                 _ => Err("Usage: /invite new | ls | revoke <id>".into()),
             }
         })
-        .map(|(reply, pending)| (reply, Some(pending)))
+        .map(|(reply, pending)| (reply, Some(pending.viewer_metadata())))
     }
 }
 

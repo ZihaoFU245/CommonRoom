@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  retainedHistory,
   visibleReadPosition,
   badgeLabel,
 } from "../src/features/conversation/unread.ts";
@@ -30,22 +29,6 @@ test("history backfill preserves message and local command order", () => {
     timeline([...older, newer, live], output, ledger, "room").map((e) => e.key),
     ["1", "2", "3", "command", "4"],
   );
-});
-test("retention evicts stale history and updates reactions without duplication", () => {
-  const history = [1, 2, 3].map((sequence) => ({
-    id: String(sequence),
-    sequence,
-  }));
-  const tail = [
-    { id: "3", sequence: 3, reactions: { "👍": ["bob"] } },
-    { id: "4", sequence: 4 },
-  ];
-  const result = retainedHistory(history, tail, { oldest: 2, through: 4 });
-  assert.deepEqual(
-    result.map((m) => m.sequence),
-    [2, 3, 4],
-  );
-  assert.deepEqual(result[1].reactions, { "👍": ["bob"] });
 });
 test("read acknowledgement requires loaded unread history and visible messages", () => {
   const viewport = { top: 0, bottom: 100 };

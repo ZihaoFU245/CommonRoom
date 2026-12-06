@@ -110,6 +110,7 @@ export async function navigationRegressions() {
     try {
       render(
         h(Chat, {
+          appUpdate: { available: false },
           initial: empty,
           onLogout() {},
           appearance: {
@@ -601,6 +602,7 @@ export async function navigationRegressions() {
     const mount = (snapshot = state) =>
       render(
         h(Chat, {
+          appUpdate: { available: false },
           initial: snapshot,
           onLogout() {},
           appearance: {
@@ -1184,6 +1186,7 @@ export async function navigationRegressions() {
     try {
       render(
         h(Chat, {
+          appUpdate: { available: false },
           initial: {
             ...empty,
             account_access: { ...empty.account_access, id: account },
@@ -1568,6 +1571,7 @@ export async function conversationNavigationRegressions() {
     const mount = () =>
       render(
         h(Chat, {
+          appUpdate: { available: false },
           initial: snapshot,
           onLogout() {},
           appearance: {
@@ -3020,6 +3024,7 @@ export async function conversationNavigationRegressions() {
     const mountChat = () =>
       render(
         h(Chat, {
+          appUpdate: { available: false },
           initial: state,
           onLogout() {},
           appearance: {

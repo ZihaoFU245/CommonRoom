@@ -128,20 +128,18 @@ pub(super) fn metadata_full(entries: &BTreeMap<String, String>, key: &str) -> bo
 impl Engine {
     fn can_read_preference_conversation(&self, user: &str, id: &str) -> bool {
         use authorization::{Action, Scope};
-        let scope = self
-            .data
-            .rooms
-            .values()
-            .find(|room| room.id == id)
-            .map(|_| Scope::Room(id.to_owned()))
-            .or_else(|| {
-                self.data
-                    .private
-                    .iter()
-                    .find(|(key, chat)| chat.id == id && helpers::private_peer(key, user).is_some())
-                    .map(|_| Scope::Private(id.to_owned()))
-            });
-        scope.is_some_and(|scope| self.allows(Some(user), &scope, Action::Read))
+        let Some(view) = self.bot_index.conversations.get(id) else {
+            return false;
+        };
+        let scope = if let Some(key) = view.strip_prefix("@private:") {
+            if helpers::private_peer(key, user).is_none() {
+                return false;
+            }
+            Scope::Private(id.to_owned())
+        } else {
+            Scope::Room(id.to_owned())
+        };
+        self.allows(Some(user), &scope, Action::Read)
     }
 
     pub(crate) fn prepare_pin_move(
@@ -198,7 +196,8 @@ impl Engine {
             for (position, (_, pin)) in pins.into_iter().enumerate() {
                 root.insert(format!("{PREFIX}pinned.{pin}"), position.to_string());
             }
-            self.capture_metadata(&before, vec![]).map(Some)
+            self.capture_metadata(&before, vec![])
+                .map(|pending| Some(pending.viewer_metadata()))
         })();
         before.restore(&mut self.data);
         result
@@ -236,6 +235,16 @@ impl Engine {
         values: BTreeMap<String, Option<String>>,
         initialize: bool,
     ) -> Result<Option<metadata_write::PendingMetadata>, EngineError> {
+        self.prepare_preferences_for(user, values, initialize, None)
+    }
+
+    pub(super) fn prepare_preferences_for(
+        &mut self,
+        user: &str,
+        values: BTreeMap<String, Option<String>>,
+        initialize: bool,
+        verified_conversation: Option<&str>,
+    ) -> Result<Option<metadata_write::PendingMetadata>, EngineError> {
         if !self.active(user) {
             return Err(EngineError::Forbidden("Account unavailable.".into()));
         }
@@ -255,6 +264,7 @@ impl Engine {
             if let Some(id) = notification_id(key)
                 .or_else(|| pin_id(key).filter(|_| value.as_deref().is_some_and(|v| v != "false")))
                 .filter(|_| value.is_some())
+                && verified_conversation != Some(id)
                 && !self.can_read_preference_conversation(user, id)
             {
                 return Err(EngineError::Forbidden("Conversation unavailable.".into()));
@@ -268,42 +278,46 @@ impl Engine {
                 .get_mut(user)
                 .ok_or("Account unavailable.")?;
             let root = account.metadata.entry("@global".into()).or_default();
-            for (key, value) in values {
-                let key = format!("{PREFIX}{key}");
-                if initialize && root.contains_key(&key) {
+            let (mut notifications, mut pins) = root
+                .keys()
+                .filter_map(|key| key.strip_prefix(PREFIX))
+                .fold((0usize, 0usize), |(notifications, pins), key| {
+                    (
+                        notifications + usize::from(notification_id(key).is_some()),
+                        pins + usize::from(pin_id(key).is_some()),
+                    )
+                });
+            for (preference, value) in values {
+                let key = format!("{PREFIX}{preference}");
+                let present = root.contains_key(&key);
+                if initialize && present {
                     continue;
                 }
+                let notification = usize::from(notification_id(&preference).is_some());
+                let pin = usize::from(pin_id(&preference).is_some());
                 if let Some(value) = value {
-                    if key.strip_prefix(PREFIX).and_then(notification_id).is_some()
-                        && !root.contains_key(&key)
-                        && root
-                            .keys()
-                            .filter_map(|key| key.strip_prefix(PREFIX).and_then(notification_id))
-                            .count()
-                            >= 2048
-                    {
-                        return Err("Too many conversation notification settings.".into());
-                    }
-                    if key.strip_prefix(PREFIX).and_then(pin_id).is_some()
-                        && !root.contains_key(&key)
-                        && root
-                            .keys()
-                            .filter_map(|key| key.strip_prefix(PREFIX).and_then(pin_id))
-                            .count()
-                            >= 2048
-                    {
-                        return Err("Too many pinned chat settings.".into());
+                    if !present {
+                        notifications += notification;
+                        pins += pin;
+                        if notification != 0 && notifications > 2048 {
+                            return Err("Too many conversation notification settings.".into());
+                        }
+                        if pin != 0 && pins > 2048 {
+                            return Err("Too many pinned chat settings.".into());
+                        }
                     }
                     root.insert(key, value);
-                } else if !initialize {
-                    root.remove(&key);
+                } else if !initialize && root.remove(&key).is_some() {
+                    notifications -= notification;
+                    pins -= pin;
                 }
             }
             account.metadata.retain(|_, entries| !entries.is_empty());
             if before.unchanged(&self.data) {
                 return Ok(None);
             }
-            self.capture_metadata(&before, vec![]).map(Some)
+            self.capture_metadata(&before, vec![])
+                .map(|pending| Some(pending.viewer_metadata()))
         })();
         before.restore(&mut self.data);
         result

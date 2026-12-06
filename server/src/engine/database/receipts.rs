@@ -34,14 +34,6 @@ impl super::Connection {
     ) -> Result<Option<(String, String)>> {
         receipt_read!(self, command, request)
     }
-    #[cfg(test)]
-    async fn command_receipt_usage_async(
-        &mut self,
-        account: &str,
-        after: u64,
-    ) -> Result<(usize, usize)> {
-        receipt_read!(self, command_usage, account, after)
-    }
 }
 impl super::Handle {
     #[cfg(test)]
@@ -82,25 +74,6 @@ impl super::Handle {
         self.acquire_read()
             .await?
             .command_receipt_async(request)
-            .await
-    }
-    #[cfg(test)]
-    pub(crate) fn command_receipt_usage_blocking(
-        &self,
-        account: &str,
-        after: u64,
-    ) -> Result<(usize, usize)> {
-        super::runtime::run(self.command_receipt_usage(account, after))
-    }
-    #[cfg(test)]
-    pub(crate) async fn command_receipt_usage(
-        &self,
-        account: &str,
-        after: u64,
-    ) -> Result<(usize, usize)> {
-        self.acquire_read()
-            .await?
-            .command_receipt_usage_async(account, after)
             .await
     }
 }

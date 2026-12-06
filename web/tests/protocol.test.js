@@ -72,7 +72,6 @@ const snapshot = {
       description: "Help",
       section: "General",
       admin: false,
-      console: false,
     },
   ],
   available_rooms: ["room"],

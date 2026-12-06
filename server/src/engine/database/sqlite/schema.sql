@@ -54,10 +54,6 @@ CREATE TABLE retention(conversation TEXT PRIMARY KEY, count INTEGER NOT NULL CHE
 CREATE TRIGGER retention_insert AFTER INSERT ON messages BEGIN
  INSERT INTO retention VALUES(NEW.conversation,1,NEW.sequence) ON CONFLICT(conversation) DO UPDATE SET count=count+1,oldest=min(coalesce(oldest,NEW.sequence),NEW.sequence);
 END;
-CREATE TRIGGER retention_delete AFTER DELETE ON messages BEGIN
- UPDATE retention SET count=count-1,oldest=(SELECT min(sequence) FROM messages WHERE conversation=OLD.conversation) WHERE conversation=OLD.conversation;
- DELETE FROM retention WHERE conversation=OLD.conversation AND count=0;
-END;
 CREATE TRIGGER retention_move AFTER UPDATE OF conversation,sequence ON messages WHEN OLD.conversation!=NEW.conversation OR OLD.sequence!=NEW.sequence BEGIN
  DELETE FROM retention WHERE conversation IN (OLD.conversation,NEW.conversation);
  INSERT INTO retention SELECT conversation,count(*),min(sequence) FROM messages WHERE conversation IN (OLD.conversation,NEW.conversation) GROUP BY conversation;

@@ -7,7 +7,7 @@ use super::super::{
     },
     message::number,
 };
-use crate::engine::{Message, Unread};
+use crate::engine::Message;
 use sqlx::{Connection as _, PgConnection};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -256,59 +256,12 @@ pub(in crate::engine::database) async fn unreads(
     user: &str,
     requests: &[UnreadRead<'_>],
 ) -> Result<UnreadBatch> {
-    let inputs: Vec<_> = requests
-        .iter()
-        .enumerate()
-        .map(|(ordinal, request)| {
-            let hint = request.previous.as_ref();
-            serde_json::json!({
-                "ordinal":ordinal,"conversation":request.conversation,
-                "read":request.read,"revision":request.revision,
-                "old_read":hint.map(|h| h.read),
-                "old_revision":hint.map(|h| h.unread.revision),
-                "old_count":hint.map(|h| h.unread.count),
-                "old_first":hint.and_then(|h| h.unread.first),
-                "old_through":hint.map(|h| h.unread.through),
-                "old_oldest":hint.map(|h| h.unread.oldest),
-            })
-        })
-        .collect();
-    type Row = (Option<i64>, bool, i64, i64, i64, Option<i64>);
-    let rows: Vec<Row> = sqlx::query_as(UNREADS_SQL)
-        .bind(sqlx::types::Json(inputs))
+    let rows = sqlx::query_as(UNREADS_SQL)
+        .bind(sqlx::types::Json(super::super::history::unread_inputs(
+            requests,
+        )))
         .bind(user)
         .fetch_all(db)
         .await?;
-    if rows.len() != requests.len() {
-        return Err(Error::Conversion("Invalid unread batch length"));
-    }
-    let mut batch = UnreadBatch {
-        results: Vec::with_capacity(requests.len()),
-        full: 0,
-        incremental: 0,
-    };
-    for (request, (stored, incremental, oldest, through, total, first)) in requests.iter().zip(rows)
-    {
-        let result = (|| {
-            if stored != Some(number(request.revision)?) {
-                return Err(Error::RevisionConflict);
-            }
-            Ok(Unread {
-                count: count(total)?,
-                first: first.map(unsigned).transpose()?,
-                oldest: unsigned(oldest)?,
-                through: unsigned(through)?,
-                revision: request.revision,
-            })
-        })();
-        if result.is_ok() {
-            if incremental {
-                batch.incremental += 1;
-            } else {
-                batch.full += 1;
-            }
-        }
-        batch.results.push(result);
-    }
-    Ok(batch)
+    super::super::history::decode_unreads(requests, rows)
 }

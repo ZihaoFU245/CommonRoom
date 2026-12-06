@@ -25,8 +25,8 @@ impl HistoryStore {
             while index < cache.pages.len() {
                 if cache.pages[index].conversation == id && cache.pages[index].revision < revision {
                     if let Some(page) = cache.pages.remove(index) {
-                        cache.bytes -= page.bytes;
-                        cache.messages -= page.messages.len();
+                        cache.bytes = cache.bytes.saturating_sub(page.bytes);
+                        cache.messages = cache.messages.saturating_sub(page.messages.len());
                         pages.push(page);
                     }
                 } else {

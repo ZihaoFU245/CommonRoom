@@ -16,43 +16,12 @@ impl super::Connection {
         request: &WriteRequest<'_>,
         database: &super::Database,
     ) -> Result<WriteResult> {
-        #[cfg(not(test))]
-        {
-            if !self.is_autocommit() {
-                return Err(Error::Conversion(
-                    "Native write requires an independent transaction",
-                ));
-            }
-            self.save_root_write_async(request, database).await
+        if !self.is_autocommit() {
+            return Err(Error::Conversion(
+                "Native write requires an independent transaction",
+            ));
         }
-        #[cfg(test)]
-        {
-            if self.is_autocommit() {
-                return self.save_root_write_async(request, database).await;
-            }
-            let serial = self.serial.get().wrapping_add(1);
-            self.serial.set(serial);
-            let name = format!("write_{serial}");
-            let mut transaction = WriteTransaction {
-                session: self,
-                name,
-                created: false,
-                finished: false,
-            };
-            transaction
-                .session
-                .execute_batch_async(&format!("SAVEPOINT {}", transaction.name))
-                .await?;
-            transaction.created = true;
-            let result = transaction.session.apply_write_async(request).await?;
-            database.check_owner().await?;
-            transaction
-                .session
-                .execute_batch_async(&format!("RELEASE {}", transaction.name))
-                .await?;
-            transaction.finished = true;
-            Ok(result)
-        }
+        self.save_root_write_async(request, database).await
     }
 
     async fn save_root_write_async(
@@ -126,62 +95,18 @@ impl super::Connection {
         }
         Ok(applied)
     }
+    // The crash fixture holds a real native command transaction until its
+    // subprocess is killed, without letting dispatchers join an outer scope.
     #[cfg(test)]
-    async fn apply_write_async(&mut self, request: &WriteRequest<'_>) -> Result<WriteResult> {
-        self.ensure_available()?;
-        let result = match self.backend.get_mut() {
-            super::Backend::Sqlite(db) => {
-                async {
-                    let applied = apply_sqlite(db, request).await?;
-                    let total: i64 = sqlx::query_scalar("SELECT total_changes()")
-                        .fetch_one(&mut **db)
-                        .await?;
-                    Ok((
-                        applied,
-                        Some(
-                            u64::try_from(total)
-                                .map_err(|_| Error::Conversion("Invalid SQLite change count"))?,
-                        ),
-                    ))
-                }
-                .await
-            }
-            super::Backend::Postgres(db) => {
-                let applied = apply_postgres(db, request).await;
-                applied.map(|applied| (applied, None))
-            }
-            super::Backend::Closed => Err(Error::Conversion("Database closed")),
+    pub(in crate::engine) fn apply_test_sqlite_command(
+        &self,
+        request: &super::CommandWrite<'_>,
+    ) -> Result<()> {
+        let mut backend = self.backend.borrow_mut();
+        let super::Backend::Sqlite(connection) = &mut *backend else {
+            return Err(Error::Conversion("Crash fixture requires SQLite"));
         };
-        let (applied, total) = self.checked(result)?;
-        if let Some(total) = total {
-            self.changes.set(total);
-        } else {
-            self.changes.add(applied.changed);
-        }
-        Ok(applied)
-    }
-}
-#[cfg(test)]
-struct WriteTransaction<'a> {
-    session: &'a mut super::Connection,
-    name: String,
-    created: bool,
-    finished: bool,
-}
-#[cfg(test)]
-impl Drop for WriteTransaction<'_> {
-    fn drop(&mut self) {
-        if self.finished || self.session.is_autocommit() {
-            return;
-        }
-        if self.created
-            && self
-                .session
-                .execute_batch(&format!("ROLLBACK TO {}; RELEASE {}", self.name, self.name))
-                .is_err()
-        {
-            self.session.failed.set(true);
-        }
+        super::runtime::run(super::sqlite::receipts::apply_command(connection, request)).map(|_| ())
     }
 }
 

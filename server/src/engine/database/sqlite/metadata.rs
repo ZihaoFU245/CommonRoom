@@ -40,7 +40,9 @@ pub(in crate::engine::database) async fn apply(
                 if changed != 1 { return Err(Error::RevisionConflict); }
                 changed
             }
-            MetadataOp::RemoveMessages { conversation } => sqlx::query("DELETE FROM messages WHERE conversation=?1").bind(conversation).execute(&mut *db).await?.rows_affected(),
+            MetadataOp::RemoveMessages { conversation } => delete_batch(db, conversation,
+                sqlx::query("DELETE FROM messages WHERE conversation=?1").bind(conversation),
+            ).await?,
             MetadataOp::State { json } => sqlx::query("INSERT INTO state VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET json=excluded.json WHERE json!=excluded.json").bind(json).execute(&mut *db).await?.rows_affected(),
             #[cfg(test)]
             MetadataOp::Audit(entries) => audit(db, entries).await?,
@@ -69,10 +71,6 @@ pub(in crate::engine::database) async fn apply(
                     result.revisions.push(RevisionChange { kind, key: key.clone(), revision });
                     deleted + sqlx::query("UPDATE entities SET revision=?3 WHERE kind=?1 AND key=?2").bind(*kind).bind(key).bind(number(revision)?).execute(&mut *db).await?.rows_affected()
                 } else { 0 }
-            }
-            #[cfg(test)]
-            MetadataOp::CommandReceipt { account, key, digest, created, expired_before, outcome } => {
-                super::receipts::save_command(db, account, key, digest, *created, *expired_before, outcome).await?
             }
             MetadataOp::AuthEvent(event) => {
                 let sequence: i64 = sqlx::query_scalar("INSERT INTO auth_events(at,client,username,outcome) VALUES(?1,?2,?3,?4) RETURNING sequence")
@@ -185,14 +183,16 @@ async fn history_changes(
             .rows_affected();
     }
     for (id, cutoff) in cleanups {
-        changed += sqlx::query(
-            "DELETE FROM messages WHERE conversation=?1 AND json_extract(json,'$.time')<?2",
+        changed += delete_batch(
+            db,
+            id,
+            sqlx::query(
+                "DELETE FROM messages WHERE conversation=?1 AND json_extract(json,'$.time')<?2",
+            )
+            .bind(id)
+            .bind(number(*cutoff)?),
         )
-        .bind(id)
-        .bind(number(*cutoff)?)
-        .execute(&mut *db)
-        .await?
-        .rows_affected();
+        .await?;
     }
     Ok(changed)
 }
@@ -211,7 +211,34 @@ async fn prune(db: &mut SqliteConnection, id: &str, limit: usize) -> Result<u64>
     if excess == 0 {
         return Ok(0);
     }
-    Ok(sqlx::query("DELETE FROM messages WHERE conversation=?1 AND sequence IN (SELECT sequence FROM messages WHERE conversation=?1 ORDER BY sequence LIMIT ?2)").bind(id).bind(number(excess)?).execute(db).await?.rows_affected())
+    delete_batch(db, id, sqlx::query("DELETE FROM messages WHERE conversation=?1 AND sequence IN (SELECT sequence FROM messages WHERE conversation=?1 ORDER BY sequence LIMIT ?2)").bind(id).bind(number(excess)?)).await
+}
+
+async fn delete_batch<'a>(
+    db: &mut SqliteConnection,
+    id: &str,
+    deletion: sqlx::query::Query<'a, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'a>>,
+) -> Result<u64> {
+    // All callers run inside the write transaction, so readers never see the
+    // guard or a retention row out of sync with messages.
+    sqlx::query("INSERT INTO retention_batch VALUES(?1)")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    let deleted = deletion.execute(&mut *db).await?.rows_affected();
+    if deleted > 0 {
+        sqlx::query("UPDATE retention SET count=count-?2,oldest=(SELECT min(sequence) FROM messages WHERE conversation=?1) WHERE conversation=?1")
+            .bind(id).bind(number(deleted)?).execute(&mut *db).await?;
+        sqlx::query("DELETE FROM retention WHERE conversation=?1 AND count=0")
+            .bind(id)
+            .execute(&mut *db)
+            .await?;
+    }
+    sqlx::query("DELETE FROM retention_batch WHERE conversation=?1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(deleted)
 }
 pub(in crate::engine::database) async fn load(
     db: &mut SqliteConnection,

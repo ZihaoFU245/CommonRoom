@@ -18,6 +18,23 @@ impl Engine {
             .and_then(|session| session.push.as_ref())
     }
 
+    pub(super) fn indexed_push_sessions(data: &Data) -> BTreeMap<String, Vec<String>> {
+        let mut accounts = BTreeMap::<String, Vec<String>>::new();
+        for (digest, session) in &data.sessions {
+            if session.push.is_some() {
+                accounts
+                    .entry(session.username.clone())
+                    .or_default()
+                    .push(digest.clone());
+            }
+        }
+        accounts
+    }
+
+    pub(super) fn refresh_push_sessions(&mut self) {
+        self.push_sessions_by_account = Self::indexed_push_sessions(&self.data);
+    }
+
     pub(crate) fn push_sessions(&self, event: &Event) -> Vec<String> {
         let Some(runtime) = &self.push else {
             return Vec::new();
@@ -26,27 +43,39 @@ impl Engine {
             return Vec::new();
         };
         let at = now();
-        self.data
-            .sessions
-            .iter()
-            .filter(|(_, session)| {
-                session.push.is_some()
-                    && session.expires > at
-                    && (!event.private
-                        || target
-                            .strip_prefix("@private:")
-                            .and_then(|key| helpers::private_peer(key, &session.username))
-                            .and_then(|peer| self.data.users.get(peer))
-                            .is_some_and(|peer| peer.id == event.author))
+        let candidates: Box<dyn Iterator<Item = &String>> = if event.private {
+            let Some(peer) = target.strip_prefix("@private:").and_then(|key| {
+                self.bot_index
+                    .accounts
+                    .get(&event.author)
+                    .and_then(|author| helpers::private_peer(key, author))
+            }) else {
+                return Vec::new();
+            };
+            Box::new(
+                self.push_sessions_by_account
+                    .get(peer)
+                    .into_iter()
+                    .flatten(),
+            )
+        } else {
+            Box::new(self.push_sessions_by_account.values().flatten())
+        };
+        candidates
+            .filter(|digest| {
+                self.data
+                    .sessions
+                    .get(*digest)
+                    .is_some_and(|session| session.expires > at)
             })
-            .filter(|(digest, _)| {
+            .filter(|digest| {
                 let connected = runtime.connected(digest);
                 if connected {
                     runtime.metrics.recipients.connected.fetch_add(1, Relaxed);
                 }
                 !connected
             })
-            .map(|(digest, _)| digest.clone())
+            .cloned()
             .collect()
     }
 

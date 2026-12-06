@@ -15,7 +15,10 @@ export interface CachedHistory extends History {
   through: number;
   oldest: number;
 }
+const messageSizes = new WeakMap<Message, number>();
 function messageBytes(message: Message): number {
+  const cached = messageSizes.get(message);
+  if (cached !== undefined) return cached;
   let characters =
     message.text.length +
     message.id.length +
@@ -26,7 +29,9 @@ function messageBytes(message: Message): number {
     characters += reaction.length;
     for (const user of users) characters += user.length;
   }
-  return 512 + 2 * characters;
+  const size = 512 + 2 * characters;
+  messageSizes.set(message, size);
+  return size;
 }
 export function bytes(messages: Message[]): number {
   return messages.reduce((sum, message) => sum + messageBytes(message), 0);
@@ -188,12 +193,31 @@ export function mergePage(
 }
 
 // Snapshot tails have their own global budget, independent of the sliding history cache.
+const snapshotMessageLimit = 1000;
+const snapshotByteLimit = 4 * 1024 * 1024;
+const snapshotSizes = new WeakMap<Snapshot, { count: number; bytes: number }>();
+
+function snapshotSize(snapshot: Snapshot) {
+  const cached = snapshotSizes.get(snapshot);
+  if (cached) return cached;
+  const size = {
+    count: snapshot.direct.length,
+    bytes: bytes(snapshot.direct),
+  };
+  for (const room of snapshot.rooms) {
+    size.count += room.messages.length;
+    size.bytes += bytes(room.messages);
+  }
+  snapshotSizes.set(snapshot, size);
+  return size;
+}
+
 export function boundSnapshot(
   snapshot: Snapshot,
   preferredId?: string,
 ): Snapshot {
-  let remaining = 1000;
-  let available = 4 * 1024 * 1024;
+  let remaining = snapshotMessageLimit;
+  let available = snapshotByteLimit;
   const tails = new Map<string, Message[]>();
   const direct = new Map<string, Message[]>();
   for (const message of snapshot.direct) {
@@ -232,7 +256,7 @@ export function boundSnapshot(
     .filter(([id]) => !roomIds.has(id))
     .flatMap(([, messages]) => messages)
     .sort((a, b) => a.sequence - b.sequence);
-  return {
+  const bounded = {
     ...snapshot,
     message_display_names: mergeDisplayNames(
       undefined,
@@ -265,6 +289,11 @@ export function boundSnapshot(
     }),
     direct: directMessages,
   };
+  snapshotSizes.set(bounded, {
+    count: snapshotMessageLimit - remaining,
+    bytes: snapshotByteLimit - available,
+  });
+  return bounded;
 }
 export function applyConversation(
   previous: Snapshot,
@@ -289,20 +318,36 @@ export function applyConversation(
     update.name_colors.version !== previous.color_version
   )
     return null;
+  const replaced = room?.messages ?? [];
+  const previousDirect: Message[] = [];
+  const replacedDirect: Message[] = [];
+  if (direct) {
+    for (const message of previous.direct) {
+      (message.private_id === update.id ? replacedDirect : previousDirect).push(
+        message,
+      );
+    }
+  }
+  const directMessages = direct
+    ? [...previousDirect, ...update.messages].sort(
+        (a, b) => a.sequence - b.sequence,
+      )
+    : previous.direct;
   const snapshot = {
     ...previous,
     message_display_names: direct
       ? mergeDisplayNames(
           previous.message_display_names,
           update.message_display_names,
-          [...previous.direct, ...update.messages],
+          directMessages,
         )
       : previous.message_display_names,
     name_colors: direct
-      ? mergeMessageColors(previous.name_colors, update.name_colors, [
-          ...previous.direct,
-          ...update.messages,
-        ])
+      ? mergeMessageColors(
+          previous.name_colors,
+          update.name_colors,
+          directMessages,
+        )
       : previous.name_colors,
     rooms: room
       ? previous.rooms.map((item) =>
@@ -316,15 +361,21 @@ export function applyConversation(
             : item,
         )
       : previous.rooms,
-    direct: direct
-      ? [
-          ...previous.direct.filter(
-            (message) => message.private_id !== update.id,
-          ),
-          ...update.messages,
-        ].sort((a, b) => a.sequence - b.sequence)
-      : previous.direct,
+    direct: directMessages,
     unread: { ...previous.unread, [update.view]: update.unread },
   };
-  return enforceBudget ? boundSnapshot(snapshot, update.id) : snapshot;
+  if (!enforceBudget) return snapshot;
+  const size = snapshotSize(previous);
+  const oldMessages = direct ? replacedDirect : replaced;
+  const nextSize = {
+    count: size.count - oldMessages.length + update.messages.length,
+    bytes: size.bytes - bytes(oldMessages) + bytes(update.messages),
+  };
+  if (
+    nextSize.count > snapshotMessageLimit ||
+    nextSize.bytes > snapshotByteLimit
+  )
+    return boundSnapshot(snapshot, update.id);
+  snapshotSizes.set(snapshot, nextSize);
+  return snapshot;
 }

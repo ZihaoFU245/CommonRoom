@@ -45,14 +45,15 @@ export class SocketTails {
     const bySequence = new Map(
       tail.messages.map((message) => [message.sequence, message]),
     );
+    for (const sequence of update.removed) {
+      if (!bySequence.delete(sequence)) return null;
+    }
     for (const message of update.upsert)
       bySequence.set(message.sequence, message);
-    const messages: Message[] = [];
-    for (const sequence of update.sequences) {
-      const message = bySequence.get(sequence);
-      if (!message) return null;
-      messages.push(message);
-    }
+    if (bySequence.size > 50) return null;
+    const messages = [...bySequence.values()].sort(
+      (left, right) => left.sequence - right.sequence,
+    );
     const next: ConversationUpdate = {
       ...update,
       kind: "conversation",

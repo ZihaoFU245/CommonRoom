@@ -66,7 +66,8 @@ impl SnapshotCache {
     pub(crate) fn stats(&self) -> serde_json::Value {
         serde_json::json!({"hits":self.hits,"misses":self.misses,"coalesced":self.coalesced,
             "builds":self.builds,"failures":self.failures,"incomplete":self.incomplete,"evictions":self.evictions,
-            "entries":self.entries.len(),"bytes":self.bytes,"entry_limit":self.limits.max_entries,"byte_limit":self.limits.max_bytes})
+            "entries":self.entries.len(),"bytes":self.bytes,
+            "background_entries":self.background.len(),"background_bytes":self.background_bytes,"entry_limit":self.limits.max_entries,"byte_limit":self.limits.max_bytes})
     }
     fn claim(&mut self, key: &Key) -> Value {
         if let Some((value, _)) = self.entries.get(key) {
@@ -84,13 +85,11 @@ impl SnapshotCache {
         self.order.retain(|old| {
             let keep = old.0 != key.0
                 || old.1 != key.1
-                || if key.1 {
-                    old.4 != key.4
-                } else {
-                    old.2.metadata == key.2.metadata
-                        && old.2.elevated == key.2.elevated
-                        && old.6 == key.6
-                };
+                || (!key.1
+                    && old.2.metadata == key.2.metadata
+                    && old.2.viewer_metadata == key.2.viewer_metadata
+                    && old.2.elevated == key.2.elevated
+                    && old.6 == key.6);
             if !keep && let Some((_, size)) = self.entries.remove(old) {
                 self.bytes = self.bytes.saturating_sub(size);
             }
@@ -108,7 +107,7 @@ impl SnapshotCache {
             && let Some(old) = self.order.remove(index)
             && let Some((_, size)) = self.entries.remove(&old)
         {
-            self.bytes -= size;
+            self.bytes = self.bytes.saturating_sub(size);
             self.evictions += 1;
         }
         let value = Arc::new(OnceCell::new());
@@ -126,6 +125,7 @@ impl SnapshotCache {
             if previous.0 != key.0
                 || previous.1
                 || previous.2.metadata != key.2.metadata
+                || previous.2.viewer_metadata != key.2.viewer_metadata
                 || previous.2.elevated != key.2.elevated
                 || previous.4 != key.4
                 || previous.6 != key.6
@@ -149,6 +149,7 @@ impl SnapshotCache {
                 checkpoint.token == token
                     && previous.0 == key.0
                     && previous.2.metadata == key.2.metadata
+                    && previous.2.viewer_metadata == key.2.viewer_metadata
                     && previous.2.elevated == key.2.elevated
                     && previous.4 == key.4
                     && previous.6 == key.6
@@ -169,17 +170,48 @@ impl SnapshotCache {
         let token = uuid::Uuid::new_v4().to_string();
         let limit = self.limits.max_entries.min(64);
         let budget = (self.limits.max_bytes / 4) as usize;
-        let bytes = tails.estimated_bytes();
+        let key_bytes = key.0.len()
+            + key.5.as_ref().map_or(0, String::len)
+            + key.6.len()
+            + key
+                .2
+                .history
+                .iter()
+                .map(|(id, _)| id.len() + 32)
+                .sum::<usize>()
+            + std::mem::size_of::<BackgroundCheckpoint>()
+            + token.len();
+        let bytes = key_bytes + tails.estimated_bytes();
         let (tails, bytes) = if bytes <= budget {
             (Some(tails), bytes)
         } else {
-            (None, 0)
+            (None, key_bytes)
         };
+        if bytes > budget {
+            return token;
+        }
+        if let Some(index) = self
+            .background
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, checkpoint)| checkpoint.key.0 == key.0)
+            .nth(BROWSER_CHECKPOINTS_PER_VIEWER - 1)
+            .map(|(index, _)| index)
+            && let Some(old) = self.background.remove(index)
+        {
+            self.background_bytes = self.background_bytes.saturating_sub(old.bytes);
+        }
         while self.background.len() >= limit || self.background_bytes + bytes > budget {
-            let Some(old) = self.background.pop_front() else {
+            let index = self
+                .background
+                .iter()
+                .position(|checkpoint| checkpoint.key.0 == key.0)
+                .unwrap_or(0);
+            let Some(old) = self.background.remove(index) else {
                 return token;
             };
-            self.background_bytes -= old.bytes;
+            self.background_bytes = self.background_bytes.saturating_sub(old.bytes);
         }
         self.background_bytes += bytes;
         self.background.push_back(BackgroundCheckpoint {
@@ -188,6 +220,7 @@ impl SnapshotCache {
             tails,
             bytes,
         });
+        self.trim();
         token
     }
     fn finish(&mut self, key: &Key, value: &Value, size: usize) {
@@ -201,14 +234,18 @@ impl SnapshotCache {
         self.trim();
     }
     fn trim(&mut self) {
-        while u64::try_from(self.bytes).unwrap_or(u64::MAX) > self.limits.max_bytes
-            || self.entries.len() > self.limits.max_entries
+        while u64::try_from(self.bytes.saturating_add(self.background_bytes)).unwrap_or(u64::MAX)
+            > self.limits.max_bytes
+            || self.entries.len().saturating_add(self.background.len()) > self.limits.max_entries
         {
             if let Some(key) = self.order.pop_front() {
                 if let Some((_, size)) = self.entries.remove(&key) {
-                    self.bytes -= size;
+                    self.bytes = self.bytes.saturating_sub(size);
                     self.evictions += 1;
                 }
+            } else if let Some(old) = self.background.pop_front() {
+                self.background_bytes = self.background_bytes.saturating_sub(old.bytes);
+                self.evictions += 1;
             } else {
                 break;
             }
@@ -260,6 +297,30 @@ enum Plan {
     Bot(crate::engine::snapshot::BotSnapshotPlan),
 }
 impl Viewer {
+    fn authorized_user(&self, engine: &Engine, config: &Config) -> Result<String, SnapshotError> {
+        match self {
+            Self::Browser { headers, .. } => super::auth::identity(engine, config, headers)
+                .ok_or_else(|| EngineError::Forbidden("Credential revoked.".into()).into()),
+            Self::Bot(context) => Ok(context.user(engine)?),
+        }
+    }
+
+    fn same_view(
+        &self,
+        engine: &Engine,
+        config: &Config,
+        expected: &Key,
+        epoch: crate::engine::ViewEpoch,
+        previous_user: &str,
+    ) -> Result<bool, SnapshotError> {
+        if engine.view_epoch(&expected.6) == epoch {
+            let user = self.authorized_user(engine, config)?;
+            return Ok(user == previous_user
+                && engine.active_account_id(&user) == Some(expected.6.as_str()));
+        }
+        Ok(self.capture(engine, config)?.0 == *expected)
+    }
+
     fn capture(
         &self,
         engine: &Engine,
@@ -326,18 +387,19 @@ impl Viewer {
         engine: &Engine,
         config: &Config,
         expected: &Key,
+        epoch: crate::engine::ViewEpoch,
+        user: &str,
     ) -> Result<Plan, SnapshotError> {
-        let (actual, _, user) = self.capture(engine, config)?;
-        if actual != *expected {
+        if !self.same_view(engine, config, expected, epoch, user)? {
             return Err(EngineError::Conflict("Snapshot changed; retry shortly.".into()).into());
         }
         match self {
             Self::Browser { bot, .. } => {
                 if *bot {
-                    Ok(Plan::Bot(engine.bot_snapshot_plan(&user)?))
+                    Ok(Plan::Bot(engine.bot_snapshot_plan(user)?))
                 } else {
                     engine
-                        .snapshot_plan_for(&user, expected.4)
+                        .snapshot_plan_for(user, expected.4)
                         .map(|mut plan| {
                             if let Some(view) = &expected.5 {
                                 plan.prioritize(view);
@@ -535,24 +597,25 @@ async fn prepare_replay(
     if !background {
         changes.push(Change::Presence);
     }
-    if targeted {
-        checkpoint.2.read = previous.read;
-    } else if previous.read != current.2.read {
+    if previous.read != current.2.read {
         changes.push(Change::Read(user.clone()));
     }
     if previous.history.len() != current.2.history.len() {
         return Ok(None);
     }
     let mut changed = 0;
-    for (index, ((old_id, old_revision), (id, revision))) in
-        previous.history.iter().zip(&current.2.history).enumerate()
+    for (index, ((old_id, old_revision), (id, revision))) in previous
+        .history
+        .iter()
+        .zip(current.2.history.iter())
+        .enumerate()
     {
         if old_id != id || old_revision > revision {
             return Ok(None);
         }
         if old_revision != revision {
             if targeted && current.5.as_ref() != Some(id) {
-                checkpoint.2.history[index].1 = *old_revision;
+                std::sync::Arc::make_mut(&mut checkpoint.2.history)[index].1 = *old_revision;
                 continue;
             }
             changed += 1;
@@ -640,10 +703,14 @@ async fn value_for(app: &App, viewer: Viewer) -> Result<Baseline, SnapshotError>
         if app.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(EngineError::Unavailable("Server is shutting down.".into()).into());
         }
-        let (initial, history, _) = app
+        let (initial, history, user, epoch) = app
             .inspect_engine({
                 let viewer = viewer.clone();
-                move |engine, config| viewer.capture(engine, config)
+                move |engine, config| {
+                    let (key, history, user) = viewer.capture(engine, config)?;
+                    let epoch = engine.view_epoch(&key.6);
+                    Ok::<_, SnapshotError>((key, history, user, epoch))
+                }
             })
             .await?;
         let result = cached(app, initial.clone(), || async {
@@ -651,7 +718,8 @@ async fn value_for(app: &App, viewer: Viewer) -> Result<Baseline, SnapshotError>
                 .inspect_engine({
                     let viewer = viewer.clone();
                     let expected = initial.clone();
-                    move |engine, config| viewer.plan(engine, config, &expected)
+                    let user = user.clone();
+                    move |engine, config| viewer.plan(engine, config, &expected, epoch, &user)
                 })
                 .await?;
             plan.finish().await.map_err(Into::into)
@@ -665,7 +733,7 @@ async fn value_for(app: &App, viewer: Viewer) -> Result<Baseline, SnapshotError>
                 let viewer = viewer.clone();
                 let expected = initial.clone();
                 move |engine, config| -> Result<_, SnapshotError> {
-                    Ok(viewer.capture(engine, config)?.0 == expected)
+                    viewer.same_view(engine, config, &expected, epoch, &user)
                 }
             })
             .await?;

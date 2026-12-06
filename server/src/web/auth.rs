@@ -450,6 +450,13 @@ pub(crate) async fn me(
 ) -> Result<Response, ApiError> {
     check_read_origin(&app, &headers)?;
     let request_headers = headers.clone();
+    if query
+        .room
+        .as_ref()
+        .is_some_and(|view| view.chars().count() > 74)
+    {
+        return Err(error(StatusCode::BAD_REQUEST, "Invalid room hint."));
+    }
     if let Some(colors) = query.colors {
         match colors {
             0 => {
@@ -463,24 +470,18 @@ pub(crate) async fn me(
     }
     let permit = app.io_permit()?;
     super::admission::spawn_io(permit, async move {
-        let baseline = match super::snapshots::browser_baseline(
-            &app,
-            &headers,
-            false,
-            query.room.filter(|view| view.chars().count() <= 74),
-        )
-        .await
-        {
-            Ok(baseline) => baseline,
-            Err(EngineError::Forbidden(_)) => {
-                return Err(app
-                    .inspect_engine(move |engine, config| {
-                        Ok::<_, ApiError>(session_error(engine, config, &request_headers))
-                    })
-                    .await?);
-            }
-            Err(cause) => return Err(cause.into()),
-        };
+        let baseline =
+            match super::snapshots::browser_baseline(&app, &headers, false, query.room).await {
+                Ok(baseline) => baseline,
+                Err(EngineError::Forbidden(_)) => {
+                    return Err(app
+                        .inspect_engine(move |engine, config| {
+                            Ok::<_, ApiError>(session_error(engine, config, &request_headers))
+                        })
+                        .await?);
+                }
+                Err(cause) => return Err(cause.into()),
+            };
         let session_headers = request_headers.clone();
         let (expires, session_id) = app
             .inspect_engine(move |engine, config| {
@@ -543,7 +544,7 @@ pub(crate) async fn session_status(
 }
 
 #[derive(Deserialize)]
-pub(crate) struct BackgroundSyncQuery {
+pub(crate) struct BackgroundSyncInput {
     resume: String,
     session_id: String,
     colors: Option<u8>,
@@ -554,7 +555,7 @@ pub(crate) struct BackgroundSyncQuery {
 pub(crate) async fn background_sync(
     State(app): State<App>,
     mut headers: HeaderMap,
-    Query(query): Query<BackgroundSyncQuery>,
+    Json(query): Json<BackgroundSyncInput>,
 ) -> Result<Response, ApiError> {
     check_read_origin(&app, &headers)?;
     if uuid::Uuid::parse_str(&query.resume).is_err()

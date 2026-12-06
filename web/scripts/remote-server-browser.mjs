@@ -149,7 +149,7 @@ export async function startRemoteServer(
       // Never send this isolated browser's default bootstrap to an existing dev backend.
       if (sameOrigin && req.url.startsWith("/server/")) {
         recordApi(req, res);
-        if (rejectNextSync && req.url.startsWith("/server/api/sync?")) {
+        if (rejectNextSync && req.url === "/server/api/sync") {
           rejectNextSync = false;
           res.writeHead(503).end();
           return;
@@ -1161,8 +1161,7 @@ export async function runRemoteServer({
     await until(
       () =>
         fixture.apiRequests.some(
-          ({ path, status }) =>
-            path.startsWith("/server/api/sync?") && status === 503,
+          ({ path, status }) => path === "/server/api/sync" && status === 503,
         ),
       "the first reconnect replay encounters a transient error",
     );
@@ -1190,8 +1189,7 @@ export async function runRemoteServer({
     await until(
       () =>
         fixture.apiRequests.some(
-          ({ path, status }) =>
-            path.startsWith("/server/api/sync?") && status === 200,
+          ({ path, status }) => path === "/server/api/sync" && status === 200,
         ),
       "periodic wake can immediately replay after the failed reconnect",
     );
@@ -1314,8 +1312,7 @@ export async function runRemoteServer({
     await until(
       () =>
         fixture.apiRequests.some(
-          ({ path, status }) =>
-            path.startsWith("/server/api/sync?") && status === 401,
+          ({ path, status }) => path === "/server/api/sync" && status === 401,
         ),
       "worker learns the session was revoked",
     );

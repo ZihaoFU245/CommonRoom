@@ -9,21 +9,6 @@ const parser = new MarkdownIt({ html: false, breaks: true });
 // The node converter below owns link/image URL validation on every output path.
 parser.validateLink = () => true;
 
-let htmlDetector: typeof parser | undefined;
-export function hasRawHtml(text: string): boolean {
-  if (!text.includes("<")) return false;
-  htmlDetector ??= new MarkdownIt({ html: true, breaks: true });
-  function contains(tokens: Token[]): boolean {
-    return tokens.some(
-      (token) =>
-        token.type === "html_block" ||
-        token.type === "html_inline" ||
-        (token.children !== null && contains(token.children)),
-    );
-  }
-  return contains(htmlDetector.parse(text, {}));
-}
-
 const tags = new Set([
   "p",
   "strong",

@@ -72,6 +72,7 @@ impl Engine {
             presence: Default::default(),
             bot_budgets: BTreeMap::new(),
             push: None,
+            push_sessions_by_account: Self::indexed_push_sessions(&data),
             data,
             revision: 0,
             recovery_failed: false,

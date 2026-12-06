@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, default as test } from "node:test";
 import { defaultSeeds } from "../src/features/preferences/palette.ts";
-import {
-  loadMarkdownHtml,
-  saveMarkdownHtml,
-} from "../src/features/preferences/security.ts";
+import { loadMarkdownHtml } from "../src/features/preferences/security.ts";
 import {
   defaultFonts,
   defaultTheme,
@@ -13,29 +10,17 @@ import {
   loadSeeds,
   loadTheme,
   resolvesToDark,
-  saveFonts,
-  saveSeeds,
-  saveTheme,
   seedSettings,
   themeSetting,
 } from "../src/features/preferences/settings.ts";
 import {
   loadLatex,
-  saveLatex,
   loadNameColors,
-  saveNameColors,
   loadNameBorders,
-  saveNameBorders,
   loadMessageBars,
-  saveMessageBars,
   loadMessageBarOpacity,
-  saveMessageBarOpacity,
 } from "../src/features/preferences/formatting.ts";
-import {
-  loadMarkdown,
-  saveMarkdown,
-  setMarkdown,
-} from "../src/features/preferences/markdown.ts";
+import { loadMarkdown } from "../src/features/preferences/markdown.ts";
 import {
   browserCommands,
   setAlias,
@@ -66,37 +51,30 @@ beforeEach((t) => {
 
 test("formatting preferences use their defaults and persist independently", () => {
   const preferences = [
-    [loadMarkdown, saveMarkdown, true],
-    [loadMarkdownHtml, saveMarkdownHtml, false],
-    [loadLatex, saveLatex, false],
-    [loadNameColors, saveNameColors, true],
-    [loadNameBorders, saveNameBorders, false],
-    [loadMessageBars, saveMessageBars, true],
+    [loadMarkdown, "commonroom.markdown", true],
+    [loadMarkdownHtml, "commonroom-markdown-html", false],
+    [loadLatex, "commonroom-markdown-latex", false],
+    [loadNameColors, "commonroom-name-colors", true],
+    [loadNameBorders, "commonroom-name-borders", false],
+    [loadMessageBars, "commonroom-message-bars", true],
   ];
   const defaults = preferences.map(([, , enabled]) => enabled);
   const current = () => preferences.map(([load]) => load());
   assert.deepEqual(current(), defaults);
-  for (const [index, [, save, enabled]] of preferences.entries()) {
-    save(!enabled);
+  for (const [index, [, key, enabled]] of preferences.entries()) {
+    entries.set(key, enabled ? "off" : "on");
     assert.deepEqual(
       current(),
       defaults.map((value, other) => (other === index ? !value : value)),
     );
-    save(enabled);
+    entries.delete(key);
     assert.deepEqual(current(), defaults);
   }
-  for (const key of entries.keys()) entries.set(key, "true");
+  for (const [, key] of preferences) entries.set(key, "true");
   assert.deepEqual(current(), defaults);
 });
 
 test("Markdown settings and the reserved slash command share one preference", () => {
-  saveMarkdown(true);
-  assert.equal(setMarkdown("/markdown off"), false);
-  assert.equal(loadMarkdown(), false);
-  assert.equal(setMarkdown("/markdown on"), true);
-  assert.equal(loadMarkdown(), true);
-  for (const input of ["/markdown", "/markdown yes", "/markdown on extra"])
-    assert.throws(() => setMarkdown(input), /Usage/);
   assert.throws(() => setAlias({}, "markdown", "ls"));
   assert.ok(
     browserCommands([], {}).some((command) => command.name === "/markdown"),
@@ -116,10 +94,10 @@ test("retired HTML opt-ins cannot enable HTML rendering or get read", () => {
 
 test("font preferences persist, reset and normalize invalid sizes independently", () => {
   assert.deepEqual(loadFonts(storage), defaultFonts);
-  saveFonts(storage, { chat: 22, ui: 17 });
+  entries.set("commonroom-fonts", '{"chat":22,"ui":17}');
   assert.deepEqual(loadFonts(storage), { chat: 22, ui: 17 });
   assert.deepEqual(fontSettings({ chat: 100, ui: 3 }), { chat: 24, ui: 12 });
-  saveFonts(storage, defaultFonts);
+  entries.delete("commonroom-fonts");
   assert.deepEqual(loadFonts(storage), defaultFonts);
   for (const invalid of ["broken", '{"chat":null,"ui":"huge"}']) {
     entries.set("commonroom-fonts", invalid);
@@ -130,7 +108,7 @@ test("font preferences persist, reset and normalize invalid sizes independently"
 test("themes persist, invalid choices follow the system and pinned choices override it", () => {
   assert.equal(loadTheme(storage), defaultTheme);
   for (const choice of ["light", "dark", "system", "custom"]) {
-    saveTheme(storage, choice);
+    entries.set("commonroom-theme", choice);
     assert.equal(loadTheme(storage), choice);
   }
   for (const invalid of [null, 7, "midnight"])
@@ -145,9 +123,9 @@ test("themes persist, invalid choices follow the system and pinned choices overr
 
 test("palette seeds persist and normalize without discarding the other seed", () => {
   assert.deepEqual(loadSeeds(storage), defaultSeeds);
-  saveSeeds(storage, { base: "#123456", accent: "#ABCDEF" });
+  entries.set("commonroom-palette", '{"base":"#123456","accent":"#ABCDEF"}');
   assert.deepEqual(loadSeeds(storage), { base: "#123456", accent: "#abcdef" });
-  saveSeeds(storage, { base: "#abc", accent: "#DeF" });
+  entries.set("commonroom-palette", '{"base":"#abc","accent":"#DeF"}');
   assert.deepEqual(loadSeeds(storage), { base: "#aabbcc", accent: "#ddeeff" });
   assert.deepEqual(seedSettings({ base: "nonsense", accent: "#112233" }), {
     base: defaultSeeds.base,
@@ -160,7 +138,7 @@ test("palette seeds persist and normalize without discarding the other seed", ()
 test("message bar opacity persists, clamps values and defaults invalid storage to 50%", () => {
   assert.equal(loadMessageBarOpacity(), 50);
   for (const value of [0, 20, 50, 100]) {
-    saveMessageBarOpacity(value);
+    entries.set("commonroom-message-bar-opacity", String(value));
     assert.equal(loadMessageBarOpacity(), value);
   }
   for (const [stored, expected] of [
@@ -174,6 +152,6 @@ test("message bar opacity persists, clamps values and defaults invalid storage t
     entries.set("commonroom-message-bar-opacity", stored);
     assert.equal(loadMessageBarOpacity(), expected, stored);
   }
-  saveMessageBarOpacity(NaN);
+  entries.set("commonroom-message-bar-opacity", "NaN");
   assert.equal(loadMessageBarOpacity(), 50);
 });

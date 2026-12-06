@@ -153,7 +153,6 @@ export const notificationCommand: Command = {
   description: "Manage subscriptions, mute alerts, or set a server-side filter",
   section: "General",
   admin: false,
-  console: false,
 };
 
 export const notificationManual = [

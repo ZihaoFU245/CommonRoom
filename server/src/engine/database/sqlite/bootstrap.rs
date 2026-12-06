@@ -31,6 +31,7 @@ pub(in crate::engine::database) async fn initialize(
         let mut tx = db.begin().await?;
         (&mut *tx).execute(include_str!("schema.sql")).await?;
         (&mut *tx).execute(include_str!("library.sql")).await?;
+        (&mut *tx).execute(include_str!("retention.sql")).await?;
         sqlx::query("INSERT INTO state(id,json) VALUES(1,?1)")
             .bind(state)
             .execute(&mut *tx)
@@ -41,6 +42,14 @@ pub(in crate::engine::database) async fn initialize(
             .await?;
         tx.commit().await?;
     } else {
+        let batch_installed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='retention_batch')")
+            .fetch_one(&mut *db)
+            .await?;
+        if !batch_installed {
+            let mut tx = db.begin().await?;
+            (&mut *tx).execute(include_str!("retention.sql")).await?;
+            tx.commit().await?;
+        }
         let empty: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM retention)")
             .fetch_one(&mut *db)
             .await?;

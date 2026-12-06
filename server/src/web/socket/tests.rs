@@ -322,7 +322,7 @@ async fn socket_resumes_changed_tail_and_falls_back_after_access_change() {
     app.changes.send(Change::Conversation(room)).unwrap();
     let deletion = next_delta(&mut socket).await;
     assert_eq!(deletion["upsert"], json!([]));
-    assert_eq!(deletion["sequences"].as_array().unwrap().len(), 2);
+    assert_eq!(deletion["removed"].as_array().unwrap().len(), 1);
     drop(socket);
 
     app.engine_api()

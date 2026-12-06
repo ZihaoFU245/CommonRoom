@@ -21,6 +21,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let batch = session_write(before, &self.data.sessions, now(), event)?;
         self.store.db.save_metadata_blocking(&batch)?;
+        self.refresh_push_sessions();
         self.revision = self.revision.wrapping_add(1);
         Ok(())
     }

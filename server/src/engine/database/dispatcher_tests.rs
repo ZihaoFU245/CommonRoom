@@ -398,7 +398,7 @@ fn sqlite_has_one_writer_and_cancelled_acquisition_releases_capacity() {
 }
 
 #[test]
-fn sqlite_media_reads_use_readers_and_command_reads_keep_their_transaction() {
+fn sqlite_media_reads_use_readers_while_the_writer_is_uncommitted() {
     let directory = tempfile::tempdir().unwrap();
     let mut engine = Engine::open(&directory.path().join("chat.sqlite")).unwrap();
     engine
@@ -410,32 +410,29 @@ fn sqlite_media_reads_use_readers_and_command_reads_keep_their_transaction() {
     let mut media = engine
         .allocate_media("alice", &engine.data.rooms["files"].id, "file", 8)
         .unwrap();
-    let command = engine.store.db.command_scope_blocking().unwrap();
-    command.lock().unwrap().begin_command().unwrap();
+    let writer = engine.store.db.lock().unwrap();
+    let transaction = writer.unchecked_transaction().unwrap();
     media.ready = true;
     media.object_key = media.final_key();
+    writer
+        .execute(
+            "UPDATE media SET ready=1,json=?2 WHERE id=?1",
+            params![media.id, serde_json::to_string(&media).unwrap()],
+        )
+        .unwrap();
     runtime::run(async {
-        command
-            .media_write(&super::super::MediaWrite::Ready {
-                media: &media,
-                at: crate::engine::now(),
-            })
-            .await?;
         let ordinary = tokio::time::timeout(
             Duration::from_millis(100),
             engine.store.db.stored_media(&media.id),
         )
         .await
         .map_err(|_| Error::Conversion("media read waited for the SQLite writer"))??;
-        assert!(
-            !ordinary.0.ready,
-            "ordinary reader saw an uncommitted media update"
-        );
-        assert!(command.stored_media(&media.id).await?.0.ready);
+        assert!(!ordinary.0.ready);
         Ok(())
     })
     .unwrap();
-    drop(command);
+    transaction.rollback().unwrap();
+    drop(writer);
     assert!(
         !engine
             .store
@@ -1051,20 +1048,18 @@ fn postgres_cancelled_append_rolls_back_without_blocking_lease_return() {
 }
 
 #[test]
-fn dropping_sqlite_command_scope_rolls_back_and_releases_its_single_writer() {
+fn dropping_sqlite_transaction_rolls_back_and_releases_its_single_writer() {
     let engine = Engine::open(Path::new(":memory:")).unwrap();
-    let command = engine.store.db.command_scope_blocking().unwrap();
-    command.lock().unwrap().begin_command().unwrap();
-    command
-        .save_metadata_blocking(&super::super::MetadataWrite {
-            operations: vec![super::super::MetadataOp::Entity {
-                kind: "session",
-                key: "uncommitted".into(),
-                json: "{}".into(),
-            }],
-        })
-        .unwrap();
-    drop(command);
+    {
+        let writer = engine.store.db.lock().unwrap();
+        let _transaction = writer.unchecked_transaction().unwrap();
+        writer
+            .execute(
+                "INSERT INTO entities(kind,key,json) VALUES('session','uncommitted','{}')",
+                [],
+            )
+            .unwrap();
+    }
     let count: u64 = engine
         .store
         .db
@@ -1081,22 +1076,14 @@ fn dropping_sqlite_command_scope_rolls_back_and_releases_its_single_writer() {
 
 #[test]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
-fn postgres_command_scope_does_not_capture_independent_dispatcher_requests() {
+fn postgres_writer_transaction_does_not_capture_independent_dispatcher_requests() {
     use super::super::{MetadataOp, MetadataWrite};
     let fixture = super::super::tests::PostgresFixture::new();
     let engine = Engine::open_postgres(&fixture.url).unwrap();
     let ordinary = engine.store.db.clone();
-    let command = ordinary.command_scope_blocking().unwrap();
-    command.lock().unwrap().begin_command().unwrap();
-    command
-        .save_metadata_blocking(&MetadataWrite {
-            operations: vec![MetadataOp::Entity {
-                kind: "session",
-                key: "inside-command".into(),
-                json: "{}".into(),
-            }],
-        })
-        .unwrap();
+    let command = Connection::postgres(&fixture.url, false).unwrap();
+    let transaction = command.unchecked_transaction().unwrap();
+    command.execute("INSERT INTO entities(kind,key,json,projection) VALUES('session','inside-command','{}','{}'::jsonb)", []).unwrap();
     ordinary
         .save_metadata_blocking(&MetadataWrite {
             operations: vec![MetadataOp::Entity {
@@ -1113,7 +1100,7 @@ fn postgres_command_scope_does_not_capture_independent_dispatcher_requests() {
         })
         .unwrap();
     assert_eq!(visible, "independent");
-    drop(command); // Only this handle's effects are rolled back.
+    transaction.rollback().unwrap();
     let visible: String = ordinary
         .lock()
         .unwrap()

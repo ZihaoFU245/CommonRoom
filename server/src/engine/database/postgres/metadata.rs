@@ -70,10 +70,6 @@ pub(in crate::engine::database) async fn apply(
                     deleted + sqlx::query("UPDATE entities SET revision=$3 WHERE kind=$1 AND key=$2").bind(*kind).bind(key).bind(number(revision)?).execute(&mut *db).await?.rows_affected()
                 } else { 0 }
             }
-            #[cfg(test)]
-            MetadataOp::CommandReceipt { account, key, digest, created, expired_before, outcome } => {
-                super::receipts::save_command(db, account, key, digest, *created, *expired_before, outcome).await?
-            }
             MetadataOp::AuthEvent(event) => {
                 let sequence: i64 = sqlx::query_scalar("INSERT INTO auth_events(at,client,username,outcome) VALUES($1,$2,$3,$4) RETURNING sequence")
                     .bind(number(event.at)?).bind(&event.client).bind(&event.username).bind(event.outcome.label())
@@ -196,12 +192,19 @@ async fn scrub_replies(db: &mut PgConnection, conversation: &str, target: &str) 
         if rows.is_empty() {
             break;
         }
+        let mut sequences = Vec::with_capacity(rows.len());
+        let mut payloads = Vec::with_capacity(rows.len());
         for raw in rows {
             let mut message = decode_message(&raw)?;
             after = message.sequence;
             message.reply = None;
-            changed += super::messages::put_message(db, conversation, &message).await?;
+            sequences.push(number(after)?);
+            payloads.push(super::super::message::serialize(&message)?);
         }
+        // Payloads remain lossless JSON text. Only the safe projection is JSONB.
+        changed += sqlx::query("UPDATE messages m SET json=batch.payload,projection=jsonb_set(m.projection,'{reply}','null'::jsonb) FROM unnest($2::bigint[],$3::text[]) batch(sequence,payload) WHERE m.conversation=$1 AND m.sequence=batch.sequence")
+            .bind(conversation).bind(sequences).bind(payloads)
+            .execute(&mut *db).await?.rows_affected();
     }
     Ok(changed)
 }

@@ -844,15 +844,27 @@ fn room_directory_lists_only_own_private_pairs_even_with_inspection_access() {
 fn removed_console_command_ignores_legacy_grants() {
     let mut e = fixture();
     e.execute(None, None, "/grant bob @global /help").unwrap();
-    e.data
+    let grant = e
+        .data
         .policy
         .grants
         .iter_mut()
         .find(|grant| grant.permissions.contains("/help"))
-        .unwrap()
+        .unwrap();
+    grant
         .permissions
-        .insert("/console".into());
-    e.authorization = authorization::CompiledPolicy::compile(&e.data).unwrap();
+        .extend(["/console".into(), "/configs".into()]);
+    let json = storage::state_json_with_revocations(&e.data, &e.data.revoked_devices).unwrap();
+    e.store
+        .db
+        .lock()
+        .unwrap()
+        .execute("UPDATE state SET json=?1 WHERE id=1", [&json])
+        .unwrap();
+    let (snapshot, cursors) = database::block_on_storage(e.store.db.recovery_snapshot())
+        .unwrap()
+        .unwrap();
+    e.restore_committed_metadata(snapshot, cursors).unwrap();
 
     assert!(
         !e.commands_for(Some("bob"), None)

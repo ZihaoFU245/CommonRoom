@@ -424,21 +424,6 @@ pub(crate) struct Lease<'a> {
     database: &'a Database,
     connection: Connection,
 }
-impl Lease<'_> {
-    #[cfg(test)]
-    pub(super) fn into_connection(mut self) -> Connection {
-        std::mem::replace(
-            &mut self.connection,
-            Connection::new(Backend::Closed, false),
-        )
-    }
-}
-impl Database {
-    #[cfg(test)]
-    pub(super) fn invalidate(&self) {
-        self.failed.store(true, Ordering::Release);
-    }
-}
 impl Deref for Lease<'_> {
     type Target = Connection;
     fn deref(&self) -> &Connection {

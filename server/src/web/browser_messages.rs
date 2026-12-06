@@ -20,9 +20,16 @@ enum PreparedWrite {
     History(crate::engine::PendingHistory),
 }
 enum MessagePlan {
-    Append(String),
+    Append(Append),
     Action(crate::engine::BrowserActionPlan),
 }
+struct Append {
+    id: String,
+    recipient: Option<String>,
+    text: String,
+    tell: bool,
+}
+
 #[derive(Clone)]
 enum MessageRequest {
     Text(commands::Input),
@@ -80,48 +87,74 @@ impl MessageRequest {
                     .browser_action_plan(user, self.room(), text)
                     .map(MessagePlan::Action)
             }
-            MessageContent::Text(text) => engine
-                .browser_message_conversation(user, self.room(), text)
-                .map(MessagePlan::Append),
-            MessageContent::Operation(BrowserOperation::Send { recipient, .. }) => engine
-                .browser_send_conversation(user, self.room(), recipient.as_deref())
-                .map(MessagePlan::Append),
+            MessageContent::Text(text) => {
+                let tell = text.split_whitespace().next() == Some("/tell");
+                let (recipient, text) = if tell {
+                    let (recipient, body) = crate::engine::tell_content(text)?;
+                    (Some(recipient), body)
+                } else {
+                    (None, text)
+                };
+                self.plan_append(engine, user, recipient, text, tell)
+            }
+            MessageContent::Operation(BrowserOperation::Send { recipient, text }) => {
+                self.plan_append(engine, user, recipient.as_deref(), text, false)
+            }
             MessageContent::Operation(operation) => engine
                 .browser_operation_plan(user, self.room(), operation)
                 .map(MessagePlan::Action),
         }
     }
 
+    fn plan_append(
+        &self,
+        engine: &Engine,
+        user: &str,
+        recipient: Option<&str>,
+        text: &str,
+        tell: bool,
+    ) -> Result<MessagePlan, EngineError> {
+        let id = engine.browser_send_conversation(user, self.room(), recipient, tell)?;
+        Ok(MessagePlan::Append(Append {
+            id,
+            recipient: recipient.map(str::to_owned),
+            text: text.to_owned(),
+            tell,
+        }))
+    }
+
     fn prepare_append(
         &self,
         engine: &Engine,
         user: &str,
-        content: MessageContent<'_>,
+        append: Append,
     ) -> Result<(crate::engine::PendingMessage, String), EngineError> {
-        let pending = match content {
-            MessageContent::Text(text) => {
-                engine.prepare_browser_message(user, self.room(), text, self.markdown())?
+        let pending = match append.recipient.as_deref() {
+            Some(recipient) if append.tell => engine.prepare_browser_tell(
+                user,
+                self.room(),
+                recipient,
+                &append.text,
+                self.markdown(),
+            )?,
+            Some(recipient) => engine.prepare_browser_direct(
+                user,
+                recipient,
+                &append.text,
+                self.markdown(),
+                false,
+            )?,
+            None => {
+                engine.prepare_browser_text(user, self.room(), &append.text, self.markdown())?
             }
-            MessageContent::Operation(BrowserOperation::Send {
-                text,
-                recipient: Some(recipient),
-            }) => engine.prepare_browser_direct(user, recipient, text, self.markdown(), false)?,
-            MessageContent::Operation(BrowserOperation::Send {
-                text,
-                recipient: None,
-            }) => engine.prepare_browser_text(user, self.room(), text, self.markdown())?,
-            MessageContent::Operation(_) => return Err("Invalid message operation.".into()),
         };
-        let reply = if matches!(content, MessageContent::Text(text) if text.split_whitespace().next() == Some("/tell"))
-        {
-            format!(
-                "Private message sent to {}.",
-                pending
-                    .message
-                    .to
-                    .as_deref()
-                    .ok_or("Private message has no recipient.")?
-            )
+        let reply = if append.tell {
+            let recipient = pending
+                .message
+                .to
+                .as_deref()
+                .ok_or("Private message has no recipient.")?;
+            format!("Private message sent to {recipient}.")
         } else {
             String::new()
         };
@@ -189,7 +222,7 @@ async fn execute(
         .map_err(EngineError::Unavailable)?;
     let mut resolved_original = None;
     let id = match &plan {
-        MessagePlan::Append(id) => id.clone(),
+        MessagePlan::Append(append) => append.id.clone(),
         MessagePlan::Action(plan) => match &plan.conversation {
             Some(id) => id.clone(),
             None => {
@@ -211,13 +244,13 @@ async fn execute(
     };
     let media_input = input.clone();
     let (pending, reply) = match plan {
-        MessagePlan::Append(_) => {
+        MessagePlan::Append(append) => {
             app.with_conversation(&ordering, {
                 let identity = identity.clone();
                 move |engine| -> Result<_, EngineError> {
-                    input.phase(engine, &identity, |engine, text| {
+                    input.phase(engine, &identity, |engine, _| {
                         let (pending, reply) =
-                            input.prepare_append(engine, &identity.user, text)?;
+                            input.prepare_append(engine, &identity.user, append)?;
                         if pending.conversation != id {
                             return Err(EngineError::Conflict(
                                 "Conversation changed; retry the operation.".into(),
@@ -320,18 +353,20 @@ async fn commit_write(
     let pending = match pending {
         PreparedWrite::Message(pending) => *pending,
         PreparedWrite::History(pending) => {
+            app.with_conversation(ordering, move |engine| identity.verify(engine))
+                .await?;
             pending.save().await?;
             let changes = app.changes.clone();
-            return app
-                .with_conversation(ordering, move |engine| -> Result<_, EngineError> {
+            let published = app
+                .with_conversation(ordering, move |engine| -> Result<(), EngineError> {
                     let effect = engine.publish_history(pending)?;
                     if let Some(change) = Change::command(effect) {
                         let _ = changes.send(change);
                     }
-                    identity.verify(engine)?;
-                    Ok((reply, None))
+                    Ok(())
                 })
                 .await;
+            return Ok(acknowledge_commit(published, reply));
         }
     };
     let media = pending.media_records().await?;
@@ -349,20 +384,34 @@ async fn commit_write(
         })
         .await?
     };
+    app.with_conversation(ordering, move |engine| identity.verify(engine))
+        .await?;
     let commit = pending.save(None).await?;
     let changes = app.changes.clone();
-    app.with_conversation(ordering, move |engine| -> Result<_, EngineError> {
-        let id = pending.conversation.clone();
-        let created = pending.creates_conversation();
-        engine.publish_message(pending, commit)?;
-        let change = if created {
-            Change::Metadata(engine.metadata_change())
-        } else {
-            Change::Conversation(id)
-        };
-        let _ = changes.send(change);
-        identity.verify(engine)?;
-        Ok((reply, None))
-    })
-    .await
+    let published = app
+        .with_conversation(ordering, move |engine| -> Result<(), EngineError> {
+            let id = pending.conversation.clone();
+            let created = pending.creates_conversation();
+            engine.publish_message(pending, commit)?;
+            let change = if created {
+                Change::Metadata(engine.metadata_change())
+            } else {
+                Change::Conversation(id)
+            };
+            let _ = changes.send(change);
+            Ok(())
+        })
+        .await;
+    Ok(acknowledge_commit(published, reply))
+}
+
+fn acknowledge_commit(
+    published: Result<(), EngineError>,
+    reply: String,
+) -> (String, Option<Change>) {
+    if let Err(cause) = published {
+        tracing::error!(%cause, "Failed to publish a committed browser write");
+    }
+    // A definite commit must not prompt the browser to submit the write again.
+    (reply, None)
 }

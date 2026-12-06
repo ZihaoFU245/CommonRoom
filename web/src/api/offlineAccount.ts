@@ -729,7 +729,7 @@ export function finishBackgroundReplay(
                   const next = frame.unread[view];
                   return [
                     view,
-                    next && next.revision >= previous.revision
+                    next && next.revision === previous.revision
                       ? next
                       : previous,
                   ];

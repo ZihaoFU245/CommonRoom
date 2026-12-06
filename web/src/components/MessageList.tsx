@@ -96,27 +96,25 @@ export const MessageList = memo(function MessageList({
   const [announcements, setAnnouncements] = useState<Message[]>([]);
   useEffect(() => {
     if (!historyReady) return;
-    const messages = entries.flatMap((entry) =>
-      entry.kind === "message" ? [entry.message] : [],
-    );
-    const through = Math.max(0, ...messages.map((message) => message.sequence));
     const previous = announcementWatermark.current;
-    // Initial history, backfill and virtual remounts are silent. Only announce
-    // arrivals while following this conversation's bottom.
-    setAnnouncements(
-      previous?.scope === motionScope && atBottom.current
-        ? messages
-            .filter((message) => message.sequence > previous.through)
-            .slice(-5)
-        : [],
+    const sameScope = previous?.scope === motionScope;
+    const canAnnounce = sameScope && atBottom.current;
+    const additions: Message[] = [];
+    let through = sameScope ? previous.through : 0;
+    for (const entry of entries) {
+      if (entry.kind !== "message") continue;
+      const message = entry.message;
+      through = Math.max(through, message.sequence);
+      if (canAnnounce && message.sequence > previous.through) {
+        additions.push(message);
+        if (additions.length > 5) additions.shift();
+      }
+    }
+    // Initial history, backfill and virtual remounts stay silent.
+    setAnnouncements((current) =>
+      current.length || additions.length ? additions : current,
     );
-    announcementWatermark.current = {
-      scope: motionScope,
-      through:
-        previous?.scope === motionScope
-          ? Math.max(previous.through, through)
-          : through,
-    };
+    announcementWatermark.current = { scope: motionScope, through };
   }, [entries, motionScope, historyReady, atBottom]);
   const { gates, gateRevision, expandedMessages, expansion } = useHtmlGates(
     entries,

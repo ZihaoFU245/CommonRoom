@@ -130,32 +130,7 @@ fn postgres_pool_limits_are_bounded_and_rejected_before_config_is_saved() {
     );
 }
 #[test]
-fn history_cache_limits_validate_before_rewriting_and_round_trip_units() {
-    for cache in [
-        serde_json::json!({"max_bytes":"1k"}),
-        serde_json::json!({"max_bytes":"2g"}),
-        serde_json::json!({"max_messages":3}),
-        serde_json::json!({"max_messages":100001}),
-    ] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("config.json");
-        let bytes =
-            serde_json::to_vec(&serde_json::json!({"database":{"history_cache":cache}})).unwrap();
-        std::fs::write(&path, &bytes).unwrap();
-        assert!(Config::read_database(directory.path()).is_err());
-        assert!(Config::load(directory.path()).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    }
-    let selected =
-        Config::parse(br#"{"database":{"history_cache":{"max_bytes":"8m","max_messages":2000}}}"#)
-            .unwrap();
-    selected.server.validate().unwrap();
-    let saved = serde_json::to_value(selected).unwrap();
-    assert_eq!(saved["server"]["cache"]["history"]["max_bytes"], "8m");
-    assert!(saved["database"].get("history_cache").is_none());
-}
-#[test]
-fn duplicate_configuration_keys_are_rejected_before_migration_or_rewriting() {
+fn duplicate_configuration_keys_are_rejected_before_rewriting() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.json");
     for raw in [
@@ -171,12 +146,9 @@ fn duplicate_configuration_keys_are_rejected_before_migration_or_rewriting() {
         assert!(Config::load(directory.path()).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), raw.as_bytes());
     }
-    let config = Config::parse(br#"{"database":{"history_cache":{"max_bytes":"8m"}},"server":{"cache":{"unread_entries":80}}}"#).unwrap();
-    assert_eq!(config.server.cache.history.max_bytes, 8 * 1024 * 1024);
-    assert_eq!(config.server.cache.unread_entries, 80);
 }
 #[test]
-fn server_cache_settings_validate_migrate_and_preserve_invalid_files() {
+fn server_cache_settings_validate_and_preserve_invalid_files() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.json");
     for cache in [
@@ -196,19 +168,10 @@ fn server_cache_settings_validate_migrate_and_preserve_invalid_files() {
         assert!(Config::load(directory.path()).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
-    let legacy = br#"{"database":{"history_cache":{"max_bytes":"8m","max_messages":2000}}}"#;
-    std::fs::write(&path, legacy).unwrap();
-    let selected = Config::read_database(directory.path()).unwrap();
-    let loaded = Config::load_for_database(directory.path(), &selected).unwrap();
-    assert_eq!(loaded.server.cache.history.max_bytes, 8 * 1024 * 1024);
-    assert_eq!(loaded.server.cache.unread_entries, 4096);
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert!(saved["database"].get("history_cache").is_none());
-    assert_eq!(saved["server"]["cache"]["history"]["max_messages"], 2000);
-    assert!(
-        Config::parse(br#"{"database":{"history_cache":{}},"server":{"cache":{"history":{}}}}"#)
-            .is_err()
-    );
+    let retired = br#"{"database":{"history_cache":{"max_bytes":"8m"}}}"#;
+    std::fs::write(&path, retired).unwrap();
+    assert!(Config::read_database(directory.path()).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), retired);
     let config = Config::parse(br#"{"server":{"cache":{"history":{"max_pages":20,"per_conversation":40},"unread_entries":80,"snapshots":{"max_bytes":"4m","max_entries":16}}}}"#).unwrap();
     config.server.validate().unwrap();
     assert_eq!(config.server.cache.history.max_pages, 20);

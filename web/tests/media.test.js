@@ -5,9 +5,7 @@ import {
   filenameHint,
   previewLimit,
   attachmentKind,
-  attachmentLink,
   isCompletedMedia,
-  isMediaInfo,
   managedMediaLink,
   isUploadTicket,
   mediaMarkdown,
@@ -233,10 +231,6 @@ test("native attachment hints preserve Markdown and cannot target external origi
       mediaMarkdown({ ...media, content_type: mime }, base),
       `[screen_shot_.png](/commonroom/api/media/${id}/file "media:${kind}")`,
     );
-    assert.deepEqual(
-      attachmentLink(new URL(media.path, base).href, `media:${kind}`, base),
-      { id, kind, path: media.path },
-    );
   }
   assert.ok(
     mediaMarkdown({ ...media, content_type: "image/avif" }, base).startsWith(
@@ -251,8 +245,7 @@ test("native attachment hints preserve Markdown and cannot target external origi
     `${media.path}#x`,
     `/commonroom/api/media/not-a-uuid/file`,
   ])
-    assert.equal(attachmentLink(path, "media:video", base), null);
-  assert.equal(attachmentLink(media.path, "media:script", base), null);
+    assert.equal(managedMediaLink(path, base), null);
 });
 
 test("document previews bound streaming bytes, reject invalid UTF-8, and release streams", async (t) => {
@@ -386,14 +379,6 @@ test("filename hints preserve complete encoded Unicode within the header limit",
 });
 
 test("expiry metadata validates and generic files use canonical same-origin links", () => {
-  assert.ok(isMediaInfo({ ...media, expires: 123, expired: true }));
-  assert.ok(isMediaInfo({ ...media, expires: null, expired: false }));
-  for (const invalid of [
-    {},
-    { expires: -1, expired: true },
-    { expires: 123, expired: "yes" },
-  ])
-    assert.equal(isMediaInfo({ ...media, ...invalid }), false);
   const base = "https://chat.example.com/commonroom/";
   assert.deepEqual(managedMediaLink(media.path, base), {
     id,

@@ -1,4 +1,4 @@
-import { readStorage, writeStorage } from "../../api/browserStorage.ts";
+import { readStorage } from "../../api/browserStorage.ts";
 import type { Command } from "../../api/protocol.ts";
 
 export const markdownCommand: Command = {
@@ -8,7 +8,6 @@ export const markdownCommand: Command = {
   requirements: "",
   section: "General",
   admin: false,
-  console: false,
 };
 export const markdownManual = `# /markdown
 
@@ -43,14 +42,4 @@ export const markdownManual = `# /markdown
 const key = "commonroom.markdown";
 export function loadMarkdown(): boolean {
   return readStorage(key) !== "off";
-}
-export function setMarkdown(input: string): boolean {
-  if (!/^\/markdown (on|off)$/u.test(input))
-    throw new Error("Usage: /markdown on|off");
-  const enabled = input === "/markdown on";
-  return saveMarkdown(enabled);
-}
-export function saveMarkdown(enabled: boolean): boolean {
-  writeStorage(key, enabled ? "on" : "off");
-  return enabled;
 }

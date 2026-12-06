@@ -12,7 +12,7 @@ All paths are relative to the configured `base_url`. Nginx serves web assets and
 | `GET /api/session/devices` | Cookie credential | `{account_id,devices:[{id,label,last_active_at,current}]}` lists the account's active browser sessions. Last activity is Unix seconds or null. |
 | `POST /api/session/devices` | `{account_id,device_id}` | `{ok:true}`; revoke another active session of the same account. A missing target is an idempotent success. The current session uses `POST /api/logout`. |
 | `GET /api/version` | Cookie credential | `{server_version,server_commit,ui_build}`; `ui_build` is null when the deployed UI fingerprint is unavailable |
-| `GET /api/sync` | `resume`, `session_id`, optional `colors` and `delta` (0 or 1), and optional `view` | 204 when unchanged, `{status:"updated",resume,frames}` for a bounded replay, or `{status:"foreground"}` when a fresh foreground snapshot is needed |
+| `POST /api/sync` | `resume`, `session_id`, optional `colors` and `delta` (0 or 1), and optional `view` | 204 when unchanged, `{status:"updated",resume,frames}` for a bounded replay, or `{status:"foreground"}` when a fresh foreground snapshot is needed |
 | `POST /api/account` | Cookie credential | Self-service username or password update |
 | `GET /api/me?room=...` | Session cookie, optional preferred room view and `colors=0|1` | Authorized `Snapshot` with the preferred visible tail prioritized |
 | `GET /api/history?view=...` | View + sequence cursors/range + limit | `{view,messages,revision,has_before,has_after,name_colors}` |
@@ -160,7 +160,7 @@ within the requesting socket. The server returns one of:
 - `{kind:"notice",id,text}` or `{kind:"error",id,text}`: output for that request, visible only to its socket.
 - `Snapshot`: `{kind:"snapshot",username,admin,groups,permissions,account_access,private_access,private_permissions,private_commands,policy_revision,users,online,colors,color_version,rooms,direct,private_peers,commands,available_rooms,unread}`.
 - `{kind:"conversation",view,id,messages,unread,name_colors}`: the affected conversation’s latest up to 50 messages and one unread metadata object. Stable identity must match the directory; otherwise resync. Other conversations preserve their array references.
-- Browsers opt into message deltas with `/ws?delta=1`. A `conversation_delta` carries the conversation identity, `base_revision`, current `unread` and name projections, the ordered `sequences` in the new tail, and `upsert` with only new or modified messages. Sequences omitted from the new tail drop out of that window. Clients apply the frame against the matching socket baseline and reconnect for a fresh snapshot on a gap. The server uses a replacement tail if the base is unavailable or the delta would be larger.
+- Browsers opt into message deltas with `/ws?delta=1`. A `conversation_delta` carries the conversation identity, `base_revision`, current `unread` and name projections, the `removed` sequences, and `upsert` with only new or modified messages. The client sorts the resulting tail by sequence. Clients apply the frame against the matching socket baseline and reconnect for a fresh snapshot on a gap. The server uses a replacement tail if the base is unavailable or the delta would be larger.
 - `{kind:"media",ids?:string[]}`: invalidate the listed media read
   leases/presentation records; omitted IDs invalidate all.
 - `{kind:"bot_commands",conversation_id}`: invalidate the cached command directory; the ID is one currently readable conversation from the changed batch. Fetch all directory pages in the background.
@@ -796,8 +796,7 @@ authenticated cookie. The worker receives up to four changed conversation tails
 and read state, with a 64 KiB frame budget. With an exact cached baseline, the
 worker may request compact deltas. Replacement tails cover other checkpoints.
 Both frame types reflect edits and removals. A push can select one conversation
-using `view`. Its checkpoint
-keeps pending changes in other conversations for a later replay.
+using `view`. Read state is also sent when cursors advance. Other conversations with pending history changes retain those changes and their unread coordinates for a later replay.
 Checkpoints expire with the bounded server cache or a server
 restart. Unsupported or stale checkpoints request a foreground refresh.
 Signed-in devices revoked remotely receive `session_revoked` (401) while the

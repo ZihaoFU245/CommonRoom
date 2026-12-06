@@ -351,6 +351,12 @@ export function Chat({
   const chatListPreferences = useChatListPreferences(state);
   const clearChatUnread = chatListPreferences.clearUnread;
   const pendingChatReads = useRef(new Map<string, Promise<void>>());
+  const sidebarNotifications = useEvent(() => {
+    toggleNotifications().catch(reportUnexpectedError);
+  });
+  const sidebarLogout = useEvent(() => {
+    logout().catch(reportUnexpectedError);
+  });
   const markChatRead = useEvent(async (view: string) => {
     const unread = currentState.current.unread[view];
     if (!unread?.count) {
@@ -837,13 +843,9 @@ export function Chat({
                 ? compatibility.warning
                 : undefined
             }
-            toggleNotifications={() => {
-              toggleNotifications().catch(reportUnexpectedError);
-            }}
+            toggleNotifications={sidebarNotifications}
             notifications={notifications}
-            logout={() => {
-              logout().catch(reportUnexpectedError);
-            }}
+            logout={sidebarLogout}
           />
         )}
         <div class="conversation-pane" data-compact={narrow || undefined}>

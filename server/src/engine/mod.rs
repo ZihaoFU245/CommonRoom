@@ -48,7 +48,7 @@ pub(crate) use history_write::PendingHistory;
 mod message_action;
 pub(crate) use message_action::{BrowserActionPlan, BrowserOperation};
 mod message_write;
-pub(crate) use message_write::PendingMessage;
+pub(crate) use message_write::{PendingMessage, tell_content};
 mod display_names;
 mod messages;
 mod metadata_write;
@@ -64,6 +64,7 @@ mod presence;
 mod profile;
 mod queries;
 mod read_model;
+pub(crate) use read_model::ViewEpoch;
 mod rooms;
 pub(crate) mod snapshot;
 mod storage;
@@ -123,6 +124,7 @@ pub struct Engine {
     bot_budgets: BTreeMap<String, (std::time::Instant, u32)>,
     authorization: authorization::CompiledPolicy,
     pub(crate) push: Option<crate::push::Runtime>,
+    push_sessions_by_account: BTreeMap<String, Vec<String>>,
 }
 
 impl Engine {
@@ -163,6 +165,7 @@ impl Engine {
         self.history_store().reset_after_recovery()?;
         self.bot_index = crate::bots::models::Index::build(&data);
         self.data = data;
+        self.refresh_push_sessions();
         self.authorization = authorization;
         self.store.read_positions = positions;
         self.metadata_dirty = false;

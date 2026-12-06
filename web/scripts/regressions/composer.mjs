@@ -912,6 +912,7 @@ export async function composerRegressions() {
       try {
         render(
           h(Chat, {
+            appUpdate: { available: false },
             initial: state,
             onLogout() {},
             appearance: {
@@ -1425,6 +1426,7 @@ export async function selectionReplyRegressions() {
     try {
       render(
         h(Chat, {
+          appUpdate: { available: false },
           initial: state,
           onLogout() {},
           appearance: {

@@ -41,7 +41,7 @@ entries, 256 pages and 1,000 entries per conversation. Unread results default to
 4,096 entries. Serialized snapshots default to 32 MiB and 128 entries by
 account/profile and state, with authorization checks on reuse. Recent browser
 baselines also serve as WebSocket checkpoints and share those same entry and
-byte budgets. Each browser account retains up to four recent checkpoints.
+byte budgets. Each browser account retains up to four socket baselines and four background checkpoints. Background checkpoints have a quarter of the byte budget at most, within the shared limits.
 Snapshot room hints are keyed by the visible conversation ID. Unknown or
 unreadable hints reuse the default baseline.
 
@@ -71,12 +71,6 @@ entries 1–100,000. Unread entries accept 4–100,000. Snapshot byte limits acc
 4 KiB–1 GiB and entries 1–4,096. The four history/unread shards each receive
 one quarter of their respective global budgets, rounded down; shards cannot
 borrow unused capacity. Recovery preserves configured limits.
-
-Startup migrates the previous `database.history_cache` object to
-`server.cache.history` and saves the normalized configuration. Specifying both
-locations is rejected before configuration is rewritten. Other cache fields
-retain defaults during migration. Duplicate JSON keys (including escaped spellings
-of the same key) are rejected at every nesting level before migration or rewriting.
 
 These are independent cache budgets, not total RSS caps. Response-held pages,
 metadata templates, database caches and temporary allocations use additional

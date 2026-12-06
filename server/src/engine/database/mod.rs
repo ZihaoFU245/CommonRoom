@@ -171,10 +171,6 @@ pub(crate) struct Connection {
     readonly: bool,
     changes: ChangeCount,
     transaction: TransactionState,
-    #[cfg(test)]
-    command_root: Cell<bool>,
-    #[cfg(test)]
-    serial: Cell<u64>,
     failed: Cell<bool>,
 }
 enum Backend {
@@ -189,10 +185,6 @@ impl Connection {
             readonly,
             changes: ChangeCount::default(),
             transaction: TransactionState::default(),
-            #[cfg(test)]
-            command_root: Cell::new(false),
-            #[cfg(test)]
-            serial: Cell::new(0),
             failed: Cell::new(false),
         }
     }
@@ -231,39 +223,11 @@ impl Connection {
             readonly,
         ))
     }
-    #[cfg(test)]
-    async fn execute_batch_async(&mut self, query: &str) -> Result<()> {
-        self.ensure_available()?;
-        let result = match self.backend.get_mut() {
-            Backend::Sqlite(db) => {
-                async {
-                    (&mut **db).execute(query).await?;
-                    let total: i64 = sqlx::query_scalar("SELECT total_changes()")
-                        .fetch_one(&mut **db)
-                        .await?;
-                    Ok(Some(u64::try_from(total).map_err(|_| {
-                        Error::Conversion("Invalid SQLite change count")
-                    })?))
-                }
-                .await
-            }
-            Backend::Postgres(db) => {
-                async {
-                    (&mut **db).execute(query).await?;
-                    Ok(None)
-                }
-                .await
-            }
-            Backend::Closed => Err(Error::Conversion("Database closed")),
-        };
-        if let Some(total) = self.checked(result)? {
-            self.changes.set(total);
-        }
-        Ok(())
-    }
+
     pub(crate) fn is_postgres(&self) -> bool {
         matches!(*self.backend.borrow(), Backend::Postgres(_))
     }
+
     pub(crate) fn ensure_available(&self) -> Result<()> {
         if self.failed.get() || matches!(*self.backend.borrow(), Backend::Closed) {
             Err(Error::RestartRequired)
@@ -271,6 +235,7 @@ impl Connection {
             Ok(())
         }
     }
+
     fn checked<T>(&self, result: Result<T>) -> Result<T> {
         if let Err(error) = &result {
             self.observe_error(error);
@@ -450,47 +415,6 @@ impl Connection {
             root: true,
             finished: false,
         })
-    }
-    #[cfg(test)]
-    pub(crate) fn begin_command(&self) -> Result<()> {
-        let root = self.is_autocommit();
-        self.command_root.set(root);
-        if self.is_postgres() && root {
-            self.execute_batch("BEGIN")?;
-        }
-        self.transaction.set(true);
-        if let Err(error) = self.execute_batch("SAVEPOINT bot_command_receipt") {
-            self.rollback_root();
-            return Err(error);
-        }
-        Ok(())
-    }
-    #[cfg(test)]
-    pub(crate) fn rollback_command_effect(&self) -> Result<()> {
-        self.execute_batch("ROLLBACK TO bot_command_receipt")
-    }
-    #[cfg(test)]
-    pub(crate) fn finish_command(&self) -> Result<()> {
-        self.execute_batch("RELEASE bot_command_receipt")?;
-        if self.is_postgres() && self.command_root.get() {
-            self.commit_root()?;
-        } else {
-            self.transaction.set(!self.command_root.get());
-        }
-        Ok(())
-    }
-    #[cfg(test)]
-    pub(crate) fn abort_command(&self) -> Result<()> {
-        let result = self.execute_batch(if self.is_postgres() && self.command_root.get() {
-            "ROLLBACK"
-        } else {
-            "ROLLBACK TO bot_command_receipt; RELEASE bot_command_receipt"
-        });
-        if result.is_err() {
-            self.failed.set(true);
-        }
-        self.transaction.set(!self.command_root.get());
-        result
     }
     fn commit_root(&self) -> Result<()> {
         if let Err(error) = self.execute_batch("COMMIT") {

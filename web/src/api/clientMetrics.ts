@@ -16,7 +16,6 @@ import {
 
 const interval = 60_000;
 const maxBatchCount = 1024;
-const legacySeriesLimit = metric.shellCacheHit;
 const sampleDraw = typeof window === "undefined" ? 1 : Math.random();
 const openedInForeground = typeof document !== "undefined" && !document.hidden;
 type Tab = {
@@ -64,16 +63,18 @@ export function applyClientMetricsPolicy(
   advertisedSeries: string | null,
 ): void {
   const match = /^(100|[1-9]?\d), (2|60)$/u.exec(policy ?? "");
-  if (!match || sampleDraw >= Number(match[1]) / 100) {
+  if (
+    !match ||
+    !advertisedSeries ||
+    !/^\d{1,3}$/u.test(advertisedSeries) ||
+    sampleDraw >= Number(match[1]) / 100
+  ) {
     pendingFirstChat = undefined;
     tab?.dispose();
     return;
   }
   const firstDelay = Number(match[2]) * 1000;
-  const seriesLimit =
-    advertisedSeries && /^\d{1,3}$/u.test(advertisedSeries)
-      ? Number(advertisedSeries)
-      : legacySeriesLimit;
+  const seriesLimit = Number(advertisedSeries);
   const signedInAt = signIn?.base === base ? signIn.started : undefined;
   signIn = undefined;
   if (tab?.base === base) {

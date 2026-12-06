@@ -7,64 +7,99 @@ use super::super::{
     },
     message::number,
 };
-use crate::engine::{Message, Unread};
+use crate::engine::Message;
 use sqlx::{Connection as _, SqliteConnection};
 
-pub(crate) const PAGE_ASC_SQL: &str = "SELECT json FROM messages WHERE conversation=?1 AND sequence>=?2 AND sequence<=?3 ORDER BY sequence ASC LIMIT ?4";
-const PAGE_DESC_SQL: &str = "SELECT json FROM messages WHERE conversation=?1 AND sequence>=?2 AND sequence<=?3 ORDER BY sequence DESC LIMIT ?4";
+macro_rules! page_sql {
+    ($direction:literal) => {
+        concat!(
+            r#"WITH anchor AS MATERIALIZED (
+ SELECT sequence FROM messages WHERE ?5 IS NOT NULL AND conversation=?1 AND sequence<=?5
+ ORDER BY sequence DESC LIMIT 1 OFFSET (?4 / 2)
+), coordinates AS MATERIALIZED (
+ SELECT (SELECT revision FROM entities WHERE kind IN ('room','private') AND json_extract(json,'$.id')=?1) AS revision,
+        (SELECT min(sequence) FROM messages WHERE conversation=?1) AS oldest,
+        (SELECT max(sequence) FROM messages WHERE conversation=?1) AS newest,
+        coalesce((SELECT sequence FROM anchor),0) AS anchor
+), page AS MATERIALIZED (
+ SELECT m.sequence,m.json FROM messages m
+ WHERE conversation=?1
+ AND sequence>=CASE WHEN ?5 IS NULL THEN ?2 ELSE max(1,(SELECT anchor FROM coordinates)) END
+ AND sequence<=?3 ORDER BY sequence "#,
+            $direction,
+            r#" LIMIT ?4
+)
+SELECT c.revision,c.oldest,c.newest,c.anchor,p.json,
+       (SELECT json_group_array(json_array(reaction,username))
+        FROM reactions WHERE conversation=?1 AND sequence=p.sequence)
+FROM coordinates c LEFT JOIN page p ON true ORDER BY p.sequence "#,
+            $direction
+        )
+    };
+}
+
+// A single statement reads the entity revision, the bounded page and the
+// conversation edges from the same SQLite snapshot.
+pub(crate) const PAGE_ASC_SQL: &str = page_sql!("ASC");
+const PAGE_DESC_SQL: &str = page_sql!("DESC");
 pub(crate) const CLEANUP_COUNTS_SQL: &str = "SELECT targets.value,count(DISTINCT m.sequence),count(refs.media_id) FROM json_each(?1) AS targets LEFT JOIN messages AS m ON m.conversation=targets.value AND json_extract(m.json,'$.time')<?2 LEFT JOIN message_media AS refs ON refs.conversation=m.conversation AND refs.sequence=m.sequence GROUP BY targets.value";
 
 pub(in crate::engine::database) async fn page(
     db: &mut SqliteConnection,
     request: &PageRead<'_>,
 ) -> Result<PageResult> {
-    let mut snapshot = db.begin().await?;
-    let result = page_in(&mut snapshot, request).await;
-    snapshot.rollback().await?;
-    result
-}
-async fn page_in(db: &mut SqliteConnection, request: &PageRead<'_>) -> Result<PageResult> {
-    let stored: Option<i64> = sqlx::query_scalar("SELECT revision FROM entities WHERE kind IN ('room','private') AND json_extract(json,'$.id')=?1")
-        .bind(request.conversation).fetch_optional(&mut *db).await?;
-    if stored != Some(number(request.revision)?) {
-        return Err(Error::RevisionConflict);
-    }
     let limit =
         i64::try_from(request.limit).map_err(|_| Error::Conversion("Invalid history limit"))?;
-    let anchor = if let Some(around) = request.range.around {
-        let anchor: Option<i64> = sqlx::query_scalar("SELECT sequence FROM messages WHERE conversation=?1 AND sequence<=?2 ORDER BY sequence DESC LIMIT 1 OFFSET ?3")
-            .bind(request.conversation).bind(number(around)?).bind(limit / 2)
-            .fetch_optional(&mut *db).await?;
-        unsigned(anchor.unwrap_or(0))?
-    } else {
-        0
-    };
-    let (lower, upper, ascending) = request.interval(anchor);
+    let (lower, upper, ascending) = request.interval(0);
     let sql = if ascending {
         PAGE_ASC_SQL
     } else {
         PAGE_DESC_SQL
     };
-    let rows: Vec<String> = sqlx::query_scalar(sql)
+    type Row = (
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        i64,
+        Option<String>,
+        String,
+    );
+    let rows: Vec<Row> = sqlx::query_as(sql)
         .bind(request.conversation)
         .bind(number(lower)?)
         .bind(number(upper)?)
         .bind(limit)
-        .fetch_all(&mut *db)
+        .bind(request.range.around.map(number).transpose()?)
+        .fetch_all(db)
         .await?;
-    let mut messages = rows
-        .iter()
-        .map(|raw| decode_message(raw))
-        .collect::<Result<Vec<_>>>()?;
-    reactions(db, request.conversation, &mut messages).await?;
+    let Some((stored, oldest, newest, anchor, ..)) = rows.first() else {
+        return Err(Error::Conversion("History page missing coordinates"));
+    };
+    if *stored != Some(number(request.revision)?) {
+        return Err(Error::RevisionConflict);
+    }
+    let (lower, upper, ascending) = request.interval(unsigned(*anchor)?);
+    let oldest = oldest.map(unsigned).transpose()?;
+    let newest = newest.map(unsigned).transpose()?;
+    let mut messages = Vec::with_capacity(rows.len());
+    for (_, _, _, _, raw, reactions) in rows {
+        if let Some(raw) = raw {
+            let mut message = decode_message(&raw)?;
+            let reactions: Vec<(String, String)> = serde_json::from_str(&reactions)
+                .map_err(|_| Error::Conversion("Invalid history reaction batch"))?;
+            message.reactions.clear();
+            for (reaction, user) in reactions {
+                message.reactions.entry(reaction).or_default().insert(user);
+            }
+            messages.push(message);
+        }
+    }
     let (messages, sizes, before, after) = request.finish(messages, lower, upper, ascending)?;
-    let (has_before, has_after): (bool, bool) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM messages WHERE conversation=?1 AND sequence<?2),EXISTS(SELECT 1 FROM messages WHERE conversation=?1 AND sequence>?3)")
-        .bind(request.conversation).bind(number(before)?).bind(number(after)?).fetch_one(db).await?;
     Ok(PageResult {
         messages,
         sizes,
-        has_before,
-        has_after,
+        has_before: oldest.is_some_and(|sequence| sequence < before),
+        has_after: newest.is_some_and(|sequence| sequence > after),
     })
 }
 async fn reactions(db: &mut SqliteConnection, id: &str, messages: &mut [Message]) -> Result<()> {
@@ -153,106 +188,99 @@ async fn cleanup_counts_in(
     }
     Ok(totals)
 }
+const UNREADS_SQL: &str = r#"
+WITH input AS (
+ SELECT CAST(key AS INTEGER) AS ordinal,
+        value ->> '$.conversation' AS id,
+        value ->> '$.read' AS cursor,
+        value ->> '$.revision' AS revision,
+        value ->> '$.old_read' AS old_read,
+        value ->> '$.old_revision' AS old_revision,
+        value ->> '$.old_count' AS old_count,
+        value ->> '$.old_first' AS old_first,
+        value ->> '$.old_through' AS old_through,
+        value ->> '$.old_oldest' AS old_oldest
+ FROM json_each(?1)
+), coordinates AS MATERIALIZED (
+ SELECT i.*,e.revision AS stored,coalesce(r.oldest,0) AS oldest,
+        coalesce((SELECT max(sequence) FROM messages WHERE conversation=i.id),0) AS through
+ FROM input i
+ LEFT JOIN entities e ON e.kind IN ('room','private') AND json_extract(e.json,'$.id')=i.id
+ LEFT JOIN retention r ON r.conversation=i.id
+), hints AS MATERIALIZED (
+ SELECT *, CASE WHEN stored=revision AND cursor>=old_read AND through>=old_through
+         AND (oldest=old_oldest OR old_through=0)
+         THEN (SELECT json_array(count(*),count(*) FILTER (
+                 WHERE sequence>cursor AND json_extract(json,'$.from')!=?2))
+               FROM messages WHERE conversation=id AND sequence>old_through) END AS appended
+ FROM coordinates
+), deltas AS MATERIALIZED (
+ SELECT *, CASE WHEN revision-old_revision=(appended ->> '$[0]')
+         THEN CASE WHEN cursor=old_read THEN 0 ELSE (
+           SELECT count(*) FROM messages WHERE conversation=id AND sequence>old_read
+           AND sequence<=min(cursor,old_through) AND json_extract(json,'$.from')!=?2
+         ) END END AS removed
+ FROM hints
+), totals AS MATERIALIZED (
+ SELECT *, CASE WHEN old_count>=removed THEN old_count-removed+(appended ->> '$[1]') END AS incremental,
+        CASE WHEN stored=revision AND NOT coalesce(old_count>=removed,false) THEN (
+          SELECT json_array(count(*),min(sequence)) FROM messages
+          WHERE conversation=id AND sequence>cursor AND json_extract(json,'$.from')!=?2
+        ) END AS full
+ FROM deltas
+)
+SELECT stored,incremental IS NOT NULL,oldest,through,coalesce(incremental,full ->> '$[0]',0),
+       CASE WHEN incremental IS NULL THEN full ->> '$[1]'
+            WHEN incremental=0 THEN NULL
+            WHEN old_first>cursor THEN old_first
+            ELSE (SELECT min(sequence) FROM messages
+                  WHERE conversation=id AND sequence>cursor AND json_extract(json,'$.from')!=?2)
+       END
+FROM totals ORDER BY ordinal
+"#;
+
 pub(in crate::engine::database) async fn unreads(
     db: &mut SqliteConnection,
     user: &str,
     requests: &[UnreadRead<'_>],
 ) -> Result<UnreadBatch> {
-    let mut snapshot = db.begin().await?;
-    let mut batch = UnreadBatch {
-        results: Vec::with_capacity(requests.len()),
-        full: 0,
-        incremental: 0,
-    };
-    for request in requests {
-        let result = unread_in(&mut snapshot, user, request).await;
-        match result {
-            Ok((unread, incremental)) => {
-                if incremental {
-                    batch.incremental += 1;
-                } else {
-                    batch.full += 1;
+    match read_unreads(db, user, requests).await {
+        Ok(batch) => Ok(batch),
+        Err(_) => {
+            // A broken conversation or cursor must not hide healthy conversations.
+            // Keep the normal path to one statement and isolate failed reads here.
+            let mut batch = UnreadBatch {
+                results: Vec::with_capacity(requests.len()),
+                full: 0,
+                incremental: 0,
+            };
+            for request in requests {
+                match read_unreads(db, user, std::slice::from_ref(request)).await {
+                    Ok(result) => {
+                        batch.results.extend(result.results);
+                        batch.full += result.full;
+                        batch.incremental += result.incremental;
+                    }
+                    Err(error) => batch.results.push(Err(error)),
                 }
-                batch.results.push(Ok(unread));
             }
-            Err(error) => batch.results.push(Err(error)),
+            Ok(batch)
         }
     }
-    snapshot.rollback().await?;
-    Ok(batch)
 }
-async fn unread_in(
+
+async fn read_unreads(
     db: &mut SqliteConnection,
     user: &str,
-    request: &UnreadRead<'_>,
-) -> Result<(Unread, bool)> {
-    let id = request.conversation;
-    let read = request.read;
-    let revision = request.revision;
-    let stored: Option<i64> = sqlx::query_scalar("SELECT revision FROM entities WHERE kind IN ('room','private') AND json_extract(json,'$.id')=?1").bind(id).fetch_optional(&mut *db).await?;
-    if stored != Some(number(revision)?) {
-        return Err(Error::RevisionConflict);
-    }
-    let (oldest,through): (i64,i64) = sqlx::query_as("SELECT coalesce((SELECT oldest FROM retention WHERE conversation=?1),0),coalesce((SELECT sequence FROM messages WHERE conversation=?1 ORDER BY sequence DESC LIMIT 1),0)").bind(id).fetch_one(&mut *db).await?;
-    let (oldest, through) = (unsigned(oldest)?, unsigned(through)?);
-    if let Some(previous) = request.previous.as_ref().filter(|previous| {
-        read >= previous.read
-            && through >= previous.unread.through
-            && (oldest == previous.unread.oldest || previous.unread.through == 0)
-    }) {
-        // A revision delta equal to the number of appended rows proves that no
-        // edit/reaction/deletion intervened. Global sequence gaps are harmless.
-        let (appended,added): (i64,i64) = sqlx::query_as("SELECT count(*),coalesce(sum(sequence>?3 AND json_extract(json,'$.from')!=?4),0) FROM messages WHERE conversation=?1 AND sequence>?2")
-            .bind(id).bind(number(previous.unread.through)?).bind(number(read)?).bind(user)
-            .fetch_one(&mut *db).await?;
-        if revision.wrapping_sub(previous.unread.revision) == unsigned(appended)? {
-            let removed = if read == previous.read {
-                0
-            } else {
-                let removed: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE conversation=?1 AND sequence>?2 AND sequence<=?3 AND json_extract(json,'$.from')!=?4")
-                    .bind(id).bind(number(previous.read)?).bind(number(read.min(previous.unread.through))?).bind(user)
-                    .fetch_one(&mut *db).await?;
-                count(removed)?
-            };
-            let added = count(added)?;
-            if let Some(total) = previous
-                .unread
-                .count
-                .checked_sub(removed)
-                .and_then(|n| n.checked_add(added))
-            {
-                let first = if total == 0 {
-                    None
-                } else if previous.unread.first.is_some_and(|n| n > read) {
-                    previous.unread.first
-                } else {
-                    let first: Option<i64> = sqlx::query_scalar("SELECT min(sequence) FROM messages WHERE conversation=?1 AND sequence>?2 AND json_extract(json,'$.from')!=?3")
-                        .bind(id).bind(number(read)?).bind(user).fetch_one(&mut *db).await?;
-                    first.map(unsigned).transpose()?
-                };
-                return Ok((
-                    Unread {
-                        count: total,
-                        first,
-                        oldest,
-                        through,
-                        revision,
-                    },
-                    true,
-                ));
-            }
-        }
-    }
-    let (total,first): (i64,Option<i64>) = sqlx::query_as("SELECT count(*),min(sequence) FROM messages WHERE conversation=?1 AND sequence>?2 AND json_extract(json,'$.from')!=?3")
-        .bind(id).bind(number(read)?).bind(user).fetch_one(db).await?;
-    Ok((
-        Unread {
-            count: count(total)?,
-            first: first.map(unsigned).transpose()?,
-            oldest,
-            through,
-            revision,
-        },
-        false,
-    ))
+    requests: &[UnreadRead<'_>],
+) -> Result<UnreadBatch> {
+    let inputs = super::super::history::unread_inputs(requests);
+    let inputs = serde_json::to_string(&inputs)
+        .map_err(|_| Error::Conversion("Cannot serialize unread batch"))?;
+    let rows = sqlx::query_as(UNREADS_SQL)
+        .bind(inputs)
+        .bind(user)
+        .fetch_all(db)
+        .await?;
+    super::super::history::decode_unreads(requests, rows)
 }

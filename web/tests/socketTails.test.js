@@ -31,13 +31,13 @@ test("deltas replace edits, drop deleted rows, and reject a missing base", () =>
     view: "room",
     id: "id",
     base_revision: 3,
-    sequences: [1, 3],
+    removed: [2],
     upsert: [edited, third],
     unread,
   };
   const parse = (value) => parseFrame(JSON.stringify(value));
-  assert.equal(parse({ ...frame, sequences: [3, 1] }), null);
-  assert.equal(tails.apply(parse({ ...frame, upsert: [edited] })), null);
+  assert.equal(parse({ ...frame, removed: [3, 1] }), null);
+  assert.equal(tails.apply(parse({ ...frame, removed: [4] })), null);
   assert.equal(tails.apply(parse({ ...frame, base_revision: 4 })), null);
   assert.deepEqual(tails.apply(parse(frame)).messages, [edited, third]);
   assert.equal(tails.apply(parse(frame)), null);

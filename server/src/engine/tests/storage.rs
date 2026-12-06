@@ -195,24 +195,48 @@ fn crash_writer_child() {
         return;
     };
     let folder = std::path::PathBuf::from(folder);
-    let mut e = Engine::open(&folder.join("chat.sqlite")).unwrap();
+    let e = Engine::open(&folder.join("chat.sqlite")).unwrap();
     let account = e.data.users["alice"].id.clone();
-    // Keep an explicit command scope and outer transaction open until this
-    // subprocess is killed. Independent dispatcher handles never join it.
-    e.store.db = e.store.db.command_scope_blocking().unwrap();
-    std::mem::forget(e.store.db.lock().unwrap().unchecked_transaction().unwrap());
-    e.bot_command_in_context(&account, "crash-key", "digest", |e| {
-        e.execute(Some("alice"), Some("room"), "durable effect")
-            .map_err(crate::bots::error::Error::storage)?;
-        e.advance_read_position("alice", "room:room", 2)
-            .map_err(crate::bots::error::Error::storage)?;
-        e.login("crash-session".into(), "alice", "hash", None)
-            .map_err(crate::bots::error::Error::storage)?;
-        Ok("complete".into())
-    })
-    .unwrap();
+    let pending = e
+        .prepare_browser_message("alice", Some("room"), "durable effect", false)
+        .unwrap();
+    let message = pending.write(None).unwrap();
+    let writer = e.store.db.lock().unwrap();
+    let transaction = writer.unchecked_transaction().unwrap();
+    let created = now();
+    writer
+        .apply_test_sqlite_command(&database::CommandWrite {
+            account: &account,
+            key: "crash-key",
+            digest: "digest",
+            created,
+            expired_before: created.saturating_sub(crate::bots::models::RECEIPT_TTL),
+            outcome: &serde_json::json!({"result":"complete","error":null,"created":created,
+            "expires":created+crate::bots::models::RECEIPT_TTL,"replayed":false})
+            .to_string(),
+            effect: database::CommandEffect::Message(&message),
+        })
+        .unwrap();
+    writer.execute("UPDATE read_positions SET sequence=2 WHERE username='alice' AND conversation='room:room'", []).unwrap();
+    let session = Session {
+        username: "alice".into(),
+        expires: created + 3_600,
+        keep_logged_in: false,
+        device: None,
+        last_active_at: None,
+        push: None,
+    };
+    writer
+        .execute(
+            "INSERT INTO entities(kind,key,json) VALUES('session',?1,?2)",
+            params![
+                session_digest("crash-session"),
+                serde_json::to_string(&session).unwrap()
+            ],
+        )
+        .unwrap();
     if std::env::var_os("CHATROOM_CRASH_TEST_COMMIT").is_some() {
-        e.store.db.lock().unwrap().execute_batch("COMMIT;").unwrap();
+        transaction.commit().unwrap();
     }
     std::fs::write(folder.join("ready"), b"ready").unwrap();
     loop {

@@ -78,6 +78,18 @@ export function useHistory(
   }>({ range: {} });
   const unread = state.unread[selected];
   const account = state.account_access?.id;
+  const offlineWrites = useRef(
+    new Map<string, { page: CachedHistory; policy: number }>(),
+  );
+  const offlineWriteTimer = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => {
+    const queue = offlineWrites.current;
+    return () => {
+      clearTimeout(offlineWriteTimer.current);
+      offlineWriteTimer.current = undefined;
+      queue.clear();
+    };
+  }, [account, offline]);
   const roomIds = useMemo(
     () => new Map(state.rooms.map((room) => [room.name, room.id])),
     [state.rooms],
@@ -153,14 +165,24 @@ export function useHistory(
       started === undefined ? undefined : { page, outcome, started };
     setLoaded(page);
     ingest(currentState.current, ledger.current, page.messages);
-    if (!offline && account && metadata?.revision === page.revision)
-      saveOfflineHistory(
-        serverBaseUrl(),
+    if (!offline && account && metadata?.revision === page.revision) {
+      offlineWrites.current.set(page.id, {
         page,
-        currentState.current.policy_revision,
-      ).catch((error: unknown) =>
-        console.error("Offline history save failed", error),
-      );
+        policy: currentState.current.policy_revision,
+      });
+      if (offlineWriteTimer.current === undefined) {
+        const server = serverBaseUrl();
+        offlineWriteTimer.current = setTimeout(() => {
+          offlineWriteTimer.current = undefined;
+          for (const { page, policy } of offlineWrites.current.values()) {
+            saveOfflineHistory(server, page, policy).catch((error: unknown) =>
+              console.error("Offline history save failed", error),
+            );
+          }
+          offlineWrites.current.clear();
+        }, 250);
+      }
+    }
   }
   function cancelRequest() {
     request.current?.abort();

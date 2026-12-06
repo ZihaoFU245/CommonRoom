@@ -535,6 +535,7 @@ export function useCommands({
       saveReloadDraft(
         reloadIdentity,
         draftRef.current,
+        expandAlias(draftRef.current.trim(), aliases),
         selected,
         replyTarget,
         selectionDrafts,

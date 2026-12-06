@@ -42,14 +42,6 @@ export function fontSettings(input: unknown): Fonts {
 export function loadFonts(storage?: Pick<Storage, "getItem">) {
   return fontSettings(readStorageJson("commonroom-fonts", storage));
 }
-export function saveFonts(storage: Pick<Storage, "setItem">, value: Fonts) {
-  writeStorage(
-    "commonroom-fonts",
-    JSON.stringify(fontSettings(value)),
-    storage,
-  );
-}
-
 /** Appearance chosen in this browser: follow the system, or pin one theme. */
 export type Theme = "system" | "light" | "dark" | "custom";
 export const defaultTheme: Theme = "system";
@@ -60,9 +52,6 @@ export function themeSetting(input: unknown): Theme {
 }
 export function loadTheme(storage?: Pick<Storage, "getItem">) {
   return themeSetting(readStorage("commonroom-theme", storage));
-}
-export function saveTheme(storage: Pick<Storage, "setItem">, value: Theme) {
-  writeStorage("commonroom-theme", themeSetting(value), storage);
 }
 /** A pinned choice wins; "system" defers to the operating system preference. */
 export function resolvesToDark(theme: Theme, systemDark: boolean) {
@@ -92,11 +81,4 @@ export function seedSettings(input: unknown): Seeds {
 }
 export function loadSeeds(storage?: Pick<Storage, "getItem">) {
   return seedSettings(readStorageJson("commonroom-palette", storage));
-}
-export function saveSeeds(storage: Pick<Storage, "setItem">, value: unknown) {
-  writeStorage(
-    "commonroom-palette",
-    JSON.stringify(seedSettings(value)),
-    storage,
-  );
 }

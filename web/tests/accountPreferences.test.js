@@ -11,9 +11,7 @@ import {
   subscribePreferences,
   queueAccountPreferenceSave,
   optimisticPreferences,
-  currentPreferences,
 } from "../src/features/preferences/account.ts";
-import { legacyChatPins } from "../src/features/preferences/chatPins.ts";
 
 function fixture(t) {
   const saved = new Map();
@@ -51,48 +49,6 @@ function cloud() {
   };
 }
 
-test("legacy pins migrate in order using stable IDs and never restore a remote unpin", async (t) => {
-  const local = fixture(t);
-  // Server URL access is memoized by the application's server selector.
-  const { serverBaseUrl } = await import("../src/api/server.ts");
-  const previous = globalThis.document;
-  globalThis.document = { baseURI: "https://chat.example/" };
-  t.after(() => {
-    if (previous === undefined) delete globalThis.document;
-    else globalThis.document = previous;
-  });
-  const base = serverBaseUrl();
-  const snapshot = {
-    account_access: { id: "alice" },
-    rooms: [{ name: "renamed", id: "room-id" }],
-    private_access: { "@bob": { id: "private-id" } },
-  };
-  local.set(
-    `commonroom-chat-list:${JSON.stringify([base, "alice"])}`,
-    JSON.stringify({
-      pinned: ["@bob", "id:room-id", "gone", "renamed", 4],
-      unread: ["renamed"],
-    }),
-  );
-  const imported = legacyChatPins(snapshot);
-  assert.deepEqual(imported, {
-    "pinned.private-id": "0",
-    "pinned.room-id": "1",
-  });
-  const transport = cloud();
-  await transport({ "pinned.room-id": "false" }, false);
-  await connectPreferences("alice", transport, undefined, false, imported);
-  assert.equal(preferenceValue("pinned.room-id", ""), "false");
-  assert.equal(preferenceValue("pinned.private-id", ""), "0");
-  changePreference("pinned.private-id", "false");
-  assert.equal(currentPreferences()["pinned.private-id"], "false");
-  await flushPreferences();
-  disconnectPreferences();
-  local.clear();
-  await connectPreferences("alice", transport);
-  assert.equal(preferenceValue("pinned.private-id", ""), "false");
-});
-
 test("listener failures after acknowledgement do not retry committed preferences", async (t) => {
   fixture(t);
   const transport = cloud();
@@ -115,36 +71,23 @@ test("listener failures after acknowledgement do not retry committed preferences
   assert.equal(preferenceError(), "");
 });
 
-test("first device seeds local settings; subsequent login pulls cloud values and fills only unset fields", async (t) => {
+test("first device seeds defaults and subsequent login preserves cloud settings", async (t) => {
   const local = fixture(t);
   const transport = cloud();
   local.set("commonroom-theme", "dark");
-  local.set("commonroom-name-colors", "on");
   local.set("commonroom-fonts", '{"chat":22,"ui":17}');
-  local.set("commonroom-notifications", "on");
   await connectPreferences("alice", transport);
-  assert.equal(preferenceValue("theme", ""), "dark");
+  assert.equal(preferenceValue("theme", ""), "system");
+  assert.equal(preferenceValue("font.chat", ""), "16");
   assert.equal(preferenceValue("message_preview_height", ""), "256");
   changePreference("message_preview_height", "1024");
   await flushPreferences();
-  assert.equal(preferenceValue("name_colors", ""), "true");
-  assert.equal(preferenceValue("font.chat", ""), "22");
-  // Notification preference imports even on a device with no Notification API.
-  assert.equal(preferenceValue("notifications", ""), "true");
   disconnectPreferences();
   local.clear();
-  local.set("commonroom-theme", "light");
-  await connectPreferences("alice", transport);
-  assert.equal(preferenceValue("theme", ""), "dark");
-  assert.equal(preferenceValue("font.chat", ""), "22");
-  assert.equal(preferenceValue("message_preview_height", ""), "1024");
-  disconnectPreferences();
-  await transport({ theme: null }, false);
-  local.clear();
-  local.set("commonroom-theme", "custom");
+  await transport({ theme: "custom" }, false);
   await connectPreferences("alice", transport);
   assert.equal(preferenceValue("theme", ""), "custom");
-  assert.equal(preferenceValue("font.chat", ""), "22");
+  assert.equal(preferenceValue("message_preview_height", ""), "1024");
 });
 
 test("patches retain concurrent device updates, pending edits and reject stale responses", async (t) => {

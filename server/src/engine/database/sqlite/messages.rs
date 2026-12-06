@@ -30,7 +30,7 @@ pub(in crate::engine::database) async fn put_message(
         .execute(db).await?.rows_affected())
 }
 
-// The owning dispatcher provides the transaction, including any outer command
+// The owning dispatcher provides the transaction, including the native command
 // receipt transaction. No operation can independently commit part of a message.
 pub(in crate::engine::database) async fn apply_message(
     db: &mut SqliteConnection,
@@ -126,20 +126,19 @@ pub(in crate::engine::database) async fn apply_message(
         }
     }
     if let MessageMutation::Append { retention } = request.mutation {
-        let count: Option<i64> =
-            sqlx::query_scalar("SELECT count FROM retention WHERE conversation=?1")
-                .bind(request.conversation)
-                .fetch_optional(&mut *db)
-                .await?;
-        let count = u64::try_from(count.unwrap_or(0))
-            .map_err(|_| Error::Conversion("Invalid retention count"))?;
         let limit =
-            u64::try_from(retention).map_err(|_| Error::Conversion("Invalid retention limit"))?;
-        let excess = count.saturating_sub(limit);
-        if excess > 0 {
-            changed += sqlx::query("DELETE FROM messages WHERE conversation=?1 AND sequence IN (SELECT sequence FROM messages WHERE conversation=?1 ORDER BY sequence LIMIT ?2)").bind(request.conversation).bind(number(excess)?)
-                .execute(&mut *db).await?.rows_affected();
-        }
+            i64::try_from(retention).map_err(|_| Error::Conversion("Invalid retention limit"))?;
+        changed += sqlx::query(
+            "DELETE FROM messages WHERE conversation=?1 AND sequence IN (
+                 SELECT sequence FROM messages WHERE conversation=?1 ORDER BY sequence
+                 LIMIT max(0,coalesce((SELECT count FROM retention WHERE conversation=?1),0)-?2)
+             )",
+        )
+        .bind(request.conversation)
+        .bind(limit)
+        .execute(&mut *db)
+        .await?
+        .rows_affected();
     }
     let revised =
         sqlx::query("UPDATE entities SET revision=?3 WHERE kind=?1 AND key=?2 AND revision=?4")

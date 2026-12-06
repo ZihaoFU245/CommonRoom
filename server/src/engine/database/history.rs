@@ -57,6 +57,67 @@ pub(crate) struct UnreadBatch {
     pub(crate) full: u64,
     pub(crate) incremental: u64,
 }
+pub(super) fn unread_inputs(requests: &[UnreadRead<'_>]) -> Vec<serde_json::Value> {
+    requests
+        .iter()
+        .enumerate()
+        .map(|(ordinal, request)| {
+            let hint = request.previous.as_ref();
+            serde_json::json!({
+                "ordinal":ordinal,"conversation":request.conversation,
+                "read":request.read,"revision":request.revision,
+                "old_read":hint.map(|h| h.read),
+                "old_revision":hint.map(|h| h.unread.revision),
+                "old_count":hint.map(|h| h.unread.count),
+                "old_first":hint.and_then(|h| h.unread.first),
+                "old_through":hint.map(|h| h.unread.through),
+                "old_oldest":hint.map(|h| h.unread.oldest),
+            })
+        })
+        .collect()
+}
+
+pub(super) type UnreadRow = (Option<i64>, bool, i64, i64, i64, Option<i64>);
+
+pub(super) fn decode_unreads(
+    requests: &[UnreadRead<'_>],
+    rows: Vec<UnreadRow>,
+) -> Result<UnreadBatch> {
+    use super::message::number;
+    if rows.len() != requests.len() {
+        return Err(Error::Conversion("Invalid unread batch length"));
+    }
+    let mut batch = UnreadBatch {
+        results: Vec::with_capacity(requests.len()),
+        full: 0,
+        incremental: 0,
+    };
+    for (request, (stored, incremental, oldest, through, total, first)) in requests.iter().zip(rows)
+    {
+        let result = (|| {
+            if stored != Some(number(request.revision)?) {
+                return Err(Error::RevisionConflict);
+            }
+            Ok(Unread {
+                count: count(total)?,
+                first: first.map(unsigned).transpose()?,
+                oldest: unsigned(oldest)?,
+                through: unsigned(through)?,
+                revision: request.revision,
+            })
+        })();
+        if result.is_ok() {
+            if incremental {
+                batch.incremental += 1;
+            } else {
+                batch.full += 1;
+            }
+        }
+        batch.results.push(result);
+    }
+    Ok(batch)
+}
+
 pub(crate) type CleanupCounts = BTreeMap<String, (usize, usize)>;
 
 pub(super) fn unsigned(value: i64) -> Result<u64> {

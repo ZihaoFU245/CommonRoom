@@ -1,21 +1,3 @@
-import type { Message, Unread } from "../../api/protocol.ts";
-// A selected conversation keeps only its retained history. Snapshot tails
-// replace cached copies so reactions/replies stay current.
-export function retainedHistory(
-  history: Message[],
-  tail: Message[],
-  metadata: Pick<Unread, "oldest" | "through">,
-): Message[] {
-  const messages = new Map<string, Message>();
-  for (const message of [...history, ...tail]) {
-    if (
-      message.sequence >= metadata.oldest &&
-      message.sequence <= metadata.through
-    )
-      messages.set(message.id, message);
-  }
-  return [...messages.values()].sort((a, b) => a.sequence - b.sequence);
-}
 export function visibleReadPosition(
   elements: { sequence: number; top: number; bottom: number }[],
   viewport: { top: number; bottom: number },
