@@ -192,6 +192,21 @@ pub(super) fn private_key(a: &str, b: &str) -> String {
         format!("{b}:{a}")
     }
 }
+/// Rekeys a private-chat key after `name` is renamed. Both participants are
+/// rewritten, so a self-chat keeps the `new:new` shape instead of becoming
+/// `old:new` and later spawning a second entity for the same conversation id.
+pub(super) fn renamed_private_key(key: &str, name: &str, new_name: &str) -> String {
+    let Some((a, b)) = key.split_once(':') else {
+        return key.to_owned();
+    };
+    if a != name && b != name {
+        return key.to_owned();
+    }
+    private_key(
+        if a == name { new_name } else { a },
+        if b == name { new_name } else { b },
+    )
+}
 pub(super) fn private_peer<'a>(key: &'a str, user: &str) -> Option<&'a str> {
     let (a, b) = key.split_once(':')?;
     if a == user {

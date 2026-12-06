@@ -10,6 +10,7 @@ mod entities;
 #[cfg(test)]
 mod maintenance;
 mod migration;
+pub(crate) use migration::migrate_sqlite_schema;
 #[cfg(test)]
 mod receipts;
 pub(super) use entities::data_from_snapshot;

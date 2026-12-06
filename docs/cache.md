@@ -104,7 +104,7 @@ console and bot responses retain the complete Markdown report.
 Bot command receipts retain the system authority used to issue a report. Both
 replay and receipt lookup recheck that authority, so revoked command/sudo access cannot
 retrieve an earlier report. The authority marker is stored in the receipt JSON.
-SQLite uses v21 and PostgreSQL uses its independent v1 schema.
+SQLite uses v22 and PostgreSQL uses its independent v1 schema.
 
 `/system configs` shows configuration only. `/system metrics` reports cumulative
 operational counters since startup plus current occupancy and worker capacity.

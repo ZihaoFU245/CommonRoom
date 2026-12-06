@@ -4,6 +4,7 @@ mod config;
 mod console;
 mod engine;
 mod limits;
+mod maintenance;
 mod manual;
 mod media;
 mod push;
@@ -69,6 +70,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!(
             "Migration committed. SQLite source preserved. Set database.backend=postgres in config.json and start chat with CHAT_DATABASE_URL set."
         );
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("migrate") {
+        maintenance::migrate(std::env::args_os().skip(2))?;
         return Ok(());
     }
     let push_sender = push::Sender::from_environment()?;

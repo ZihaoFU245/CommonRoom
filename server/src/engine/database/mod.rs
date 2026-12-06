@@ -4,7 +4,9 @@
 mod transfer;
 pub(crate) use transfer::{MigrationReport, transfer_sqlite};
 mod bootstrap;
-pub(crate) use bootstrap::{POSTGRES_SCHEMA, POSTGRES_SCHEMA_VERSION, SQLITE_SCHEMA_VERSION};
+pub(crate) use bootstrap::{
+    POSTGRES_SCHEMA, POSTGRES_SCHEMA_VERSION, SQLITE_SCHEMA_VERSION, SqliteMigrationReport,
+};
 mod command;
 pub(crate) use command::{CommandCommit, CommandEffect, CommandWrite};
 mod receipts;

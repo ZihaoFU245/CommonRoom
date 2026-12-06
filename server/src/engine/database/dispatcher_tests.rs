@@ -39,7 +39,7 @@ fn pool_diagnostics_count_acquisition_timeouts_and_successes() {
 }
 
 #[test]
-fn sqlite_head_v21_opens_without_a_postgres_index_upgrade() {
+fn sqlite_head_v22_opens_with_unique_conversation_index() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("chat.sqlite");
     let mut engine = Engine::open(&path).unwrap();
@@ -58,7 +58,7 @@ fn sqlite_head_v21_opens_without_a_postgres_index_upgrade() {
     assert_eq!(
         db.query_row::<u32, _, _>("PRAGMA user_version", [], |r| r.get(0))
             .unwrap(),
-        21
+        22
     );
     assert_eq!(
         db.query_row::<u64, _, _>(
@@ -69,11 +69,21 @@ fn sqlite_head_v21_opens_without_a_postgres_index_upgrade() {
         .unwrap(),
         0
     );
+    assert_eq!(
+        db.query_row::<u64, _, _>(
+            "SELECT count(*) FROM pragma_index_list('entities') \
+             WHERE name='entities_id' AND \"unique\"=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap(),
+        1
+    );
 }
 
 #[test]
 fn sqlite_rejects_old_schemas_without_rewriting_the_database() {
-    for version in [19, 20] {
+    for version in [18, 19, 20, 23] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("chat.sqlite");
         let db = Connection::open(&path).unwrap();

@@ -98,7 +98,7 @@ impl Engine {
     }
 }
 
-fn folder_lock(path: &Path) -> Result<Option<std::fs::File>, EngineError> {
+pub(super) fn folder_lock(path: &Path) -> Result<Option<std::fs::File>, EngineError> {
     if path == Path::new(":memory:") {
         return Ok(None);
     }

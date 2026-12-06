@@ -342,6 +342,12 @@ pub(super) fn write_delta_entities(
     {
         push_state(batch, data)?;
     }
+    // A conversation rename changes the entity key but keeps its id. SQLite
+    // enforces the unique conversation-id index per statement even inside a
+    // transaction, so remove the old key before upserting the renamed row.
+    batch
+        .operations
+        .sort_by_key(|operation| !matches!(operation, MetadataOp::RemoveEntity { .. }));
     Ok(())
 }
 pub(super) type ReadPositions = BTreeMap<String, BTreeMap<String, u64>>;

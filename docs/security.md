@@ -213,7 +213,7 @@ Login uses the same 1–32 Unicode character name rules as account creation.
 Missing and disabled accounts perform dummy Argon2 verification with the default
 password work parameters before returning the common invalid-credentials error.
 
-SQLite startup requires v21 for existing databases. Unpublished PostgreSQL has its own current v1 schema with no historical WIP upgrades. Empty databases initialize transactionally. Unsupported schemas are rejected without modification, as described in [Data](data.md).
+SQLite upgrades v21 to v22 at startup while holding the data folder lock. Unpublished PostgreSQL has its own current v1 schema with no historical WIP upgrades. Empty databases initialize transactionally. Unsupported schemas are rejected without modification, as described in [Data](data.md).
 
 Policy updates, ownership changes and their audit records are saved atomically.
 Failed writes preserve both persisted and compiled permissions. The audit retains

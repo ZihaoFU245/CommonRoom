@@ -909,14 +909,31 @@ in [Bots](bots.md).
 
 ## Upgrades and backups
 
-SQLite startup requires v21 for existing databases.
+The new binary upgrades SQLite v21 data to v22 at startup while it holds
+`chat.lock`, before it opens a listener. Stop the existing service and back up
+the whole data folder before installing the new binary:
+
+```sh
+systemctl stop chatd
+cp -a /srv/commonroom/data /srv/commonroom/data.pre-v22
+```
+
+Start the service with `systemctl start chatd` after installing the new binary.
+To upgrade separately, run `./chat migrate /srv/commonroom/data` with the new
+binary before starting the service. It takes the same lock and verifies already
+migrated v22 databases. Both paths repair stale private-chat keys, merge read
+cursors, and install the unique conversation-ID index in one transaction. A
+failure inside that transaction rolls back and leaves v21 readable by the
+previous binary. To roll back after a successful upgrade, stop the service,
+restore the backup, and restart with the old binary.
+
 Exchange issuer tokens for expiring workers before making operational bot calls. Unpublished
 PostgreSQL initializes its current v1 schema, including statement-level deletion
 retention. This unpublished format is not deployed yet; fixes modify v1 directly,
 without historical WIP upgrades. Older development v1 databases, including those
 created by `release-v0.1.1`, require a fresh current database; see
 [PostgreSQL compatibility](postgresql.md#unpublished-v1-compatibility). Unsupported schema markers are rejected unchanged.
-The offline transfer always maps HEAD SQLite to current PostgreSQL and leaves
+The offline transfer always maps HEAD SQLite v22 to current PostgreSQL and leaves
 the SQLite source unchanged. Back up the
 database and object store consistently before replacing a deployment ([Data](data.md)).
 

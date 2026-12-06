@@ -9,17 +9,18 @@ and worker files, but chat accounts/history live in PostgreSQL.
 
 ## Database compatibility
 
-SQLite uses **v21**, the schema shipped in `release-0.2.1`. Empty databases
-initialize as v21. Existing databases must already be v21. To bring a v19 or
-v20 database forward, back it up and open it with `release-0.2.1` before
-starting this release. Unsupported versions and unversioned existing databases
-are rejected before journal, schema or data changes.
+SQLite uses **v22**. Empty databases initialize as v22. Startup automatically
+upgrades existing v21 databases before accepting connections. Stop the server
+and back up the data folder before upgrading. Run `chat migrate` to apply the
+same upgrade separately while the server is stopped. Existing databases older
+than v21, newer than v22, or without a schema version are rejected before
+journal, schema or data changes.
 
 PostgreSQL is unpublished and uses its own **v1** schema marker. Fixes are folded
 directly into this unused format. Empty targets initialize transactionally with
 all current indexes and statement-level deletion retention. Existing targets must
 match current v1; historical WIP versions have no upgrade path and unsupported
-schema markers are rejected unchanged. HEAD SQLite v21 transfers read-only
+schema markers are rejected unchanged. HEAD SQLite v22 transfers read-only
 into current PostgreSQL v1.
 
 The offline SQLite-to-PostgreSQL transfer is always maintained from **HEAD SQLite
@@ -32,6 +33,33 @@ Startup reconstructs retention when the entire derived table is empty after a
 data-only restore. PostgreSQL runs this offline rebuild without the runtime
 statement deadline; the runtime deadline is restored afterward. Partially damaged
 restores still require integrity checks and operator repair.
+
+## Offline schema migration
+
+Stop the server and back up the whole data folder before upgrading SQLite data.
+Only one process may hold the folder lock. Run:
+
+```sh
+./chat migrate [DATA_FOLDER]
+```
+
+`DATA_FOLDER` defaults to `CHAT_DATA`, then `data/`. The command:
+
+* refuses to run while the server holds `chat.lock`;
+* verifies SQLite integrity and foreign keys before changing anything;
+* canonicalizes stale private-chat keys and removes duplicate conversation
+  entities, keeping the highest read cursor per reader and advancing the merged
+  conversation's revision so clients can refresh cached history;
+* replaces `entities_id` with a unique conversation-id index and sets
+  `PRAGMA user_version=22` in the same transaction as the repair;
+* verifies integrity, foreign keys and the index before committing, then
+  attempts to checkpoint the WAL.
+
+The migration preserves all message rows, message IDs and stable conversation
+IDs. It verifies already-migrated v22 databases and rejects unsupported versions
+without modification. Missing accounts, duplicate room IDs and ambiguous
+private keys require manual recovery. A failure inside the migration transaction
+rolls back the repair, schema marker and index.
 
 Session keys are domain-separated Blake2s digests. Root-path production sessions
 use `__Host-chat_session` cookies. Color capabilities are direct room grants;
@@ -75,10 +103,10 @@ service/
     └── bot-agent-state.json # optional reference-agent checkpoint/outbox
 ```
 
-SQLite may also have `chat.sqlite-wal` and `chat.sqlite-shm`; copy the whole
-folder, never just the database while it is running. The stored format uses
+SQLite may also have `chat.sqlite-wal` and `chat.sqlite-shm`. Stop the server
+before copying the whole folder so the files reflect the same point in time. The stored format uses
 portable SQLite and JSON, with no machine-specific paths or secrets outside
-the data folder. Only one process can use a folder at once. This binary opens the v21 schema shipped in `release-0.2.1`. Browser login sessions keep their stored expiry across
+the data folder. Only one process can use a folder at once. This binary opens the v22 schema. Browser login sessions keep their stored expiry across
 restart and moving the folder. Accounts, roles, memberships, message timestamps and
 IDs remain the same. Proxy certificates, DNS, and OS-specific binaries are
 deployment infrastructure and must be supplied on the destination.
@@ -151,9 +179,9 @@ modify it. A separately deployed agent keeps its own local data folder.
 Bot credential JSON requires `kind` (`issuer` or `worker`). Operator-issued
 issuer credentials have null conversation/operation scopes and can only issue
 workers. Workers require explicit operations and expiry; conversation scope is
-an array or null for account-wide delegation. SQLite v21 and PostgreSQL v1 use
+an array or null for account-wide delegation. SQLite v22 and PostgreSQL v1 use
 this credential format. SQLite
-v21-to-PostgreSQL v1 transfer preserves both kinds and their metadata unchanged.
+v22-to-PostgreSQL v1 transfer preserves both kinds and their metadata unchanged.
 The operation set includes `media_upload`, `profile` and `create`; older binaries
 may reject these operations and cannot read the new required credential kind.
 
@@ -230,7 +258,7 @@ bounded distinct IDs and grants neither access nor retention. Its `used` integer
 is an account-local increasing order, assigned inside the message transaction;
 it is not a wall-clock timestamp. New uses advance past existing values, including
 legacy second timestamps, so tied timestamps or clock changes cannot evict the
-newest use. This needs no schema change: SQLite remains v21 and PostgreSQL remains v1. The read-only SQLite-to-PostgreSQL
+newest use. This needs no schema change: SQLite remains v22 and PostgreSQL remains v1. The read-only SQLite-to-PostgreSQL
 transfer preserves these values exactly.
 
 Final release and global administrative removal durably set the media deletion
@@ -303,7 +331,7 @@ Pins sync by stable conversation identity. Mark-as-unread flags remain browser-l
 
 Account-wide settings use `metadata["@global"]["preferences.<key>"]` string
 values in the existing account JSON. No SQL layout or schema version changes are
-required: SQLite remains v21 and unpublished PostgreSQL remains v1. Existing
+required: SQLite remains v22 and unpublished PostgreSQL remains v1. Existing
 accounts begin with these keys absent. Absent values remain unset until a device
 logs in. That login atomically fills missing fixed settings with defaults or values cached for the same account. Later logins pull established server values.
 Concurrent initializations never overwrite an already-set value.
@@ -355,7 +383,7 @@ The optional `color` metadata key names one of 16 fixed palette colors. `@global
 account's default; a stable room ID branch overrides it in that room. Private conversations
 use the global value. Writers reject other values, and the key is rejected in private branches. Like
 other metadata, colors follow renames and are removed with their room or account. These values
-use existing account JSON without layout changes. Policy capabilities use the current v21 schema.
+use existing account JSON without layout changes. Policy capabilities use the current v22 schema.
 
 ## Avatars
 
@@ -363,13 +391,13 @@ The optional `metadata["@global"]["avatar"]` is an HTTPS image URL or a canonica
 `/api/avatars/<id>/file` link. Only this profile key has a self-service HTTP writer;
 ordinary metadata mutations still require su. The writer preserves other metadata
 and rolls back failed persistence. These values use existing account JSON and
-media rows, so color values need no layout change; policy capabilities use the current v21 schema.
+media rows, so color values need no layout change; policy capabilities use the current v22 schema.
 
 Uploaded avatars use media records with conversation `@avatar` and permanent
 retention. Immutable file bytes live at `avatars/<stable-account-id>/<upload-id>`
 in private S3. Metadata references protect them during startup/daily cleanup. Each cleanup SQL
 statement builds one uncorrelated, non-null reference list, avoiding a per-media-row
-account JSON scan without changing schema v21. Disabled accounts intentionally keep
+account JSON scan without changing schema v22. Disabled accounts intentionally keep
 those references so their avatar returns on re-enable; their images are unreadable
 while disabled. Replacing/removing the avatar or deleting its account releases the
 reference.

@@ -1,4 +1,4 @@
-//! Offline transfer delegates all database mechanics to the database owner.
+//! Offline SQLite schema migration and SQLite-to-PostgreSQL transfer.
 use super::*;
 pub(crate) use database::MigrationReport;
 
@@ -13,6 +13,21 @@ impl Engine {
         })
         .map_err(EngineError::from)
     }
+}
+
+pub(crate) fn migrate_sqlite_schema(
+    data: &Path,
+) -> Result<database::SqliteMigrationReport, EngineError> {
+    let path = data.join("chat.sqlite");
+    if !path.is_file() {
+        return Err(EngineError::Invalid(format!(
+            "No SQLite database at {}.",
+            path.display()
+        )));
+    }
+    let _lock = super::bootstrap::folder_lock(&path)?;
+    let connection = database::Connection::open(&path).map_err(EngineError::from)?;
+    connection.migrate_sqlite().map_err(EngineError::from)
 }
 
 fn validate_metadata(db: &Connection) -> Result<(), EngineError> {

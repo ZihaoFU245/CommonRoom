@@ -251,7 +251,7 @@ fn sqlite_history_preserves_bot_flags_after_reopen() {
 #[test]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 fn postgres_sqlite_migration_preserves_every_table_and_retries() {
-    assert_eq!(SQLITE_SCHEMA_VERSION, 21);
+    assert_eq!(SQLITE_SCHEMA_VERSION, 22);
     assert_eq!(POSTGRES_SCHEMA_VERSION, 1);
     let fixture = PostgresFixture::new();
     let source = tempfile::tempdir().unwrap();
@@ -485,7 +485,7 @@ fn migration_rejects_unsupported_source_without_connecting_or_rewriting() {
     let path = source.path().join("chat.sqlite");
     assert!(Engine::migrate_sqlite(&path, "invalid-target").is_err());
     assert!(!path.exists());
-    for version in [18, 19, 20, 22] {
+    for version in [18, 19, 20, 21] {
         let db = Connection::open(&path).unwrap();
         db.execute_batch("CREATE TABLE IF NOT EXISTS marker(value TEXT);")
             .unwrap();
@@ -496,7 +496,7 @@ fn migration_rejects_unsupported_source_without_connecting_or_rewriting() {
         assert!(
             Engine::migrate_sqlite(&path, "invalid-target")
                 .unwrap_err()
-                .contains("v21")
+                .contains("v22")
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
@@ -824,4 +824,244 @@ fn postgres_pagination_and_incremental_unread_match_sql_oracle() {
     let snapshot = e.snapshot("bob").unwrap();
     assert!(!snapshot.rooms.is_empty());
     drop(e);
+}
+
+#[test]
+fn sqlite_v21_migration_repairs_keys_merges_cursors_and_installs_unique_index() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("chat.sqlite");
+    let before_messages;
+    let self_id;
+    {
+        let mut engine = Engine::open(&path).unwrap();
+        for name in ["alice", "bob"] {
+            engine.provision(name, "hash".into(), false, false).unwrap();
+        }
+        engine
+            .execute(Some("alice"), Some("@direct:alice"), "/tell alice note")
+            .unwrap();
+        engine
+            .execute(Some("alice"), Some("@direct:bob"), "/tell bob hello")
+            .unwrap();
+        self_id = engine.data.private["alice:alice"].id.clone();
+        let bob_id = engine.data.users["bob"].id.clone();
+        before_messages = engine
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row::<i64, _, _>("SELECT count(*) FROM messages", [], |row| row.get(0))
+            .unwrap();
+
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("DROP INDEX entities_id").unwrap();
+        let duplicate = format!(r#"{{"id":"{self_id}","messages":[],"revision":0}}"#);
+        db.execute(
+            "INSERT INTO entities(kind,key,json,revision) VALUES('private','alice:old',?1,31)",
+            params![duplicate],
+        )
+        .unwrap();
+        let bob_self = format!(r#"{{"id":"{bob_id}:{bob_id}","messages":[],"revision":0}}"#);
+        db.execute(
+            "INSERT INTO entities(kind,key,json,revision) VALUES('private','bob:old',?1,5)",
+            params![bob_self],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO read_positions(username,conversation,sequence) VALUES('alice','dm:alice:alice',10)",
+            [(); 0],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO read_positions(username,conversation,sequence) VALUES('alice','dm:alice:old',5)",
+            [(); 0],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO read_positions(username,conversation,sequence) VALUES('bob','dm:bob:old',7)",
+            [(); 0],
+        )
+        .unwrap();
+        db.execute_batch(
+            "CREATE INDEX entities_id ON entities(json_extract(json,'$.id')) \
+             WHERE kind IN ('room','private'); PRAGMA user_version=21;",
+        )
+        .unwrap();
+    }
+
+    let untouched = Connection::open(&path).unwrap();
+    assert_eq!(
+        untouched
+            .query_row::<u32, _, _>("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap(),
+        21
+    );
+    assert_eq!(
+        untouched
+            .query_row::<i64, _, _>("SELECT count(*) FROM entities", [], |row| row.get(0))
+            .unwrap(),
+        6
+    );
+    drop(untouched);
+
+    let startup_directory = tempfile::tempdir().unwrap();
+    let startup_path = startup_directory.path().join("chat.sqlite");
+    std::fs::copy(&path, &startup_path).unwrap();
+    let upgraded = Engine::open(&startup_path).unwrap();
+    assert_eq!(upgraded.data.private["alice:alice"].id, self_id);
+    assert_eq!(upgraded.data.private["alice:alice"].revision, 32);
+    assert_eq!(upgraded.data.private["bob:bob"].revision, 5);
+    assert!(upgraded.unreads("alice").is_ok());
+    drop(upgraded);
+    assert!(
+        crate::engine::migrate_sqlite_schema(startup_directory.path())
+            .unwrap()
+            .already_current
+    );
+
+    let report = crate::engine::migrate_sqlite_schema(directory.path()).unwrap();
+    assert_eq!(report.from, 21);
+    assert_eq!(report.to, 22);
+    assert!(!report.already_current);
+    assert_eq!(report.duplicate_entities_removed, 1);
+    assert_eq!(report.private_keys_repaired, 1);
+    assert_eq!(report.cursors_merged, 2);
+
+    let engine = Engine::open(&path).unwrap();
+    assert!(engine.data.private.contains_key("alice:alice"));
+    assert!(engine.data.private.contains_key("bob:bob"));
+    assert!(!engine.data.private.contains_key("alice:old"));
+    assert!(!engine.data.private.contains_key("bob:old"));
+    assert_eq!(engine.data.private["alice:alice"].id, self_id);
+    assert_eq!(engine.data.private["alice:alice"].revision, 32);
+    assert_eq!(engine.data.private["bob:bob"].revision, 5);
+    assert_eq!(engine.store.read_positions["alice"]["dm:alice:alice"], 10);
+    assert_eq!(engine.store.read_positions["bob"]["dm:bob:bob"], 7);
+    assert!(engine.unreads("alice").is_ok());
+    assert!(engine.unreads("bob").is_ok());
+    let db = engine.store.db.lock().unwrap();
+    assert_eq!(
+        db.query_row::<i64, _, _>("SELECT count(*) FROM messages", [], |row| row.get(0))
+            .unwrap(),
+        before_messages
+    );
+    assert_eq!(
+        db.query_row::<i64, _, _>(
+            "SELECT count(*) FROM pragma_index_list('entities') \
+             WHERE name='entities_id' AND \"unique\"=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap(),
+        1
+    );
+    assert!(
+        db.execute(
+            "INSERT INTO entities(kind,key,json,revision) VALUES('private','alice:again',?1,0)",
+            params![format!(
+                r#"{{"id":"{self_id}","messages":[],"revision":0}}"#
+            )],
+        )
+        .is_err()
+    );
+    drop(db);
+    let error = crate::engine::migrate_sqlite_schema(directory.path()).unwrap_err();
+    assert!(error.to_string().contains("already using"), "{error}");
+    drop(engine);
+
+    let current = crate::engine::migrate_sqlite_schema(directory.path()).unwrap();
+    assert!(current.already_current);
+    assert_eq!(current.from, 22);
+    assert_eq!(current.to, 22);
+}
+
+#[test]
+fn sqlite_v22_rejects_an_index_with_the_wrong_expression_or_predicate() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("chat.sqlite");
+    drop(Engine::open(&path).unwrap());
+    for sql in [
+        "CREATE UNIQUE INDEX entities_id ON entities(kind,key)",
+        "CREATE UNIQUE INDEX entities_id ON entities(json_extract(json,'$.id')) WHERE kind='room'",
+    ] {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("DROP INDEX entities_id").unwrap();
+        db.execute_batch(sql).unwrap();
+        drop(db);
+
+        let error = Engine::open(&path).map(|_| ()).unwrap_err();
+        assert!(error.to_string().contains("invalid entities_id"), "{error}");
+        let error = crate::engine::migrate_sqlite_schema(directory.path()).unwrap_err();
+        assert!(error.to_string().contains("invalid entities_id"), "{error}");
+    }
+}
+
+#[test]
+fn sqlite_v21_migration_rolls_back_if_it_cannot_advance_a_duplicate_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("chat.sqlite");
+    {
+        let mut engine = Engine::open(&path).unwrap();
+        engine
+            .provision("alice", "hash".into(), false, false)
+            .unwrap();
+        engine
+            .execute(Some("alice"), Some("@direct:alice"), "/tell alice note")
+            .unwrap();
+    }
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "DROP INDEX entities_id;
+         CREATE INDEX entities_id ON entities(json_extract(json,'$.id')) WHERE kind IN ('room','private');
+         INSERT INTO entities(kind,key,json,revision)
+            SELECT kind,'alice:old',json,9223372036854775807 FROM entities WHERE kind='private';
+         INSERT INTO read_positions VALUES('alice','dm:alice:old',1);
+         PRAGMA user_version=21;",
+    )
+    .unwrap();
+    drop(db);
+
+    let error = crate::engine::migrate_sqlite_schema(directory.path()).unwrap_err();
+    assert!(
+        error.to_string().contains("exhausted its revision"),
+        "{error}"
+    );
+    let error = Engine::open(&path).map(|_| ()).unwrap_err();
+    assert!(
+        error.to_string().contains("exhausted its revision"),
+        "{error}"
+    );
+    let db = Connection::open(&path).unwrap();
+    let state: (i64, i64, i64, i64) = db
+        .query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version),
+                    (SELECT count(*) FROM entities WHERE kind='private'),
+                    (SELECT count(*) FROM read_positions WHERE conversation='dm:alice:old'),
+                    (SELECT \"unique\" FROM pragma_index_list('entities') WHERE name='entities_id')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(state, (21, 2, 1, 0));
+}
+
+#[test]
+fn sqlite_migration_rejects_unsupported_versions_without_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("chat.sqlite");
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES ('old'); \
+             PRAGMA user_version=20;",
+        )
+        .unwrap();
+    }
+    let before = std::fs::read(&path).unwrap();
+    let error = crate::engine::migrate_sqlite_schema(directory.path()).unwrap_err();
+    assert!(
+        error.to_string().contains("Unsupported SQLite schema"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }

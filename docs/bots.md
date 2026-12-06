@@ -96,7 +96,7 @@ shows bot names, labels and kinds, then inserts the credential ID. These hints
 are filtered by the same account/credential grants and protected-su checks as
 revocation and refresh after issuance, rename and revocation.
 Deleting the bot removes all issuer and worker credentials and retry receipts.
-Credentials persist across restart in SQLite v21 and PostgreSQL v1.
+Credentials persist across restart in SQLite v22 and PostgreSQL v1.
 Never log credentials or message bodies.
 
 ## HTTP contract

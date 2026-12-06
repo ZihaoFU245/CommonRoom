@@ -6,6 +6,7 @@ pub(super) mod library;
 pub(super) mod media;
 pub(super) mod messages;
 pub(super) mod metadata;
+pub(super) mod migrate;
 pub(super) mod profile;
 pub(super) mod receipts;
 #[cfg(test)]

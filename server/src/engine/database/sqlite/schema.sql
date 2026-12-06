@@ -13,7 +13,6 @@ CREATE INDEX messages_id ON messages(json_extract(json,'$.id'),conversation);
 CREATE INDEX messages_author ON messages(conversation,json_extract(json,'$.from'),sequence);
 CREATE INDEX messages_time ON messages(conversation,json_extract(json,'$.time'));
 CREATE INDEX messages_sequence ON messages(sequence);
-CREATE INDEX entities_id ON entities(json_extract(json,'$.id')) WHERE kind IN ('room','private');
 
 CREATE TABLE message_accounts(name TEXT NOT NULL,conversation TEXT NOT NULL,sequence INTEGER NOT NULL,
  PRIMARY KEY(name,sequence,conversation), FOREIGN KEY(conversation,sequence) REFERENCES messages(conversation,sequence) ON DELETE CASCADE ON UPDATE CASCADE) WITHOUT ROWID;
@@ -60,4 +59,4 @@ CREATE TRIGGER retention_move AFTER UPDATE OF conversation,sequence ON messages 
 END;
 
 CREATE TABLE auth_events(sequence INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,client TEXT,username TEXT,outcome TEXT NOT NULL CHECK(outcome IN ('success','failure','logout')));
-PRAGMA user_version=21;
+PRAGMA user_version=22;

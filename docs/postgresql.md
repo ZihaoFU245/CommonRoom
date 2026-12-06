@@ -40,8 +40,8 @@ Startup initializes an empty schema transactionally; an existing application sch
 must match PostgreSQL schema v1. PostgreSQL is not deployed yet, so fixes are
 incorporated directly into v1, including statement-level deletion retention.
 There are no historical WIP upgrade paths; unsupported schema versions are
-rejected unchanged. SQLite startup requires v21 for existing databases.
-The offline transfer requires v21 and preserves issuer/worker credential metadata. See [Data](data.md#database-compatibility).
+rejected unchanged. SQLite upgrades v21 to v22 at startup. Run `chat migrate` before transferring a v21 source without starting SQLite.
+The offline transfer requires v22 and preserves issuer/worker credential metadata. See [Data](data.md#database-compatibility).
 The PostgreSQL representation has its own schema marker and indexed
 JSONB projections alongside the original JSON text; the two database files/formats
 are not interchangeable.
@@ -103,7 +103,7 @@ reset, account recreation or message renumbering.
 The command:
 
 1. Acquires the SQLite server's ownership lock and opens the source read-only at
-   HEAD SQLite v21. It checks integrity, foreign keys and metadata before importing.
+   HEAD SQLite v22. It checks integrity, foreign keys and metadata before importing.
 2. Acquires PostgreSQL ownership and requires an empty target schema.
 3. Creates the PostgreSQL schema and streams base rows using binary `COPY` inside
    one transaction. It retains accounts/password hashes, sessions, policy, bots,
@@ -257,7 +257,7 @@ caches and broadcasts resynchronization. Failed reloads remain unavailable.
 This recovery does not clear unknown commit outcomes, ownership loss or poisoned
 engine locks; those conditions still require restart.
 
-Keep the offline transfer supported from HEAD SQLite to the current PostgreSQL
+Keep the offline transfer supported from HEAD SQLite v22 to the current PostgreSQL
 schema as PostgreSQL evolves. Source and target schema versions are independent;
 the transfer checks the SQLite HEAD version and initializes the current target
 schema without changing source bytes. Startup retention reconstruction uses a

@@ -16,5 +16,7 @@
 ## Upgrading from 0.4.2
 
 Deploy the server and web build together. Background sync and WebSocket delta
-formats changed. Existing SQLite v21 databases and account preferences carry
-forward.
+formats changed. Back up the SQLite data folder while the server is stopped.
+The new server upgrades v21 to v22 at startup and adds a unique conversation-ID
+index. Use `chat migrate` to apply the same upgrade without starting the server.
+Account preferences carry forward.

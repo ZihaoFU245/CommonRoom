@@ -11,6 +11,11 @@ Both commands work in debug and release builds. Builds from source archives
 without Git metadata show `unknown` for the commit. The UI and server report
 their own builds, so separately deployed artifacts may show different commits.
 
+Run `chat migrate [DATA_FOLDER]` with the server stopped to apply the SQLite
+upgrade without starting the server. It defaults to `CHAT_DATA`, then `data/`, takes
+the server folder lock, and is idempotent on the current schema. See
+[Data](data.md#offline-schema-migration) for the backup and upgrade steps.
+
 Type commands in the composer. `/help` lists commands permitted here; `/man user`,
 `/man room`, and `/man grant` explain syntax and authorization. Commands check both
 the selected context and the target. Output stays in this view and tab until reload.

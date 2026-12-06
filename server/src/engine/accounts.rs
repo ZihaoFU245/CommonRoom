@@ -155,9 +155,10 @@ impl Engine {
             ..Default::default()
         };
         for (key, chat) in &self.data.private {
-            if let Some(peer) = private_peer(key, name) {
+            let renamed = helpers::renamed_private_key(key, name, new_name);
+            if renamed != *key {
                 keys.private.insert(key.clone());
-                keys.private.insert(private_key(new_name, peer));
+                keys.private.insert(renamed);
             } else if affected.contains(&chat.id) {
                 keys.private.insert(key.clone());
             }
@@ -178,11 +179,7 @@ impl Engine {
         let mut conversations = BTreeMap::new();
         let old_private = std::mem::take(&mut self.data.private);
         for (key, chat) in old_private {
-            let new_key = if let Some(peer) = private_peer(&key, name) {
-                private_key(new_name, peer)
-            } else {
-                key.clone()
-            };
+            let new_key = helpers::renamed_private_key(&key, name, new_name);
             if new_key != key {
                 conversations.insert(format!("dm:{key}"), format!("dm:{new_key}"));
             }

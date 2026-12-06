@@ -2715,3 +2715,79 @@ fn private_edit_any_rolls_back_on_revision_write_failure() {
     assert_eq!(e.data.private["alice:bob"].revision, revision);
     assert!(e.changed_conversation.is_none());
 }
+
+#[test]
+fn self_rename_preserves_the_self_chat_and_one_entity() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.sqlite");
+    let conversation;
+    {
+        let mut e = Engine::open(&path).unwrap();
+        e.provision("bob", "hash".into(), false, false).unwrap();
+        e.execute(Some("bob"), Some("@direct:bob"), "/tell bob note")
+            .unwrap();
+        conversation = e.data.private["bob:bob"].id.clone();
+        e.execute(Some("bob"), None, "/rename robert").unwrap();
+        assert_eq!(e.data.private.len(), 1);
+        assert_eq!(e.data.private["robert:robert"].id, conversation);
+        e.execute(Some("robert"), Some("@direct:robert"), "/tell robert again")
+            .unwrap();
+        assert_eq!(
+            e.data
+                .private
+                .values()
+                .filter(|chat| chat.id == conversation)
+                .count(),
+            1
+        );
+        let rows: i64 = e
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM entities WHERE kind='private' AND json_extract(json,'$.id')=?1",
+                [&conversation],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 1);
+        assert!(e.unreads("robert").is_ok());
+        // A second rename, as in the production sequence, must move the same
+        // key again without leaving an intermediate `old:new` entity behind.
+        e.execute(Some("robert"), None, "/rename sam").unwrap();
+        assert_eq!(e.data.private.len(), 1);
+        assert_eq!(e.data.private["sam:sam"].id, conversation);
+        e.execute(Some("sam"), Some("@direct:sam"), "/tell sam third")
+            .unwrap();
+        assert_eq!(
+            e.data
+                .private
+                .values()
+                .filter(|chat| chat.id == conversation)
+                .count(),
+            1
+        );
+        assert!(e.unreads("sam").is_ok());
+    }
+    let e = Engine::open(&path).unwrap();
+    assert_eq!(e.data.private.len(), 1);
+    assert_eq!(e.data.private["sam:sam"].id, conversation);
+}
+
+#[test]
+fn unique_conversation_index_allows_renames_to_earlier_names() {
+    let mut e = fixture();
+    e.execute(Some("alice"), Some("@direct:alice"), "/tell alice note")
+        .unwrap();
+    let private_id = e.data.private["alice:alice"].id.clone();
+    let room_id = e.data.rooms["team"].id.clone();
+    e.execute(Some("alice"), None, "/rename aaron").unwrap();
+    assert_eq!(e.data.private["aaron:aaron"].id, private_id);
+    assert!(!e.data.private.contains_key("alice:alice"));
+    e.execute(Some("aaron"), None, "/rename room team aaa")
+        .unwrap();
+    assert_eq!(e.data.rooms["aaa"].id, room_id);
+    assert!(!e.data.rooms.contains_key("team"));
+    assert!(e.unreads("aaron").is_ok());
+}
