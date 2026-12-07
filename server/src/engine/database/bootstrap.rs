@@ -5,15 +5,6 @@ use sqlx::Connection as _;
 pub(crate) const SQLITE_SCHEMA_VERSION: u32 = 22;
 pub(crate) const POSTGRES_SCHEMA_VERSION: u32 = 1;
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct SqliteMigrationReport {
-    pub(crate) from: u32,
-    pub(crate) to: u32,
-    pub(crate) already_current: bool,
-    pub(crate) private_keys_repaired: usize,
-    pub(crate) duplicate_entities_removed: usize,
-    pub(crate) cursors_merged: usize,
-}
 pub(crate) const POSTGRES_SCHEMA: &str = include_str!("postgres/schema.sql");
 
 impl Connection {
@@ -27,12 +18,10 @@ impl Connection {
         };
         self.checked(result)
     }
-    pub(crate) fn migrate_sqlite(&self) -> Result<SqliteMigrationReport> {
+    pub(super) fn require_current_schema(&self) -> Result<()> {
         let result = match &mut *self.backend.borrow_mut() {
-            Backend::Sqlite(db) => runtime::run(sqlite::migrate::migrate(db)),
-            Backend::Postgres(_) => {
-                Err(Error::Conversion("SQLite schema migration requires SQLite"))
-            }
+            Backend::Sqlite(db) => runtime::run(sqlite::bootstrap::require_current(db)),
+            Backend::Postgres(db) => runtime::run(postgres::bootstrap::require_current(db)),
             Backend::Closed => Err(Error::RestartRequired),
         };
         self.checked(result)

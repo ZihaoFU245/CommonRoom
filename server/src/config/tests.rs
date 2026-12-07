@@ -188,9 +188,10 @@ fn database_selection_defaults_legacy_configs_and_rejects_secrets_without_rewrit
     assert!(!path.exists());
     std::fs::write(&path, r#"{"max_messages":42}"#).unwrap();
     let before = std::fs::read(&path).unwrap();
-    let selected = Config::read_database(dir.path()).unwrap();
+    let prepared = Config::prepare_startup(dir.path(), Default::default()).unwrap();
+    assert_eq!(prepared.config.database.backend, DatabaseBackend::Sqlite);
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    let config = Config::load_for_database(dir.path(), &selected).unwrap();
+    let config = prepared.persist(dir.path()).unwrap();
     assert_eq!(config.max_messages, 42);
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["database"], serde_json::json!({"backend":"sqlite"}));
@@ -212,15 +213,14 @@ fn database_selection_defaults_legacy_configs_and_rejects_secrets_without_rewrit
 #[test]
 fn database_selection_change_during_startup_is_rejected_before_saving() {
     let dir = tempfile::tempdir().unwrap();
-    let selected = Config::read_database(dir.path()).unwrap();
+    let prepared = Config::prepare_startup(dir.path(), Default::default()).unwrap();
     let raw = r#"{"database":{"backend":"postgres"}}"#;
     let path = dir.path().join("config.json");
     std::fs::write(&path, raw).unwrap();
-    assert!(Config::load_for_database(dir.path(), &selected).is_err());
+    assert!(prepared.persist(dir.path()).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
-    let selected = Config::read_database(dir.path()).unwrap();
-    assert_eq!(selected.backend, DatabaseBackend::Postgres);
-    let config = Config::load_for_database(dir.path(), &selected).unwrap();
+    let config = Config::load(dir.path()).unwrap();
+    assert_eq!(config.database.backend, DatabaseBackend::Postgres);
     let display: serde_json::Value = serde_json::from_str(&config.display().unwrap()).unwrap();
     assert_eq!(
         display["database"],

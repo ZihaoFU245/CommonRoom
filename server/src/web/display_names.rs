@@ -227,7 +227,7 @@ mod tests {
             StatusCode::OK
         );
         let before = app.engine_read().unwrap().data.clone();
-        let db = crate::engine::database::Connection::open(&path).unwrap();
+        let db = crate::engine::database_test::Connection::open(&path).unwrap();
         db.execute_batch("CREATE TRIGGER reject_displayname BEFORE UPDATE ON entities WHEN OLD.kind='account' BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
         assert_eq!(
             set(&app, "bob", json!("Failed"), None).await.0,

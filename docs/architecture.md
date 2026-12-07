@@ -6,7 +6,9 @@ never changes the selected backend by itself. Startup reads selection without
 saving, acquires ownership, then normalizes configuration after rechecking that
 the selection has not changed.
 `engine/database/` owns SQLx sessions, native pools, typed operations, transaction
-scopes, lossless JSON projections, backend schemas and offline transfer mechanics.
+scopes, lossless JSON projections, backend schemas and offline transfer mechanics. The engine exposes
+typed requests and results to the transport. Raw connections and SQL helpers are
+private to the engine in production. Integration fixtures use test-only access.
 Each backend has independent SQL for messages, cursors, metadata, media, receipts
 and history. SQLx owns prepared-statement caches. SQLite has one writer lease;
 PostgreSQL has up to eight write leases and a separate ownership session.
@@ -252,7 +254,7 @@ HTTP snapshots return 503 and browser sockets send an error frame before closing
 
 This layout scales feature development by putting each change in its owning module. Preserve the single state owner and add modules when a responsibility becomes distinct. Extra crates, generic repositories, or a global frontend state framework are not required to add ordinary features.
 
-`max_messages` is a disk retention limit per room/private pair (default 1,000), independent of cache capacity. Raising retention does not raise cache budgets. Startup loads entities, policy, sessions and read cursors, not retained message bodies. SQLite initializes new databases as v22 and upgrades v21 during startup. The same upgrade can run offline with `chat migrate`. The `entities_id` index is unique across room/private conversation ids. Unpublished PostgreSQL uses its independent v1 schema and has no historical WIP upgrade path. HEAD SQLite v22 always transfers read-only into current PostgreSQL. Deletion retention aggregates once per statement/conversation. Unsupported schema markers are rejected unchanged.
+`max_messages` is a disk retention limit per room/private pair (default 1,000), independent of cache capacity. Raising retention does not raise cache budgets. Startup loads entities, policy, sessions and read cursors, not retained message bodies. SQLite initializes new databases as v22. `chatd migrate` reports that the schema is current for v22. The `entities_id` index is unique across room/private conversation ids. Unpublished PostgreSQL uses its independent v1 schema and has no historical WIP upgrade path. HEAD SQLite v22 always transfers read-only into current PostgreSQL. Deletion retention aggregates once per statement/conversation. Unsupported schema markers are rejected unchanged.
 
 The server creates cache pages lazily: at most 1,000 cached message entries per conversation, 256 pages, and default global budgets of 10,000 entries and 32 MiB of conservative payload accounting. `server.cache` tunes history bytes/messages/pages/per-conversation limits, unread entries and serialized snapshot limits at startup. These are cache budgets, not a promise about total process RSS; response copies, SQLite caches, metadata and temporary maintenance work also use memory. Unread results have a separate bounded 4,096-entry revision/cursor cache. Both caches use four conversation-hashed mutex shards; each shard receives one quarter of the global message, byte, page and unread-entry budgets. One hot shard cannot borrow another shard’s allowance. Recovery retains configured limits. Grant-authorized `/system configs` shows configuration and `/system metrics` shows lifetime cache counters, hit rates, shard occupancy and pool acquisition statistics as Markdown. Metrics use existing cache locks/counters without periodic profiling or logging; see [Cache metrics](cache.md).
 

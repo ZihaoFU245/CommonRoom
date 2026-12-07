@@ -420,29 +420,32 @@ impl Config {
                 .iter()
                 .any(|allowed| allowed == "*" || allowed == origin)
     }
-    /// Read backend selection without normalizing or writing configuration. The
-    /// selected database/folder owner must be acquired before settings are saved.
-    pub fn read_database(data: &std::path::Path) -> Result<DatabaseConfig, String> {
-        match std::fs::read(data.join("config.json")) {
-            Ok(bytes) => Self::parse(&bytes)
-                .and_then(|config| {
-                    config.database.validate()?;
-                    config.server.validate()?;
-                    Ok(config.database)
-                })
-                .map_err(|error| format!("Invalid data/config.json: {error}")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(DatabaseConfig::default())
-            }
-            Err(error) => Err(error.to_string()),
-        }
+    pub(crate) fn read_database(data: &std::path::Path) -> Result<DatabaseConfig, String> {
+        let (_, config) = Self::read_saved(data)?;
+        config.database.validate()?;
+        config.server.validate()?;
+        Ok(config.database)
     }
 
-    pub fn load_for_database(
+    fn read_saved(data: &std::path::Path) -> Result<(Option<Vec<u8>>, Self), String> {
+        let raw = read_config_file(&data.join("config.json"))?;
+        let config = raw
+            .as_deref()
+            .map(Self::parse)
+            .transpose()
+            .map_err(|error| format!("Invalid data/config.json: {error}"))?
+            .unwrap_or_default();
+        Ok((raw, config))
+    }
+
+    pub(crate) fn prepare_startup(
         data: &std::path::Path,
-        selected: &DatabaseConfig,
-    ) -> Result<Self, String> {
-        Self::load_inner(data, Some(selected))
+        overrides: StartupOverrides,
+    ) -> Result<PreparedConfig, String> {
+        let (raw, mut config) = Self::read_saved(data)?;
+        config.apply_overrides(overrides)?;
+        config.validate()?;
+        Ok(PreparedConfig { raw, config })
     }
 
     pub(crate) fn client_metrics_sample_percent(&self) -> u8 {
@@ -459,76 +462,50 @@ impl Config {
     }
     #[cfg(test)]
     pub fn load(data: &std::path::Path) -> Result<Self, String> {
-        Self::load_inner(data, None)
+        Self::prepare_startup(data, Default::default())?.persist(data)
     }
 
-    fn load_inner(
-        data: &std::path::Path,
-        selected: Option<&DatabaseConfig>,
-    ) -> Result<Self, String> {
-        let path = data.join("config.json");
-        let raw = match std::fs::read(&path) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.to_string()),
-        };
-        let saved = raw
-            .as_deref()
-            .map(Self::parse)
-            .transpose()
-            .map_err(|error| format!("Invalid data/config.json: {error}"))?;
-        let mut config = saved.unwrap_or_default();
-        if selected.is_some_and(|selected| *selected != config.database) {
-            return Err(
-                "Database settings changed during startup; restart to use the new selection."
-                    .into(),
-            );
-        }
-        config.apply_environment()?;
-        config.validate()?;
-        let normalized = serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?;
-        // Preserve operator formatting and mtime when normalization changes no values.
-        let unchanged = raw.as_ref().is_some_and(|bytes| {
-            serde_json::from_slice::<serde_json::Value>(bytes).ok()
-                == serde_json::from_slice::<serde_json::Value>(&normalized).ok()
-        });
-        if !unchanged {
-            persist_config(data, &path, &normalized)?;
-        }
-        Ok(config)
-    }
-
-    fn apply_environment(&mut self) -> Result<(), String> {
+    fn apply_overrides(&mut self, overrides: StartupOverrides) -> Result<(), String> {
         let saved_production = self.production;
         self.production = !cfg!(debug_assertions)
+            || overrides.production
             || std::env::var("CHAT_PRODUCTION").as_deref() == Ok("1")
             || saved_production;
-        if self.production {
-            match std::env::var("CHAT_ORIGIN") {
-                Ok(origin) => self.origins = vec![origin],
-                Err(_) if saved_production => {}
-                Err(_) => {
-                    return Err(
-                        "First production start requires CHAT_ORIGIN=https://your-host".into(),
-                    );
-                }
-            }
+        if let Some(origin) = overrides
+            .origin
+            .or_else(|| std::env::var("CHAT_ORIGIN").ok())
+        {
+            self.origins = vec![origin];
+        } else if self.production && !saved_production {
+            return Err(
+                "First production start requires --origin or CHAT_ORIGIN=https://your-host".into(),
+            );
         }
-        match std::env::var("CHAT_DIRECT_BOT_HTTP") {
+        match overrides
+            .direct_bot_http
+            .map_or_else(|| std::env::var("CHAT_DIRECT_BOT_HTTP"), Ok)
+        {
             Ok(value) if value == "1" => self.direct_bot_http = true,
             Ok(value) if value == "0" => self.direct_bot_http = false,
-            Ok(_) => return Err("CHAT_DIRECT_BOT_HTTP must be 0 or 1.".into()),
+            Ok(_) => {
+                return Err(
+                    "Direct bot HTTP must be 0 or 1 (--direct-bot-http or CHAT_DIRECT_BOT_HTTP)."
+                        .into(),
+                );
+            }
             Err(std::env::VarError::NotPresent) => {}
             Err(_) => return Err("Invalid CHAT_DIRECT_BOT_HTTP.".into()),
         }
-        let base_url = std::env::var("CHAT_BASE_URL");
+        let base_url = overrides
+            .base_url
+            .or_else(|| std::env::var("CHAT_BASE_URL").ok());
         self.base_url = normalize_base_url(base_url.as_deref().unwrap_or(&self.base_url))?;
-        if let Ok(value) = std::env::var("CHAT_TRUST") {
-            self.trust = value
-                .parse()
-                .map_err(|_| "CHAT_TRUST must be a single IP address.")?;
+        if let Some(value) = overrides.trust.or_else(|| std::env::var("CHAT_TRUST").ok()) {
+            self.trust = value.parse().map_err(
+                |_| "Trusted proxy must be a single IP address (--trust or CHAT_TRUST).",
+            )?;
         }
-        if let Ok(value) = std::env::var("CHAT_BIND") {
+        if let Some(value) = overrides.bind.or_else(|| std::env::var("CHAT_BIND").ok()) {
             self.bind = value;
         }
         Ok(())
@@ -579,6 +556,53 @@ fn valid_origin(origin: &str, production: bool) -> bool {
         && uri.path_and_query().is_none_or(|p| p.as_str() == "/")
         && !origin.ends_with('/')
 }
+#[derive(Default)]
+pub(crate) struct StartupOverrides {
+    pub(crate) bind: Option<String>,
+    pub(crate) origin: Option<String>,
+    pub(crate) base_url: Option<String>,
+    pub(crate) trust: Option<String>,
+    pub(crate) direct_bot_http: Option<String>,
+    pub(crate) production: bool,
+}
+
+pub(crate) struct PreparedConfig {
+    raw: Option<Vec<u8>>,
+    pub(crate) config: Config,
+}
+
+impl PreparedConfig {
+    pub(crate) fn persist(self, data: &std::path::Path) -> Result<Config, String> {
+        let path = data.join("config.json");
+        if read_config_file(&path)? != self.raw {
+            return Err(
+                "Configuration changed during startup; restart to use the new settings.".into(),
+            );
+        }
+        let normalized = serde_json::to_value(&self.config).map_err(|error| error.to_string())?;
+        let unchanged = self.raw.as_deref().is_some_and(|bytes| {
+            serde_json::from_slice::<serde_json::Value>(bytes)
+                .ok()
+                .as_ref()
+                == Some(&normalized)
+        });
+        if !unchanged {
+            let bytes =
+                serde_json::to_vec_pretty(&self.config).map_err(|error| error.to_string())?;
+            persist_config(data, &path, &bytes)?;
+        }
+        Ok(self.config)
+    }
+}
+
+fn read_config_file(path: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 fn persist_config(
     data: &std::path::Path,
     path: &std::path::Path,

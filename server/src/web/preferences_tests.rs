@@ -141,7 +141,7 @@ async fn preferences_failed_commit_rolls_back_and_does_not_consume_metadata_allo
     assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
     let before = app.engine_read().unwrap().data.clone();
     let mut notices = app.changes.subscribe();
-    let db = crate::engine::database::Connection::open(&path).unwrap();
+    let db = crate::engine::database_test::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TRIGGER reject_preferences BEFORE UPDATE ON entities WHEN OLD.kind='account' BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
     assert_eq!(
         write(&app, "bob", json!({"theme":"light"}), false).await.0,
@@ -539,7 +539,7 @@ async fn contact_pins_create_empty_chats_atomically_including_self_and_survive_r
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chat.db");
     let app = app(Engine::open(&path).unwrap());
-    let db = crate::engine::database::Connection::open(&path).unwrap();
+    let db = crate::engine::database_test::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TRIGGER reject_contact_pin BEFORE UPDATE ON entities WHEN OLD.kind='account' BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
     let input = json!({"values":{},"pin_contact":"alice"});
     let before = app.engine_read().unwrap().data.clone();

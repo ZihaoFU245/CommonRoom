@@ -77,7 +77,7 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
-if [ ! -x target/debug/chat ] || [ ! -f web/dist-debug/index.html ]; then
+if [ ! -x target/debug/chatd ] || [ ! -f web/dist-debug/index.html ]; then
     echo 'Run ./auto/build.sh debug first.' >&2
     exit 1
 fi
@@ -145,7 +145,7 @@ if [ "$with_s3" = true ]; then
     export CHAT_S3_ACCESS_KEY="${RUSTFS_ACCESS_KEY:-crm}"
     export CHAT_S3_SECRET_KEY="${RUSTFS_SECRET_KEY:-dev-pass}"
     unset CHAT_S3_SESSION_TOKEN
-    CHAT_DEBUG_ORIGIN="$ui_origin" ./target/debug/chat --setup-local-s3 </dev/null
+    CHAT_DEBUG_ORIGIN="$ui_origin" ./target/debug/chatd --setup-local-s3 </dev/null
 else
     unset CHAT_S3_ENDPOINT CHAT_S3_PUBLIC_ENDPOINT CHAT_S3_BUCKET CHAT_S3_REGION \
         CHAT_S3_PATH_STYLE CHAT_S3_ACCESS_KEY CHAT_S3_SECRET_KEY CHAT_S3_SESSION_TOKEN
@@ -158,7 +158,7 @@ CHAT_DEBUG_ORIGIN="$ui_origin" __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS="$network_
     --host "$ui_host" --port 5173 --strictPort </dev/null 3<&- &
 ui_pid=$!
 CHAT_VAPID_PRIVATE_KEY="$debug_vapid_key" CHAT_VAPID_SUBJECT="$debug_vapid_subject" \
-    ./target/debug/chat <&3 3<&- &
+    ./target/debug/chatd <&3 3<&- &
 server_pid=$!
 exec 3<&-
 printf 'Debug UI: %s | database: %s | S3: %s\n' "$ui_origin" "$backend" "$with_s3"

@@ -35,7 +35,7 @@ A release consists of two artifacts:
 
 | Artifact | Contains | Installed as |
 | --- | --- | --- |
-| `chat` | Rust server binary | `/srv/commonroom/chat` |
+| `chatd` | Rust server binary | `/srv/commonroom/chatd` |
 | `ui.tar.xz` | `web/dist/` | `/srv/commonroom/dist/` |
 
 Build both from the repository:
@@ -45,12 +45,12 @@ rtk pnpm --dir web install
 rtk proxy ./auto/check.sh
 rtk pnpm --dir web build
 rtk cargo build --release
-rtk proxy cp target/release/chat ./chat
+rtk proxy cp target/release/chatd ./chatd
 rtk proxy tar -cJf ui.tar.xz -C web dist
 ```
 
 `rtk proxy ./auto/build.sh` is the one-shot release build: it installs dependencies and
-produces `./chat` and `./ui.tar.xz`. It skips source checks and tests, so run
+produces `./chatd` and `./ui.tar.xz`. It skips source checks and tests, so run
 `auto/check.sh` separately. On first use it generates missing lockfiles; later builds
 use frozen/locked dependencies.
 
@@ -60,7 +60,7 @@ To build only the server, without Node or web assets:
 rtk cargo build --release --locked
 ```
 
-Debug builds (`rtk proxy ./auto/build.sh debug`) produce `target/debug/chat` and
+Debug builds (`rtk proxy ./auto/build.sh debug`) produce `target/debug/chatd` and
 `web/dist-debug/`. `rtk proxy ./auto/debug.sh` serves the Vite preview on
 `127.0.0.1:5173`, proxies `/api` and `/ws` to `127.0.0.1:3000`, and stops both
 processes together. For LAN/Tailscale device debugging, use `--network HOST`; see
@@ -92,7 +92,7 @@ Resulting layout:
 
 ```text
 /srv/commonroom/
-  chat
+  chatd
   dist/
   data/          # created on first start
 ```
@@ -101,11 +101,17 @@ The first production start must configure allowed browser origins, because relea
 builds enforce HTTPS and origin checks:
 
 ```sh
-CHAT_ORIGIN=https://chat.example.com ./chat
+./chatd --origin https://chat.example.com
 ```
 
-Later starts need no variables: `./chat`. `CHAT_ORIGIN` must be an HTTPS origin with no
+Later starts need no variables: `./chatd`. `CHAT_ORIGIN` must be an HTTPS origin with no
 path or trailing slash, or `*` to allow all HTTPS web clients.
+
+Run `./chatd --help` for startup flags. Flags take precedence over their
+environment equivalents, then saved configuration and defaults. Startup
+persists effective server settings in `config.json`. Configuration that fails
+validation is rejected before the server opens the database. Provide PostgreSQL
+and object-storage credentials through the environment.
 
 The listener defaults to `127.0.0.1:3000` and serves only `/api/` and `/ws`. Data lives
 in `./data` unless `CHAT_DATA` says otherwise. The directory is created on first start,
@@ -119,7 +125,7 @@ forwarded-header checks). Reusing an existing development data folder therefore 
 Logs go to stdout. To keep the interactive console while logging to a file:
 
 ```sh
-./chat > chat.log 2>&1
+./chatd > chat.log 2>&1
 ```
 
 Closing stdin leaves the web server running. `Ctrl+C` or `SIGTERM` stops it gracefully
@@ -243,7 +249,7 @@ User=chat
 Group=chat
 WorkingDirectory=/srv/commonroom
 EnvironmentFile=/etc/chat.env
-ExecStart=/srv/commonroom/chat
+ExecStart=/srv/commonroom/chatd
 Restart=on-failure
 RestartSec=2
 
@@ -909,23 +915,12 @@ in [Bots](bots.md).
 
 ## Upgrades and backups
 
-The new binary upgrades SQLite v21 data to v22 at startup while it holds
-`chat.lock`, before it opens a listener. Stop the existing service and back up
-the whole data folder before installing the new binary:
+Stop the service and back up the data folder before replacing the binary. Update
+the service unit to point to `/srv/commonroom/chatd` and reload the systemd units
+if the installed executable was previously named `chat`.
 
-```sh
-systemctl stop chatd
-cp -a /srv/commonroom/data /srv/commonroom/data.pre-v22
-```
-
-Start the service with `systemctl start chatd` after installing the new binary.
-To upgrade separately, run `./chat migrate /srv/commonroom/data` with the new
-binary before starting the service. It takes the same lock and verifies already
-migrated v22 databases. Both paths repair stale private-chat keys, merge read
-cursors, and install the unique conversation-ID index in one transaction. A
-failure inside that transaction rolls back and leaves v21 readable by the
-previous binary. To roll back after a successful upgrade, stop the service,
-restore the backup, and restart with the old binary.
+The server opens SQLite v22. To verify the schema or check stored data before
+starting the service, use the commands in [Data](data.md#database-maintenance).
 
 Exchange issuer tokens for expiring workers before making operational bot calls. Unpublished
 PostgreSQL initializes its current v1 schema, including statement-level deletion

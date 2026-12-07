@@ -88,7 +88,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
     async fn postgres_global_count_does_not_lock_sends_and_retries_changed_empty_targets() {
-        let fixture = crate::engine::database::tests::PostgresFixture::new();
+        let fixture = crate::engine::database_test::PostgresFixture::new();
         let mut app = crate::web::media::tests::app(Engine::open_postgres(&fixture.url).unwrap());
         app.io_jobs = Arc::new(tokio::sync::Semaphore::new(8));
         {
@@ -103,7 +103,8 @@ mod tests {
                 .execute(Some("alice"), Some("one"), "original")
                 .unwrap();
         }
-        let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+        let blocker =
+            crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
         let hold = blocker.unchecked_transaction().unwrap();
         hold.execute_batch("LOCK TABLE message_media IN ACCESS EXCLUSIVE MODE")
             .unwrap();
@@ -130,7 +131,8 @@ mod tests {
                 .await
             }
         });
-        let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+        let inspect =
+            crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         loop {
             let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT targets.value,count%')",[],|r|r.get(0)).unwrap();

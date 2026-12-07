@@ -53,7 +53,7 @@ pub(crate) fn render_changes(
     context: &Context,
     changes: &[Change],
 ) -> Result<(String, Vec<Utf8Bytes>), Error> {
-    crate::engine::database::block_on_storage(render_with_interests_async(
+    crate::engine::database_test::block_on_storage(render_with_interests_async(
         app,
         context,
         changes,

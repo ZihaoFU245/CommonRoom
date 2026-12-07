@@ -170,7 +170,7 @@ async fn failed_authoritative_reload_remains_unavailable() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_committed_publication_mismatch_recovers_authoritative_metadata() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     recovery_contract(Engine::open_postgres(&fixture.url).unwrap(), false).await;
 }
 async fn recovery_contract(engine: Engine, corrupt_database: bool) {

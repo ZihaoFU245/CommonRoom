@@ -3,7 +3,7 @@ use super::*;
 use crate::web::media::tests::app;
 
 fn reject_identity(
-    db: &crate::engine::database::Connection,
+    db: &crate::engine::database_test::Connection,
     postgres: bool,
     rename: bool,
     reject: bool,
@@ -18,7 +18,7 @@ fn reject_identity(
         (false, _, false) => "DROP TRIGGER reject_identity;",
     }).unwrap();
 }
-async fn contract(mut app: App, db: crate::engine::database::Connection, postgres: bool) {
+async fn contract(mut app: App, db: crate::engine::database_test::Connection, postgres: bool) {
     app.io_jobs = Arc::new(tokio::sync::Semaphore::new(64));
     let (account, direct_id, media_id, sequence) = {
         let mut engine = app.engine().unwrap();
@@ -259,7 +259,7 @@ async fn native_account_identity_changes_keep_history_cursors_and_sessions_atomi
     let path = directory.path().join("chat.sqlite");
     contract(
         app(Engine::open(&path).unwrap()),
-        crate::engine::database::Connection::open(&path).unwrap(),
+        crate::engine::database_test::Connection::open(&path).unwrap(),
         false,
     )
     .await;
@@ -272,10 +272,10 @@ async fn native_account_identity_changes_keep_history_cursors_and_sessions_atomi
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_native_account_identity_changes_keep_history_cursors_and_sessions_atomic() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     contract(
         app(Engine::open_postgres(&fixture.url).unwrap()),
-        crate::engine::database::Connection::postgres(&fixture.url, false).unwrap(),
+        crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap(),
         true,
     )
     .await;
@@ -290,7 +290,7 @@ async fn postgres_native_account_identity_changes_keep_history_cursors_and_sessi
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_cancelled_identity_operations_release_engine_and_order_replacement() {
     for rename in [true, false] {
-        let fixture = crate::engine::database::tests::PostgresFixture::new();
+        let fixture = crate::engine::database_test::PostgresFixture::new();
         let mut app = app(Engine::open_postgres(&fixture.url).unwrap());
         app.io_jobs = Arc::new(tokio::sync::Semaphore::new(64));
         let account = {
@@ -305,7 +305,8 @@ async fn postgres_cancelled_identity_operations_release_engine_and_order_replace
             engine.mark_read("bob", "shared", sequence).unwrap();
             engine.account_id("bob").unwrap().to_owned()
         };
-        let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+        let blocker =
+            crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
         let hold = blocker.unchecked_transaction().unwrap();
         if rename {
             hold.execute_batch("LOCK TABLE message_accounts IN ACCESS EXCLUSIVE MODE")
@@ -335,7 +336,8 @@ async fn postgres_cancelled_identity_operations_release_engine_and_order_replace
                 .await
             }
         });
-        let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+        let inspect =
+            crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
         loop {
             let waiting: bool = inspect.query_row(if rename {

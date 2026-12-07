@@ -30,7 +30,7 @@ pub(super) async fn command(
         reply
     })
 }
-async fn contract(mut app: App, db: crate::engine::database::Connection, postgres: bool) {
+async fn contract(mut app: App, db: crate::engine::database_test::Connection, postgres: bool) {
     app.io_jobs = Arc::new(tokio::sync::Semaphore::new(64));
     app.engine()
         .unwrap()
@@ -456,7 +456,7 @@ async fn native_metadata_commands_commit_atomically_and_preserve_lifecycle() {
     let path = directory.path().join("chat.sqlite");
     contract(
         app(Engine::open(&path).unwrap()),
-        crate::engine::database::Connection::open(&path).unwrap(),
+        crate::engine::database_test::Connection::open(&path).unwrap(),
         false,
     )
     .await;
@@ -469,10 +469,10 @@ async fn native_metadata_commands_commit_atomically_and_preserve_lifecycle() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_native_metadata_commands_commit_atomically_and_preserve_lifecycle() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     contract(
         app(Engine::open_postgres(&fixture.url).unwrap()),
-        crate::engine::database::Connection::postgres(&fixture.url, false).unwrap(),
+        crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap(),
         true,
     )
     .await;
@@ -489,7 +489,7 @@ async fn postgres_cancelled_metadata_commit_releases_engine_and_publishes_before
     cancelled_metadata_contract(true).await;
 }
 async fn cancelled_metadata_contract(expire_delivery: bool) {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let mut app = app(Engine::open_postgres(&fixture.url).unwrap());
     app.io_jobs = Arc::new(tokio::sync::Semaphore::new(64));
     app.engine()
@@ -512,7 +512,7 @@ async fn cancelled_metadata_contract(expire_delivery: bool) {
     } else {
         None
     };
-    let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.query_row("SELECT id FROM state WHERE id=1 FOR UPDATE", [], |row| {
         row.get::<_, i64>(0)
@@ -523,7 +523,7 @@ async fn cancelled_metadata_contract(expire_delivery: bool) {
         let app = app.clone();
         async move { command(&app, "alice", None, "/room new queued").await }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO state%')", [], |row| row.get(0)).unwrap();
@@ -589,7 +589,7 @@ async fn cancelled_metadata_contract(expire_delivery: bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_cancelled_password_reset_publishes_before_queued_revocation() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let mut app = app(Engine::open_postgres(&fixture.url).unwrap());
     app.io_jobs = Arc::new(tokio::sync::Semaphore::new(64));
     app.engine()
@@ -600,7 +600,7 @@ async fn postgres_cancelled_password_reset_publishes_before_queued_revocation() 
             "/grant alice @account:bob x:account.password.reset",
         )
         .unwrap();
-    let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.query_row(
         "SELECT key FROM entities WHERE kind='account' AND key='bob' FOR UPDATE",
@@ -621,7 +621,7 @@ async fn postgres_cancelled_password_reset_publishes_before_queued_revocation() 
             .await
         }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO entities%')", [], |row| row.get(0)).unwrap();

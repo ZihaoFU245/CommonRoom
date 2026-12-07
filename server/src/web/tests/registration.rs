@@ -98,7 +98,7 @@ async fn sqlite_registration_invites_survive_restart_and_redeem_once() {
 #[tokio::test]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL"]
 async fn postgres_registration_invites_survive_restart_and_redeem_once() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let app = auth_test_app(Engine::open_postgres(&fixture.url).unwrap());
     assert_registration_contract(app, || Engine::open_postgres(&fixture.url).unwrap()).await;
 }

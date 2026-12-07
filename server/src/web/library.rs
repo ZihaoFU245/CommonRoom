@@ -1,7 +1,7 @@
 //! Account library membership/ownership routes. Asset and account constraints are
 //! enforced again by the native transaction; no engine guard spans SQL I/O.
 use super::*;
-use crate::engine::database::LibraryAction;
+use crate::engine::LibraryAction;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use serde::Deserialize;
@@ -86,7 +86,7 @@ pub(crate) async fn list_as(
                 }
             })
             .await?;
-        let request = crate::engine::database::LibraryList {
+        let request = crate::engine::LibraryList {
             account: &identity.account,
             owned: input.owned,
             recent: recent_only,
@@ -184,7 +184,7 @@ pub(crate) async fn change_as(
             input.source_conversation
         };
         let changed = store
-            .library_action(&crate::engine::database::LibraryWrite {
+            .library_action(&crate::engine::LibraryWrite {
                 account: &identity.account,
                 id: &id,
                 source: source.as_deref(),

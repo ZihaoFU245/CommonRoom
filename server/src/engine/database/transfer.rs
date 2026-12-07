@@ -1,6 +1,9 @@
 //! Explicit offline SQLite HEAD -> empty PostgreSQL transfer. Source is read-only;
 //! target schema, data, derived indexes and version become visible in one commit.
-use super::{Connection, Error, Result, Row, SQLITE_SCHEMA_VERSION, SqliteAccess, Value};
+use super::maintenance::{
+    lock_database_file, open_existing_sqlite, validate_sequence, validate_snapshot,
+};
+use super::{Connection, Error, Result, Row, Value};
 use blake2::{Blake2s256, Digest};
 use std::{collections::BTreeMap, path::Path};
 
@@ -129,7 +132,7 @@ const TABLES: &[Table] = &[
 ];
 
 #[derive(Debug)]
-pub(crate) struct MigrationReport {
+pub(crate) struct TransferReport {
     pub(crate) rows: BTreeMap<String, u64>,
 }
 
@@ -137,45 +140,11 @@ pub(crate) fn transfer_sqlite(
     source: &Path,
     destination: &str,
     validate_metadata: impl Fn(&Connection) -> Result<()>,
-) -> Result<MigrationReport> {
-    if !source.is_file() {
-        return Err(Error::InvalidData(
-            "Migration source must be an existing SQLite file.".into(),
-        ));
-    }
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(source.with_extension("lock"))?;
-    lock.try_lock().map_err(|error| match error {
-        std::fs::TryLockError::WouldBlock => {
-            Error::Conflict("Stop the SQLite server before migrating its data.")
-        }
-        std::fs::TryLockError::Error(error) => Error::from(error),
-    })?;
-    let source = Connection::open_with_access(source, SqliteAccess::ReadOnly)?;
-    source.busy_timeout(std::time::Duration::from_secs(2))?;
-    let snapshot = source.unchecked_transaction()?;
-    let version: u32 = snapshot.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version != SQLITE_SCHEMA_VERSION {
-        return Err(Error::InvalidData(format!(
-            "Migration requires SQLite HEAD schema v{}.",
-            SQLITE_SCHEMA_VERSION
-        )));
-    }
-    let integrity: String = snapshot.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-    let foreign_keys: u64 =
-        snapshot.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
-            row.get(0)
-        })?;
-    if integrity != "ok" || foreign_keys != 0 {
-        return Err(Error::InvalidData(
-            "SQLite integrity or foreign-key validation failed.".into(),
-        ));
-    }
-    validate_metadata(&snapshot)?;
-    validate_sequence(&snapshot)?;
+) -> Result<TransferReport> {
+    let connection = open_existing_sqlite(source)?;
+    let _lock = lock_database_file(source)?;
+    let snapshot = connection.unchecked_transaction()?;
+    validate_snapshot(&snapshot, &validate_metadata)?;
 
     let destination = Connection::postgres(destination, false)?;
     destination.acquire_postgres_owner()?;
@@ -185,7 +154,7 @@ pub(crate) fn transfer_sqlite(
         .execute_batch("SET statement_timeout=0; SET idle_in_transaction_session_timeout=0;")?;
     let transaction = destination.unchecked_transaction()?;
     transaction.execute_batch(super::POSTGRES_SCHEMA)?;
-    let mut report = MigrationReport {
+    let mut report = TransferReport {
         rows: BTreeMap::new(),
     };
     for table in TABLES {
@@ -208,7 +177,7 @@ pub(crate) fn transfer_sqlite(
                             let sequence: i64 = row.get(1)?;
                             super::message_projection(&raw).map_err(|error| {
                                 Error::InvalidData(format!(
-                                    "Cannot migrate message {sequence} in conversation {conversation:?}: {error}."
+                                    "Cannot transfer message {sequence} in conversation {conversation:?}: {error}."
                                 ))
                             })?
                         }));
@@ -225,7 +194,7 @@ pub(crate) fn transfer_sqlite(
         )?;
         if expected != actual {
             return Err(Error::InvalidData(format!(
-                "Migration verification failed for {}; target transaction rolled back.",
+                "Transfer verification failed for {}; target transaction rolled back.",
                 table.name
             )));
         }
@@ -241,10 +210,9 @@ pub(crate) fn transfer_sqlite(
     // Closing a PostgreSQL socket sends Terminate without an acknowledgement;
     // its server-side session can briefly outlive close(). Release explicitly
     // and await the acknowledgement before an immediate first server startup.
-    destination.release_postgres_owner()?;
-    // Read-only source transaction and lock are released after target commit.
-    drop(snapshot);
-    drop(lock);
+    if let Err(error) = destination.release_postgres_owner() {
+        tracing::warn!(%error, "Transfer committed; PostgreSQL ownership will be released when the session closes.");
+    }
     Ok(report)
 }
 
@@ -304,14 +272,4 @@ fn fingerprint(db: &Connection, query: &str, columns: usize) -> Result<(u64, [u8
         Ok(())
     })?;
     Ok((count, hash.finalize().into()))
-}
-
-fn validate_sequence(db: &Connection) -> Result<()> {
-    let valid: bool = db.query_row("SELECT (SELECT sequence FROM counters WHERE id=1)>=coalesce(max(sequence),0) FROM messages", [], |row| row.get(0))?;
-    if !valid {
-        return Err(Error::InvalidData(
-            "Stored global sequence precedes retained messages.".into(),
-        ));
-    }
-    Ok(())
 }

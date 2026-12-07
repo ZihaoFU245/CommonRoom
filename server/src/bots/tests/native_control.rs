@@ -4,7 +4,7 @@ use crate::bots::{
     discovery::{Control, Runtime},
 };
 
-async fn contract(engine: Engine, db: crate::engine::database::Connection, postgres: bool) {
+async fn contract(engine: Engine, db: crate::engine::database_test::Connection, postgres: bool) {
     let (app, token) = fixture_with_engine(engine);
     app.engine()
         .unwrap()
@@ -120,23 +120,23 @@ async fn native_bot_control_rolls_back_and_rechecks_live_credentials() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chat.sqlite");
     let engine = Engine::open(&path).unwrap();
-    let db = crate::engine::database::Connection::open(&path).unwrap();
+    let db = crate::engine::database_test::Connection::open(&path).unwrap();
     contract(engine, db, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_native_bot_control_rolls_back_and_rechecks_live_credentials() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let engine = Engine::open_postgres(&fixture.url).unwrap();
-    let db = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let db = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     contract(engine, db, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_bot_source_read_releases_engine_and_rechecks_revocation() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let (app, token) = fixture_with_engine(Engine::open_postgres(&fixture.url).unwrap());
     let id = conversation(&app);
     let sent = send(
@@ -149,7 +149,7 @@ async fn postgres_bot_source_read_releases_engine_and_rechecks_revocation() {
     assert_eq!(sent.0, StatusCode::OK);
     let source = sent.1["message"]["id"].as_str().unwrap();
     let path = format!("/api/bot/v1/message-context?conversation_id={id}&message_id={source}");
-    let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.execute_batch("LOCK TABLE messages IN ACCESS EXCLUSIVE MODE")
         .unwrap();
@@ -158,7 +158,7 @@ async fn postgres_bot_source_read_releases_engine_and_rechecks_revocation() {
         let token = token.clone();
         async move { request(&app, Some(&token), "GET", &path, json!({})).await }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%FROM messages%')", [], |row| row.get(0)).unwrap();
@@ -198,10 +198,10 @@ async fn postgres_bot_source_read_releases_engine_and_rechecks_revocation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_cancelled_bot_credential_commits_before_queued_disable() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let (app, _token) = fixture_with_engine(Engine::open_postgres(&fixture.url).unwrap());
     let id = conversation(&app);
-    let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.query_row("SELECT json FROM state WHERE id=1 FOR UPDATE", [], |row| {
         row.get::<_, String>(0)
@@ -213,7 +213,7 @@ async fn postgres_cancelled_bot_credential_commits_before_queued_disable() {
             request(&app, Some(&issuer(&app)), "POST", "/api/bot/v1/credentials", json!({"label":"cancelled","expires":crate::bots::now()+300,"conversations":[id],"operations":["read"]})).await
         }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%state%')", [], |row| row.get(0)).unwrap();

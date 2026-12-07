@@ -163,16 +163,16 @@ async fn library_http_enforces_access_reuses_bytes_and_preserves_unavailable_mes
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("library.sqlite");
     let app = setup(Engine::open(&path).unwrap());
-    let db = crate::engine::database::Connection::open(path).unwrap();
+    let db = crate::engine::database_test::Connection::open(path).unwrap();
     library_read_contract(app, db).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run with --test-threads=1"]
 async fn postgres_library_read_leases_preserve_visibility_and_retirement() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let engine = Engine::open_postgres(&fixture.url).unwrap();
-    let db = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let db = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     library_read_contract(setup(engine), db).await;
 }
 
@@ -189,7 +189,7 @@ async fn resolve(app: &App, user: &str, id: &str) -> serde_json::Value {
     body["items"][0].clone()
 }
 
-async fn library_read_contract(mut app: App, db: crate::engine::database::Connection) {
+async fn library_read_contract(mut app: App, db: crate::engine::database_test::Connection) {
     let (storage, server) = storage_server().await;
     app.media = Some(storage);
     let id = upload(&app, "alice").await;
@@ -318,7 +318,7 @@ async fn library_read_contract(mut app: App, db: crate::engine::database::Connec
     let deadline = crate::engine::media::timestamp() + 9;
     db.execute(
         "UPDATE media SET expires=$2 WHERE id=$1",
-        crate::engine::database::params![&id, deadline],
+        crate::engine::database_test::params![&id, deadline],
     )
     .unwrap();
     let capped = resolve(&app, "bob", &id).await;
@@ -326,7 +326,7 @@ async fn library_read_contract(mut app: App, db: crate::engine::database::Connec
     assert!((1..=9).contains(&capped["link"]["expires_in"].as_u64().unwrap()));
     db.execute(
         "UPDATE media SET expires=$2 WHERE id=$1",
-        crate::engine::database::params![&id, crate::engine::media::timestamp() - 1],
+        crate::engine::database_test::params![&id, crate::engine::media::timestamp() - 1],
     )
     .unwrap();
     let expired = resolve(&app, "bob", &id).await;

@@ -20,7 +20,17 @@ pub(crate) use command_write::NativeCommand;
 mod command_read;
 pub(crate) use command_read::CommandRead;
 pub(crate) mod colors;
-pub(crate) mod database;
+mod database;
+pub(crate) use database::Error as StorageError;
+pub(crate) use database::{AttachmentShare, LibraryAction, LibraryList, LibraryWrite, MediaRead};
+#[cfg(test)]
+pub(crate) mod database_test {
+    pub(crate) use super::database::tests::PostgresFixture;
+    pub(crate) use super::database::{
+        Connection, Encode, MetadataOp, MetadataWrite, SQLITE_SCHEMA_VERSION, block_on_storage,
+        params,
+    };
+}
 mod dispatch;
 mod error;
 mod helpers;
@@ -68,7 +78,7 @@ pub(crate) use read_model::ViewEpoch;
 mod rooms;
 pub(crate) mod snapshot;
 mod storage;
-pub(crate) use storage::{PendingCommand, migrate_sqlite_schema};
+pub(crate) use storage::{PendingCommand, check_database, require_current_schema, transfer_sqlite};
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)] // Test assertions fail the test on purpose.
 mod tests;

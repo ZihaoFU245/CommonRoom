@@ -18,7 +18,7 @@ pub(in crate::engine::database) async fn release_owner(db: &mut PgConnection) ->
         .fetch_one(db)
         .await?;
     if !released {
-        return Err(Error::Conflict("PostgreSQL transfer ownership was lost."));
+        return Err(Error::Conflict("PostgreSQL database ownership was lost."));
     }
     Ok(())
 }
@@ -32,6 +32,18 @@ pub(in crate::engine::database) async fn require_empty(db: &mut PgConnection) ->
     }
     Ok(())
 }
+pub(in crate::engine::database) async fn require_current(db: &mut PgConnection) -> Result<()> {
+    let version: i64 = sqlx::query_scalar("SELECT version FROM chat_schema WHERE id=1")
+        .fetch_one(db)
+        .await?;
+    if version != i64::from(POSTGRES_SCHEMA_VERSION) {
+        return Err(Error::InvalidRequest(
+            "Unsupported PostgreSQL schema; only current v1 is supported.",
+        ));
+    }
+    Ok(())
+}
+
 pub(in crate::engine::database) async fn initialize(
     db: &mut PgConnection,
     state: &str,
@@ -42,14 +54,7 @@ pub(in crate::engine::database) async fn initialize(
         .fetch_one(&mut *db)
         .await?;
     if exists {
-        let version: i64 = sqlx::query_scalar("SELECT version FROM chat_schema WHERE id=1")
-            .fetch_one(&mut *db)
-            .await?;
-        if version != i64::from(POSTGRES_SCHEMA_VERSION) {
-            return Err(Error::InvalidRequest(
-                "Unsupported PostgreSQL schema; only current v1 is supported.",
-            ));
-        }
+        require_current(db).await?;
         // A data-only restore with triggers disabled can omit derived rows.
         // Avoid scanning history on normal startup, where retention is present.
         let empty: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM retention)")

@@ -245,7 +245,7 @@ async fn media_and_avatar_storage_failures_are_retryable_instead_of_invalid_requ
     let mut app = login_test_app();
     app.engine = Arc::new(RwLock::new(engine));
     app.media = Some(crate::media::tests::test_storage("http://127.0.0.1:1"));
-    let db = crate::engine::database::Connection::open(&path).unwrap();
+    let db = crate::engine::database_test::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TRIGGER reject_upload BEFORE INSERT ON media BEGIN SELECT RAISE(FAIL,'injected database failure'); END;").unwrap();
     for (method, path, body, status, code) in [
         (
@@ -395,7 +395,7 @@ async fn expired_attachment_resolution_never_grants_file_access() {
     let file = format!("/api/media/{}/file", media.id);
     let link = format!("[report]({file})");
     engine.execute(Some("alice"), Some("files"), &link).unwrap();
-    let db = crate::engine::database::Connection::open(&path).unwrap();
+    let db = crate::engine::database_test::Connection::open(&path).unwrap();
     db.execute("UPDATE media SET expires=1 WHERE id=?1", [&media.id])
         .unwrap();
     let mut app = login_test_app();

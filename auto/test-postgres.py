@@ -2,7 +2,7 @@
 """Exercise the real binary's offline transfer and PostgreSQL HTTP lifecycle.
 
 Requires CHAT_TEST_POSTGRES_URL pointing to an EMPTY disposable PostgreSQL target.
-Build target/debug/chat first. This script creates chat tables in that target;
+Build target/debug/chatd first. This script creates chat tables in that target;
 remove the disposable container/database afterward. All SQLite/local files are
 temporary. It never opens the repository's data/ directory.
 """
@@ -37,10 +37,14 @@ def request(port, path, cookie=None, payload=None):
 
 
 def start(binary, env, log):
-    process = subprocess.Popen([str(binary)], cwd=ROOT, env=env, stdin=subprocess.PIPE,
+    bind = env["CHAT_BIND"]
+    # CLI options must win even when the corresponding environment values are invalid.
+    overrides = dict(env, CHAT_BIND="invalid-address", CHAT_DATA=str(Path(env["CHAT_DATA"]) / "unused"))
+    process = subprocess.Popen([str(binary), "serve", "--bind", bind, "--data-dir", env["CHAT_DATA"]],
+                               cwd=ROOT, env=overrides, stdin=subprocess.PIPE,
                                stdout=log, stderr=subprocess.STDOUT, text=True)
     deadline = time.monotonic() + 15
-    port = int(env["CHAT_BIND"].rsplit(":", 1)[1])
+    port = int(bind.rsplit(":", 1)[1])
     health_url = f"http://127.0.0.1:{port}/api/health"
     while time.monotonic() < deadline:
         if process.poll() is not None:
@@ -107,7 +111,7 @@ def main():
     destination = os.environ.get("CHAT_TEST_POSTGRES_URL")
     if not destination:
         raise SystemExit("Set CHAT_TEST_POSTGRES_URL to an empty disposable PostgreSQL database")
-    binary = Path(os.environ.get("CHAT_BIN", ROOT / "target/debug/chat")).resolve()
+    binary = Path(os.environ.get("CHAT_BIN", ROOT / "target/debug/chatd")).resolve()
     if not binary.is_file():
         raise SystemExit("Build the server first: cargo build --locked")
     with tempfile.TemporaryDirectory(prefix="chat-postgres-smoke-") as folder:
@@ -125,7 +129,7 @@ def main():
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
-        env = dict(os.environ, CHAT_DATA=str(data), CHAT_BIND=f"127.0.0.1:{port}", CHAT_PRODUCTION="0")
+        env = dict(os.environ, CHAT_DATA=str(data), CHAT_BIND=f"127.0.0.1:{port}", CHAT_PRODUCTION="0", RUST_LOG="chatd=info")
         # A URL alone must never override the default/explicit SQLite backend.
         env["CHAT_DATABASE_URL"] = destination
         for key in tuple(env):
@@ -163,11 +167,16 @@ def main():
                 process = None
                 original = hashlib.sha256(path.read_bytes()).digest()
                 env["CHAT_DATABASE_URL"] = destination
-                migration = subprocess.run([str(binary), "--migrate-sqlite", str(path)],
-                                           cwd=ROOT, env=env, text=True, capture_output=True, timeout=30)
-                if migration.returncode:
-                    raise RuntimeError("Migration command failed: " + migration.stderr)
-                assert "Migration committed" in migration.stdout
+                def offline(*args):
+                    result = subprocess.run([str(binary), *args], cwd=ROOT, env=env,
+                                            text=True, capture_output=True, timeout=30)
+                    if result.returncode:
+                        raise RuntimeError(f"{args[0]} failed: {result.stderr}")
+                    return result.stdout
+
+                assert "No migrations to apply" in offline("migrate", "--data-dir", str(data))
+                assert "integrity check passed" in offline("check", "--data-dir", str(data))
+                assert "Transfer committed" in offline("transfer", "--source", str(path))
                 assert hashlib.sha256(path.read_bytes()).digest() == original
                 config_path=data / "config.json"
                 config=json.loads(config_path.read_text())
@@ -188,6 +197,8 @@ def main():
                     assert b"requires CHAT_DATABASE_URL" in rejected.stderr
                     assert config_path.read_bytes() == original_config
                     assert hashlib.sha256(path.read_bytes()).digest() == original
+                assert "No migrations to apply" in offline("migrate")
+                assert "integrity check passed" in offline("check")
                 for _ in range(2):
                     process = start(binary, env, log)
                     snapshot, _ = request(port, "/api/me", cookie)
@@ -202,7 +213,7 @@ def main():
                 assert hashlib.sha256(path.read_bytes()).digest() == original
                 with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
                     assert db.execute("PRAGMA user_version").fetchone()[0] == 22
-                print("Passed: real-binary SQLite provisioning, verified migration, preserved session/password, PostgreSQL HTTP startup/restart/shutdown, second-owner config protection, unchanged SQLite source, configured admission/deadlines/runtime metrics")
+                print("Passed: real-binary SQLite provisioning, verified transfer and offline checks, preserved session/password, PostgreSQL HTTP startup/restart/shutdown, second-owner config protection, unchanged SQLite source, configured admission/deadlines/runtime metrics")
         except BaseException:
             if process is not None:
                 stop(process)

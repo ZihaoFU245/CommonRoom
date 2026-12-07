@@ -34,7 +34,7 @@ async fn sign_out(app: &App, value: &str) -> Result<Response, ApiError> {
     headers.insert(header::COOKIE, value.parse().unwrap());
     logout(State(app.clone()), None, headers).await
 }
-fn reject_events(db: &crate::engine::database::Connection, postgres: bool, reject: bool) {
+fn reject_events(db: &crate::engine::database_test::Connection, postgres: bool, reject: bool) {
     db.execute_batch(match (postgres, reject) {
         (true, true) => "CREATE FUNCTION reject_session_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$; CREATE TRIGGER reject_session_event BEFORE INSERT ON auth_events FOR EACH ROW EXECUTE FUNCTION reject_session_event();",
         (true, false) => "DROP TRIGGER reject_session_event ON auth_events; DROP FUNCTION reject_session_event();",
@@ -42,7 +42,7 @@ fn reject_events(db: &crate::engine::database::Connection, postgres: bool, rejec
         (false, false) => "DROP TRIGGER reject_session_event;",
     }).unwrap();
 }
-async fn contract(app: App, db: crate::engine::database::Connection, postgres: bool) {
+async fn contract(app: App, db: crate::engine::database_test::Connection, postgres: bool) {
     let before = app.engine_read().unwrap().data.sessions.clone();
     let revision = app.engine_read().unwrap().revision;
     reject_events(&db, postgres, true);
@@ -128,7 +128,7 @@ async fn native_auth_sessions_and_events_commit_atomically() {
     let path = directory.path().join("chat.sqlite");
     contract(
         fixture(Engine::open(&path).unwrap()),
-        crate::engine::database::Connection::open(&path).unwrap(),
+        crate::engine::database_test::Connection::open(&path).unwrap(),
         false,
     )
     .await;
@@ -144,10 +144,10 @@ async fn native_auth_sessions_and_events_commit_atomically() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_native_auth_sessions_and_events_commit_atomically() {
-    let fixture_db = crate::engine::database::tests::PostgresFixture::new();
+    let fixture_db = crate::engine::database_test::PostgresFixture::new();
     contract(
         fixture(Engine::open_postgres(&fixture_db.url).unwrap()),
-        crate::engine::database::Connection::postgres(&fixture_db.url, false).unwrap(),
+        crate::engine::database_test::Connection::postgres(&fixture_db.url, false).unwrap(),
         true,
     )
     .await;
@@ -163,10 +163,11 @@ async fn postgres_native_auth_sessions_and_events_commit_atomically() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_cancelled_login_commits_before_queued_disable_without_engine_guard() {
-    let fixture_db = crate::engine::database::tests::PostgresFixture::new();
+    let fixture_db = crate::engine::database_test::PostgresFixture::new();
     let app = fixture(Engine::open_postgres(&fixture_db.url).unwrap());
     let before = app.engine_read().unwrap().data.sessions.clone();
-    let blocker = crate::engine::database::Connection::postgres(&fixture_db.url, false).unwrap();
+    let blocker =
+        crate::engine::database_test::Connection::postgres(&fixture_db.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.execute_batch("LOCK TABLE auth_events IN ACCESS EXCLUSIVE MODE")
         .unwrap();
@@ -174,7 +175,8 @@ async fn postgres_cancelled_login_commits_before_queued_disable_without_engine_g
         let app = app.clone();
         async move { attempt(&app, "native-password").await }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture_db.url, false).unwrap();
+    let inspect =
+        crate::engine::database_test::Connection::postgres(&fixture_db.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO auth_events%')", [], |row| row.get(0)).unwrap();
@@ -248,10 +250,11 @@ async fn postgres_cancelled_login_commits_before_queued_disable_without_engine_g
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_cancelled_password_only_login_drains_before_checkpoint() {
-    let fixture_db = crate::engine::database::tests::PostgresFixture::new();
+    let fixture_db = crate::engine::database_test::PostgresFixture::new();
     let mut app = fixture(Engine::open_postgres(&fixture_db.url).unwrap());
     app.io_jobs = Arc::new(tokio::sync::Semaphore::new(64));
-    let blocker = crate::engine::database::Connection::postgres(&fixture_db.url, false).unwrap();
+    let blocker =
+        crate::engine::database_test::Connection::postgres(&fixture_db.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.execute_batch("LOCK TABLE auth_events IN ACCESS EXCLUSIVE MODE")
         .unwrap();
@@ -259,7 +262,8 @@ async fn postgres_cancelled_password_only_login_drains_before_checkpoint() {
         let app = app.clone();
         async move { attempt(&app, "native-password").await }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture_db.url, false).unwrap();
+    let inspect =
+        crate::engine::database_test::Connection::postgres(&fixture_db.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO auth_events%')", [], |row| row.get(0)).unwrap();

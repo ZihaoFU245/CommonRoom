@@ -126,7 +126,7 @@ impl<T: Encode> Params for Vec<T> {
 #[cfg(test)]
 macro_rules! params {
     ($($param:expr),* $(,)?) => {
-        &[$(&$param as &dyn $crate::engine::database::Encode),*] as &[&dyn $crate::engine::database::Encode]
+        &[$(&$param as &dyn $crate::engine::database_test::Encode),*] as &[&dyn $crate::engine::database_test::Encode]
     };
 }
 #[cfg(test)]

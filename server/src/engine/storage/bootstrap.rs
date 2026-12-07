@@ -9,7 +9,7 @@ impl Engine {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(EngineError::from)?;
         }
-        let lock = folder_lock(path)?;
+        let lock = database::lock_database_file(path)?;
         let memory = path == Path::new(":memory:");
         let location = if memory {
             format!(
@@ -42,7 +42,7 @@ impl Engine {
         path: &Path,
         limits: crate::config::PostgresPoolConfig,
     ) -> Result<Self, EngineError> {
-        let lock = folder_lock(path)?;
+        let lock = database::lock_database_file(path)?;
         let engine = Self::open_postgres_with_pool(url, limits)?;
         engine.store.db.attach_folder_lock(lock)?;
         Ok(engine)
@@ -96,24 +96,6 @@ impl Engine {
         engine.committed_colors = std::sync::Arc::new(engine.color_directory());
         Ok(engine)
     }
-}
-
-pub(super) fn folder_lock(path: &Path) -> Result<Option<std::fs::File>, EngineError> {
-    if path == Path::new(":memory:") {
-        return Ok(None);
-    }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.with_extension("lock"))?;
-    file.try_lock().map_err(|error| match error {
-        std::fs::TryLockError::WouldBlock => {
-            EngineError::Conflict("Another server is already using this data folder.".into())
-        }
-        std::fs::TryLockError::Error(error) => EngineError::from(error),
-    })?;
-    Ok(Some(file))
 }
 
 fn initialize(db: &Connection) -> Result<(), EngineError> {

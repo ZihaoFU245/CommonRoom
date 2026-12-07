@@ -664,7 +664,7 @@ async fn native_command_failures_preserve_domain_classes_and_hide_storage_detail
 
 async fn atomic_command_contract(
     engine: Engine,
-    db: crate::engine::database::Connection,
+    db: crate::engine::database_test::Connection,
     postgres: bool,
 ) {
     let (app, token) = fixture_with_engine(engine);
@@ -796,7 +796,7 @@ async fn native_command_receipts_rollback_every_effect_atomically() {
     let path = directory.path().join("chat.sqlite");
     atomic_command_contract(
         Engine::open(&path).unwrap(),
-        crate::engine::database::Connection::open(&path).unwrap(),
+        crate::engine::database_test::Connection::open(&path).unwrap(),
         false,
     )
     .await;
@@ -813,10 +813,10 @@ async fn native_command_receipts_rollback_every_effect_atomically() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_native_command_receipts_rollback_every_effect_atomically() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     atomic_command_contract(
         Engine::open_postgres(&fixture.url).unwrap(),
-        crate::engine::database::Connection::postgres(&fixture.url, false).unwrap(),
+        crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap(),
         true,
     )
     .await;
@@ -832,7 +832,7 @@ async fn postgres_native_command_receipts_rollback_every_effect_atomically() {
 
 async fn command_capacity_contract(
     engine: Engine,
-    db: crate::engine::database::Connection,
+    db: crate::engine::database_test::Connection,
     postgres: bool,
 ) {
     use crate::engine::PendingCommand;
@@ -1071,7 +1071,7 @@ async fn native_command_receipts_serialize_replay_and_capacity_before_effects() 
     let path = directory.path().join("chat.sqlite");
     command_capacity_contract(
         Engine::open(&path).unwrap(),
-        crate::engine::database::Connection::open(&path).unwrap(),
+        crate::engine::database_test::Connection::open(&path).unwrap(),
         false,
     )
     .await;
@@ -1080,10 +1080,10 @@ async fn native_command_receipts_serialize_replay_and_capacity_before_effects() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_native_command_receipts_serialize_replay_and_capacity_before_effects() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     command_capacity_contract(
         Engine::open_postgres(&fixture.url).unwrap(),
-        crate::engine::database::Connection::postgres(&fixture.url, false).unwrap(),
+        crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap(),
         true,
     )
     .await;
@@ -1093,14 +1093,15 @@ async fn postgres_native_command_receipts_serialize_replay_and_capacity_before_e
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_cancelled_native_command_commits_effect_and_receipt_before_disable() {
     for metadata in [false, true] {
-        let fixture = crate::engine::database::tests::PostgresFixture::new();
+        let fixture = crate::engine::database_test::PostgresFixture::new();
         let (app, token) = fixture_with_engine(Engine::open_postgres(&fixture.url).unwrap());
         app.engine()
             .unwrap()
             .execute(None, None, "/grant helper su")
             .unwrap();
         let id = conversation(&app);
-        let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+        let blocker =
+            crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
         let hold = blocker.unchecked_transaction().unwrap();
         hold.execute_batch("LOCK TABLE bot_command_receipts IN SHARE MODE")
             .unwrap();
@@ -1111,7 +1112,8 @@ async fn postgres_cancelled_native_command_commits_effect_and_receipt_before_dis
                 keyed_command(&app, &token, "cancelled-command", json!({"conversation_id":id,"command":if metadata { "/room new cancelled-room" } else { "/tell admin cancelled direct" }})).await
             }
         });
-        let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+        let inspect =
+            crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
             let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'DELETE FROM bot_command_receipts WHERE created%')", [], |row| row.get(0)).unwrap();
@@ -1166,7 +1168,7 @@ async fn postgres_cancelled_native_command_commits_effect_and_receipt_before_dis
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_native_commands_write_independently_and_order_cancelled_publication() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let (app, token) = fixture_with_engine(Engine::open_postgres(&fixture.url).unwrap());
     let (other_token, other_id, first, second) = {
         let mut engine = app.engine().unwrap();
@@ -1194,7 +1196,7 @@ async fn postgres_native_commands_write_independently_and_order_cancelled_public
         )
     };
     let id = conversation(&app);
-    let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.query_row(
         "SELECT key FROM entities WHERE kind='room' AND key='support' FOR UPDATE",
@@ -1208,7 +1210,7 @@ async fn postgres_native_commands_write_independently_and_order_cancelled_public
             keyed_command(&app, &token, "blocked-edit", json!({"conversation_id":id,"command":format!("/edit {first} committed after cancel")})).await
         }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT revision,%FROM entities%FOR UPDATE')", [], |row| row.get(0)).unwrap();

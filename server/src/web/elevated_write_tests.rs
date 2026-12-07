@@ -45,7 +45,7 @@ fn setup(engine: Engine) -> App {
     }
     app
 }
-async fn contract(app: App, db: crate::engine::database::Connection, postgres: bool) {
+async fn contract(app: App, db: crate::engine::database_test::Connection, postgres: bool) {
     let source = app
         .engine_read()
         .unwrap()
@@ -230,7 +230,7 @@ async fn native_elevated_writes_preserve_authority_and_atomicity() {
     let path = dir.path().join("chat.sqlite");
     contract(
         setup(Engine::open(&path).unwrap()),
-        crate::engine::database::Connection::open(&path).unwrap(),
+        crate::engine::database_test::Connection::open(&path).unwrap(),
         false,
     )
     .await;
@@ -252,10 +252,10 @@ async fn native_elevated_writes_preserve_authority_and_atomicity() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_native_elevated_writes_preserve_authority_and_atomicity() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     contract(
         setup(Engine::open_postgres(&fixture.url).unwrap()),
-        crate::engine::database::Connection::postgres(&fixture.url, false).unwrap(),
+        crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap(),
         true,
     )
     .await;
@@ -277,7 +277,7 @@ async fn postgres_native_elevated_writes_preserve_authority_and_atomicity() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_elevated_lookup_releases_authority_and_rechecks_sudo_revocation() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let app = setup(Engine::open_postgres(&fixture.url).unwrap());
     let source = app
         .engine_read()
@@ -286,7 +286,7 @@ async fn postgres_elevated_lookup_releases_authority_and_rechecks_sudo_revocatio
         .unwrap()
         .messages[0]
         .clone();
-    let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.execute_batch("LOCK TABLE messages IN ACCESS EXCLUSIVE MODE")
         .unwrap();
@@ -295,7 +295,7 @@ async fn postgres_elevated_lookup_releases_authority_and_rechecks_sudo_revocatio
         let id = source.id.clone();
         async move { command(&app, None, &format!("/sudo /edit {id} forbidden edit")).await }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%FROM messages%')", [], |row| row.get(0)).unwrap();
@@ -343,7 +343,7 @@ async fn postgres_elevated_lookup_releases_authority_and_rechecks_sudo_revocatio
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_cancelled_elevated_writes_publish_before_queued_revocation() {
     for cleanup in [false, true] {
-        let fixture = crate::engine::database::tests::PostgresFixture::new();
+        let fixture = crate::engine::database_test::PostgresFixture::new();
         let app = setup(Engine::open_postgres(&fixture.url).unwrap());
         let source = app
             .engine_read()
@@ -352,7 +352,8 @@ async fn postgres_cancelled_elevated_writes_publish_before_queued_revocation() {
             .unwrap()
             .messages[0]
             .clone();
-        let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+        let blocker =
+            crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
         let hold = blocker.unchecked_transaction().unwrap();
         if cleanup {
             hold.query_row(
@@ -385,7 +386,8 @@ async fn postgres_cancelled_elevated_writes_publish_before_queued_revocation() {
                 .await
             }
         });
-        let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+        let inspect =
+            crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
             let waiting: bool = inspect.query_row(if cleanup {

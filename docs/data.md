@@ -9,12 +9,9 @@ and worker files, but chat accounts/history live in PostgreSQL.
 
 ## Database compatibility
 
-SQLite uses **v22**. Empty databases initialize as v22. Startup automatically
-upgrades existing v21 databases before accepting connections. Stop the server
-and back up the data folder before upgrading. Run `chat migrate` to apply the
-same upgrade separately while the server is stopped. Existing databases older
-than v21, newer than v22, or without a schema version are rejected before
-journal, schema or data changes.
+SQLite uses **v22**. New databases initialize as v22 on server startup. Existing
+databases with any other schema version, including unversioned databases with
+tables, are rejected before journal, schema, or data changes.
 
 PostgreSQL is unpublished and uses its own **v1** schema marker. Fixes are folded
 directly into this unused format. Empty targets initialize transactionally with
@@ -34,32 +31,28 @@ data-only restore. PostgreSQL runs this offline rebuild without the runtime
 statement deadline; the runtime deadline is restored afterward. Partially damaged
 restores still require integrity checks and operator repair.
 
-## Offline schema migration
-
-Stop the server and back up the whole data folder before upgrading SQLite data.
-Only one process may hold the folder lock. Run:
+## Database maintenance
 
 ```sh
-./chat migrate [DATA_FOLDER]
+./chatd migrate --data-dir /srv/commonroom/data
+./chatd check --data-dir /srv/commonroom/data
 ```
 
-`DATA_FOLDER` defaults to `CHAT_DATA`, then `data/`. The command:
+Both commands use the backend selected in the data directory's `config.json`.
+Without `--data-dir`, they use `CHAT_DATA`, then `data/`. PostgreSQL connections
+use `CHAT_DATABASE_URL`.
 
-* refuses to run while the server holds `chat.lock`;
-* verifies SQLite integrity and foreign keys before changing anything;
-* canonicalizes stale private-chat keys and removes duplicate conversation
-  entities, keeping the highest read cursor per reader and advancing the merged
-  conversation's revision so clients can refresh cached history;
-* replaces `entities_id` with a unique conversation-id index and sets
-  `PRAGMA user_version=22` in the same transaction as the repair;
-* verifies integrity, foreign keys and the index before committing, then
-  attempts to checkpoint the WAL.
+`chatd migrate` validates the existing schema. SQLite v22 and PostgreSQL v1 have
+no pending schema migrations, so it reports that the schema is current and
+exits without initializing or changing the database. Unsupported schemas fail.
 
-The migration preserves all message rows, message IDs and stable conversation
-IDs. It verifies already-migrated v22 databases and rejects unsupported versions
-without modification. Missing accounts, duplicate room IDs and ambiguous
-private keys require manual recovery. A failure inside the migration transaction
-rolls back the repair, schema marker and index.
+Stop the server before running `chatd check`. It reads a consistent snapshot
+under the same ownership locks used by the server, validates schema and stored
+metadata, and checks retained message records, the global message counter, read cursors,
+and retention summaries. SQLite also runs its native integrity and foreign-key checks.
+PostgreSQL checks application data. A failed check exits with a nonzero status
+and leaves the database unchanged. For cross-backend copies, see
+[`chatd transfer`](postgresql.md#transfer-an-existing-head-sqlite-database).
 
 Session keys are domain-separated Blake2s digests. Root-path production sessions
 use `__Host-chat_session` cookies. Color capabilities are direct room grants;
@@ -84,8 +77,8 @@ use isolated temporary data and never modify working `data/`.
 1. Stop the old server and any reference agent using its data folder with Ctrl + C
    or SIGTERM. Wait for them to exit.
 2. Copy the **entire `data/` folder** to the new machine, preserving it privately.
-3. Place a compatible `chat` binary built for that machine's OS/architecture
-   beside `data/`. Start it from that directory with `rtk proxy ./chat`.
+3. Place a compatible `chatd` binary built for that machine's OS/architecture
+   beside `data/`. Start it from that directory with `rtk proxy ./chatd`.
 4. Deploy the matching UI `dist/` folder to Nginx (extract `ui.tar.xz`) and
    configure static serving plus API/WebSocket proxying as described in
    [Deployment](deployment.md). Route the same public HTTPS hostname to the new
@@ -94,7 +87,7 @@ use isolated temporary data and never modify working `data/`.
 
 ```text
 service/
-├── chat                 # destination-platform backend binary
+├── chatd                 # destination-platform backend binary
 └── data/
     ├── config.json      # listener, public origin, production mode
     ├── chat.sqlite      # accounts, password hashes, rooms, memberships,

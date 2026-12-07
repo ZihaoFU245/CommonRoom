@@ -40,7 +40,7 @@ Startup initializes an empty schema transactionally; an existing application sch
 must match PostgreSQL schema v1. PostgreSQL is not deployed yet, so fixes are
 incorporated directly into v1, including statement-level deletion retention.
 There are no historical WIP upgrade paths; unsupported schema versions are
-rejected unchanged. SQLite upgrades v21 to v22 at startup. Run `chat migrate` before transferring a v21 source without starting SQLite.
+rejected unchanged.
 The offline transfer requires v22 and preserves issuer/worker credential metadata. See [Data](data.md#database-compatibility).
 The PostgreSQL representation has its own schema marker and indexed
 JSONB projections alongside the original JSON text; the two database files/formats
@@ -85,18 +85,18 @@ From the repository, with the PostgreSQL container already running:
 ```sh
 rtk cargo build --locked
 export CHAT_DATABASE_URL='postgresql://dev:devpass@127.0.0.1:5432/devdb'
-rtk proxy ./target/debug/chat --migrate-sqlite ./data/chat.sqlite
+rtk proxy ./target/debug/chatd transfer --source ./data/chat.sqlite
 ```
 
 After a successful transfer, change `database.backend` to `postgres` in
 `data/config.json`, then start chat with the URL still set:
 
 ```sh
-rtk proxy ./target/debug/chat
+rtk proxy ./target/debug/chatd
 ```
 
-For a packaged release, use the new `./chat` binary in place of
-`./target/debug/chat`. Preserve the existing `CHAT_DATA`, hostname, base path and
+For a packaged release, use the new `./chatd` binary in place of
+`./target/debug/chatd`. Preserve the existing `CHAT_DATA`, hostname, base path and
 S3 settings. Session credentials retain their original expiry; there is no password
 reset, account recreation or message renumbering.
 
@@ -118,7 +118,7 @@ The command:
 
 Failure before commit rolls the new target schema/data back. The source database
 is not rewritten. A nonempty target is rejected; the command does not merge,
-overwrite, incrementally synchronize or upgrade old schemas. The explicit migration
+overwrite, incrementally synchronize or upgrade old schemas. The transfer
 command uses the destination URL without changing the saved backend selection. After a successful
 transfer, verify login, room/DM history, replies/reactions, unread positions and
 attachments with the new server before retiring the old deployment.
@@ -203,7 +203,7 @@ checkout health checks and connection creation; it is not pure queue wait time.
 Metrics include history miss/eviction reasons, per-shard usage and unread/snapshot
 reuse. Collection uses existing cache/pool paths without periodic profiling or
 logging; formatting runs on request. See [Cache metrics](cache.md).
-Use `RUST_LOG=chat::engine::database=debug` to record read-operation and write-
+Use `RUST_LOG=chatd::engine::database=debug` to record read-operation and write-
 transaction durations and success, without credentials, query parameters or bodies.
 
 Message operations validate the stored conversation identity/revision under a

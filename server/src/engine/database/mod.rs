@@ -1,12 +1,12 @@
 //! Database connections backed by SQLx. Backend SQL is always explicit.
 //! Live operations use the typed async dispatcher. Synchronous connection utilities
 //! serve bootstrap, offline transfer and test fixtures; backend SQL is independent.
+mod maintenance;
+pub(crate) use maintenance::{check_database, lock_database_file, require_current_schema};
 mod transfer;
-pub(crate) use transfer::{MigrationReport, transfer_sqlite};
+pub(crate) use transfer::{TransferReport, transfer_sqlite};
 mod bootstrap;
-pub(crate) use bootstrap::{
-    POSTGRES_SCHEMA, POSTGRES_SCHEMA_VERSION, SQLITE_SCHEMA_VERSION, SqliteMigrationReport,
-};
+pub(crate) use bootstrap::{POSTGRES_SCHEMA, POSTGRES_SCHEMA_VERSION, SQLITE_SCHEMA_VERSION};
 mod command;
 pub(crate) use command::{CommandCommit, CommandEffect, CommandWrite};
 mod receipts;
@@ -347,6 +347,7 @@ impl Connection {
     pub(crate) fn is_autocommit(&self) -> bool {
         !self.transaction.get()
     }
+    #[cfg(test)]
     pub(crate) fn busy_timeout(&self, timeout: std::time::Duration) -> Result<()> {
         if self.is_postgres() {
             return Err(Error::Conversion("busy_timeout applies only to SQLite"));

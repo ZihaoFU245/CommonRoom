@@ -98,7 +98,7 @@ async fn browser_native_tell_creates_once_rolls_back_failures_and_survives_resta
         engine.login("bob".into(), "bob", "hash", None).unwrap();
     }
     let before = app.engine_read().unwrap().data.next_sequence;
-    let db = crate::engine::database::Connection::open(&path).unwrap();
+    let db = crate::engine::database_test::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TRIGGER reject_first_dm BEFORE INSERT ON messages WHEN json_extract(NEW.json,'$.text')='fail first' BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
     let mut changes = app.changes.subscribe();
     let mut admin_headers = HeaderMap::new();
@@ -513,14 +513,14 @@ async fn browser_native_actions_preserve_authority_attachments_and_message_ident
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_browser_native_actions_preserve_editor_uploads_and_message_identity() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let (app, _) = fixture_with_engine(Engine::open_postgres(&fixture.url).unwrap());
     browser_action_contract(app).await;
 }
 
 async fn browser_history_contract(
     app: App,
-    db: crate::engine::database::Connection,
+    db: crate::engine::database_test::Connection,
     postgres: bool,
 ) {
     {
@@ -765,8 +765,8 @@ async fn browser_history_contract(
         })
         .collect::<std::collections::VecDeque<_>>();
     database
-        .save_metadata(&crate::engine::database::MetadataWrite {
-            operations: vec![crate::engine::database::MetadataOp::Audit(&seeded)],
+        .save_metadata(&crate::engine::database_test::MetadataWrite {
+            operations: vec![crate::engine::database_test::MetadataOp::Audit(&seeded)],
         })
         .await
         .unwrap();
@@ -820,7 +820,7 @@ async fn browser_native_history_deletions_are_atomic_audited_and_noop_safe() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("chat.sqlite");
     let (app, _) = fixture_with_engine(Engine::open(&path).unwrap());
-    let db = crate::engine::database::Connection::open(&path).unwrap();
+    let db = crate::engine::database_test::Connection::open(&path).unwrap();
     browser_history_contract(app, db, false).await;
     let engine = Engine::open(&path).unwrap();
     assert!(
@@ -846,16 +846,16 @@ async fn browser_native_history_deletions_are_atomic_audited_and_noop_safe() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_browser_native_history_deletions_are_atomic_audited_and_noop_safe() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let (app, _) = fixture_with_engine(Engine::open_postgres(&fixture.url).unwrap());
-    let db = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let db = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     browser_history_contract(app, db, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_cancelled_cleanup_releases_engine_and_does_not_block_unrelated_sends() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let (app, token) = fixture_with_engine(Engine::open_postgres(&fixture.url).unwrap());
     let first = conversation(&app);
     let second = {
@@ -881,7 +881,7 @@ async fn postgres_cancelled_cleanup_releases_engine_and_does_not_block_unrelated
         StatusCode::OK
     );
     let before = app.engine_read().unwrap().data.next_sequence;
-    let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.query_row(
         "SELECT revision FROM entities WHERE kind='room' AND key='support' FOR UPDATE",
@@ -894,7 +894,7 @@ async fn postgres_cancelled_cleanup_releases_engine_and_does_not_block_unrelated
         let app = app.clone();
         async move { browser_execute(&app, "admin", None, "/clean -1 #support".into(), false).await }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'UPDATE entities SET revision=$5 WHERE kind=$1%')", [], |row| row.get(0)).unwrap();
@@ -976,7 +976,7 @@ async fn postgres_cancelled_cleanup_releases_engine_and_does_not_block_unrelated
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_async_sends_release_engine_and_order_metadata_after_cancelled_requests() {
     for ingress in 0..3 {
-        let fixture = crate::engine::database::tests::PostgresFixture::new();
+        let fixture = crate::engine::database_test::PostgresFixture::new();
         let (app, token) = fixture_with_engine(Engine::open_postgres(&fixture.url).unwrap());
         app.engine()
             .unwrap()
@@ -1029,7 +1029,8 @@ async fn postgres_async_sends_release_engine_and_order_metadata_after_cancelled_
             .unwrap()
             .to_owned();
         let before = app.engine_read().unwrap().data.next_sequence;
-        let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+        let blocker =
+            crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
         let hold = blocker.unchecked_transaction().unwrap();
         hold.query_row(
             "SELECT sequence FROM counters WHERE id=1 FOR UPDATE",
@@ -1072,7 +1073,8 @@ async fn postgres_async_sends_release_engine_and_order_metadata_after_cancelled_
                 }
             }
         });
-        let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+        let inspect =
+            crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         loop {
             let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'UPDATE counters SET sequence=sequence+1%RETURNING sequence')", [], |row| row.get(0)).unwrap();

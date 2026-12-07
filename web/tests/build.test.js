@@ -41,7 +41,7 @@ function fixture(t) {
     );
   writeFileSync(join(root, "Cargo.lock"), "fixture lock");
   writeFileSync(join(root, "web", "pnpm-lock.yaml"), "fixture lock");
-  writeFileSync(join(root, "chat"), "existing release artifact");
+  writeFileSync(join(root, "chatd"), "existing release artifact");
   const stub = `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
@@ -52,7 +52,7 @@ fs.appendFileSync('calls.log', command + '\\n');
 if (tool === 'cargo' && args[0] === 'build') {
   const output = path.join('target', args.includes('--release') ? 'release' : 'debug');
   fs.mkdirSync(output, { recursive: true });
-  fs.writeFileSync(path.join(output, 'chat'), 'new compiled artifact');
+  fs.writeFileSync(path.join(output, 'chatd'), 'new compiled artifact');
 }
 `;
   for (const tool of ["cargo", "pnpm"])
@@ -98,7 +98,7 @@ for (const mode of ["debug", "release"]) {
       assert.equal(existsSync(join(root, "ui.tar.xz")), mode === "release");
       if (mode === "release") {
         assert.equal(
-          readFileSync(join(root, "chat"), "utf8"),
+          readFileSync(join(root, "chatd"), "utf8"),
           "new compiled artifact",
         );
         const archive = spawnSync("tar", ["-tJf", "ui.tar.xz"], {
@@ -156,7 +156,7 @@ for (const { withS3, custom, offline, network } of [
         { mode: 0o755 },
       );
       writeFileSync(
-        join(root, "target/debug/chat"),
+        join(root, "target/debug/chatd"),
         `#!${process.execPath}
 const fs=require('node:fs');
 if(process.argv.includes('--setup-local-s3')) {fs.writeFileSync('local-s3-setup.json',JSON.stringify({endpoint:process.env.CHAT_S3_ENDPOINT,bucket:process.env.CHAT_S3_BUCKET,origin:process.env.CHAT_DEBUG_ORIGIN}));process.exit(${offline ? 1 : 0});}

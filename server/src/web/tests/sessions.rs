@@ -782,7 +782,7 @@ async fn real_login_logout_and_failure_write_only_bounded_auth_event_fields() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    let db = crate::engine::database::Connection::open(&path).unwrap();
+    let db = crate::engine::database_test::Connection::open(&path).unwrap();
     let rows = db
         .prepare("SELECT username,client,outcome FROM auth_events ORDER BY sequence")
         .unwrap()

@@ -251,7 +251,7 @@ async fn system_accepts_global_command_grants_and_tracks_revocation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_native_read_commands_preserve_output_permissions_and_state() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     contract(app(Engine::open_postgres(&fixture.url).unwrap())).await;
 }
 
@@ -259,7 +259,7 @@ async fn postgres_native_read_commands_preserve_output_permissions_and_state() {
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_history_commands_release_engine_and_recheck_revocation() {
     for sudo in [false, true] {
-        let fixture = crate::engine::database::tests::PostgresFixture::new();
+        let fixture = crate::engine::database_test::PostgresFixture::new();
         let mut app = app(Engine::open_postgres(&fixture.url).unwrap());
         app.io_jobs = Arc::new(tokio::sync::Semaphore::new(64));
         {
@@ -286,7 +286,8 @@ async fn postgres_history_commands_release_engine_and_recheck_revocation() {
                     .unwrap();
             }
         }
-        let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+        let blocker =
+            crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
         let hold = blocker.unchecked_transaction().unwrap();
         hold.execute_batch("LOCK TABLE messages IN ACCESS EXCLUSIVE MODE")
             .unwrap();
@@ -306,7 +307,8 @@ async fn postgres_history_commands_release_engine_and_recheck_revocation() {
                 .await
             }
         });
-        let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+        let inspect =
+            crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
             let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%FROM messages%')", [], |row| row.get(0)).unwrap();

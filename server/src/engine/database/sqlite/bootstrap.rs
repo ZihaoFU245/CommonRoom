@@ -21,31 +21,32 @@ pub(super) async fn verify_conversation_index(db: &mut SqliteConnection) -> Resu
     ))
 }
 
+async fn schema_version(db: &mut SqliteConnection) -> Result<i64> {
+    Ok(sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(db)
+        .await?)
+}
+
+pub(in crate::engine::database) async fn require_current(db: &mut SqliteConnection) -> Result<()> {
+    let version = schema_version(db).await?;
+    validate_version(db, version).await
+}
+
+async fn validate_version(db: &mut SqliteConnection, version: i64) -> Result<()> {
+    if version != i64::from(SQLITE_SCHEMA_VERSION) {
+        return Err(Error::InvalidData(format!(
+            "Unsupported SQLite schema v{version}; expected v{SQLITE_SCHEMA_VERSION}."
+        )));
+    }
+    verify_conversation_index(db).await
+}
+
 pub(in crate::engine::database) async fn initialize(
     db: &mut SqliteConnection,
     state: &str,
     sequence: u64,
 ) -> Result<()> {
-    let mut version: i64 = sqlx::query_scalar("PRAGMA user_version")
-        .fetch_one(&mut *db)
-        .await?;
-    if version == 21 {
-        let report = super::migrate::migrate(db).await?;
-        tracing::info!(
-            from = report.from,
-            to = report.to,
-            private_keys_repaired = report.private_keys_repaired,
-            duplicate_entities_removed = report.duplicate_entities_removed,
-            cursors_merged = report.cursors_merged,
-            "Upgraded SQLite schema during startup."
-        );
-        version = i64::from(report.to);
-    }
-    if version != 0 && version != i64::from(SQLITE_SCHEMA_VERSION) {
-        return Err(Error::InvalidRequest(
-            "Unsupported SQLite schema; existing databases must be v21 or v22.",
-        ));
-    }
+    let version = schema_version(db).await?;
     if version == 0 {
         let existing: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%')")
             .fetch_one(&mut *db).await?;
@@ -55,7 +56,7 @@ pub(in crate::engine::database) async fn initialize(
             ));
         }
     } else {
-        verify_conversation_index(db).await?;
+        validate_version(db, version).await?;
     }
     (&mut *db)
         .execute("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")

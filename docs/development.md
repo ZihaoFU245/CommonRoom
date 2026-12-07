@@ -94,12 +94,12 @@ already-running database, defaulting to `postgresql://cr:pass@127.0.0.1:5432/dev
 Credentials remain environment-only. The Rust debug build defaults to development
 mode; release builds are always production. Node is only used for the existing UI
 preview. Ctrl+C or a service exiting stops chat and UI. It does not rebuild. Release
-packaging uses `rtk proxy ./auto/build.sh release` and produces `./chat` and
+packaging uses `rtk proxy ./auto/build.sh release` and produces `./chatd` and
 `./ui.tar.xz` (containing `dist/`).
 
 All shell scripts live in `auto/` and locate the repository root themselves.
 Run `rtk proxy ./auto/clean.sh` to remove `target/`, both UI bundles, Vite
-caches, `./chat`, `./ui.tar.xz`, and RustFS runtime files in `tmp/rustfs-local/`
+caches, `./chatd`, `./ui.tar.xz`, and RustFS runtime files in `tmp/rustfs-local/`
 (including local buckets). Stop running debug and RustFS processes first.
 Cleaning preserves `tmp/rustfs`, other `tmp/` files, `data/`, installed
 dependencies, lockfiles, and the PostgreSQL cluster in `pgdata/`.
@@ -448,7 +448,7 @@ an emoji without parsing thousands of unrelated glyphs in the upstream document.
 - Keep business permissions in the engine. Browser visibility/completion is not authorization. Keep all SQL, schemas, connection/session and COPY mechanics in the independent SQLite/PostgreSQL modules under `engine/database/`. Shared `engine/storage/` coordinates typed operations and committed publication; `engine/history/` owns shared caches. Avoid holding the engine read/write lock across `.await`.
 - Cargo manifests forbid application unsafe code and ignored must-use values. Clippy rejects narrowing/sign-changing casts, `unwrap`/`expect`, explicit panic/unreachable/todo/debug macros. Return errors for invalid state and conversions. `unwrap`/`expect` are allowed only in test modules; deliberately injected panics need a local documented test allowance. Never recover a poisoned engine with `into_inner`; return unavailable and require a restart.
 - Preserve password masking, session revocation, per-conversation retention, monotonically advancing read cursors, and tab-local command output. Never log credentials or message bodies.
-- Preserve compatibility with existing HEAD-schema `data/`. Published schema changes need a version increment, explicit compatibility/rejection tests, rollback behavior, and an update to [Data](data.md). SQLite startup initializes new databases as v22 and upgrades v21 while holding the folder lock. The offline `chat migrate` command uses the same upgrade. The unique `entities_id` index enforces one entity per room/private conversation id, so metadata rename operations must remove old keys before inserting renamed keys. PostgreSQL is unused and unpublished: modify its independent current v1 schema directly, without historical WIP upgrades. Unsupported schema versions are rejected unchanged. Always maintain a read-only HEAD SQLite → current PostgreSQL transfer; PostgreSQL changes must not force a SQLite migration.
+- Preserve compatibility with existing HEAD-schema `data/`. Published schema changes need a version increment, explicit compatibility/rejection tests, rollback behavior, and an update to [Data](data.md). SQLite startup initializes new databases as v22 while holding the folder lock. `chatd migrate` reports that the schema is current for v22. The unique `entities_id` index enforces one entity per room/private conversation id, so metadata rename operations must remove old keys before inserting renamed keys. PostgreSQL is unused and unpublished: modify its independent current v1 schema directly, without historical WIP upgrades. Unsupported schema versions are rejected unchanged. Always maintain a read-only HEAD SQLite → current PostgreSQL transfer; PostgreSQL changes must not force a SQLite migration.
 - Use `cargo fmt` and the web Prettier scripts. Update the relevant guides when paths, commands, protocol, configuration, or deployment behavior changes.
 
 ## Adding a feature

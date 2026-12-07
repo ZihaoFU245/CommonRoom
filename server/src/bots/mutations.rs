@@ -5,7 +5,7 @@ use super::{
     models,
 };
 use crate::{
-    engine::{PendingMessage, database},
+    engine::{PendingMessage, StorageError},
     web::{App, Change},
 };
 use axum::http::HeaderMap;
@@ -74,11 +74,11 @@ pub(super) async fn message(
             .save(Some((&key, &digest)))
             .await
             .map_err(|cause| match cause {
-                database::Error::ReceiptConflict => Error::new(
+                StorageError::ReceiptConflict => Error::new(
                     Code::IdempotencyConflict,
                     "Key already used for another message.",
                 ),
-                database::Error::ReceiptCapacity => {
+                StorageError::ReceiptCapacity => {
                     Error::new(Code::IdempotencyCapacity, "Wait for receipts to expire.")
                 }
                 cause => Error::from(crate::engine::EngineError::from(cause)),

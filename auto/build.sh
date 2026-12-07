@@ -21,10 +21,10 @@ else
 fi
 if [ "$mode" = debug ]; then
     cargo build --locked
-    printf '%s\n' 'Built target/debug/chat. Run ./auto/debug.sh.'
+    printf '%s\n' 'Built target/debug/chatd. Run ./auto/debug.sh.'
 else
     cargo build --release --locked
-    cp target/release/chat ./chat
+    cp target/release/chatd ./chatd
     tar -cJf ui.tar.xz -C web dist
-    printf '%s\n' 'Built ./chat and ./ui.tar.xz (contains dist/).'
+    printf '%s\n' 'Built ./chatd and ./ui.tar.xz (contains dist/).'
 fi

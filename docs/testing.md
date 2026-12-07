@@ -123,7 +123,7 @@ rtk pnpm --dir web test:integration
 ```
 
 `auto/build.sh` installs dependencies, bundles the UI, and compiles Rust without
-running source checks or tests in either mode. Release builds package `./chat`
+running source checks or tests in either mode. Release builds package `./chatd`
 and `./ui.tar.xz` containing `dist/`. Run `auto/check.sh` separately.
 
 The amd64 build uploads `ui.tar.xz` as the standalone `release-ui` workflow
@@ -317,7 +317,7 @@ returns an unavailable response and never reuses potentially partial state.
 
 `web/scripts/smoke.mjs` starts isolated debug/release processes on ephemeral ports and uses HTTP and real WebSockets. Every received frame passes the same runtime validator as the application. It checks authorization, commands, privacy, second-device directories, bounded room/private history, read cursors, account deletion, restart, API-only routing, base paths, trusted proxy/TLS headers, origin rejection, secure cookies, and logout disconnection. It never uses the working `data/` folder. Build both binaries first.
 
-Current-schema persistence tests cover HEAD SQLite v22 initialization and restart, lazy history loading, state/cursor preservation, unchanged v22 reopen, v21→v22 startup and offline migration with stale-key repair and cursor merging, the unique conversation-id index, and rejection of unsupported schemas including SQLite v19 and v20 without modification. Object-command tests cover scoped listings, removed media-grant arguments, and group-removal authorization.
+Current-schema persistence tests cover HEAD SQLite v22 initialization and restart, lazy history loading, state/cursor preservation, unchanged v22 reopen and migration no-op, the unique conversation-id index, integrity checking, and rejection of unsupported schemas without modification. Object-command tests cover scoped listings, removed media-grant arguments, and group-removal authorization.
 
 The trust-model regressions additionally cover su group delegation and revocation,
 protected su accounts (including disabled targets), creator ownership,

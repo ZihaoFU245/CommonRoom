@@ -4,7 +4,7 @@
 /web/dist-debug/
 /data/
 /pgdata/
-/chat
+/chatd
 /ui.tar.xz
 *.sqlite*
 .DS_Store

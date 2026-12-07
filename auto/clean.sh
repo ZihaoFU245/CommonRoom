@@ -8,7 +8,7 @@ if [ -L tmp ]; then
 fi
 
 rm -rf -- target web/dist web/dist-debug \
-    web/node_modules/.vite web/node_modules/.vite-temp chat ui.tar.xz \
+    web/node_modules/.vite web/node_modules/.vite-temp chatd ui.tar.xz \
     tmp/rustfs-local
 printf '%s\n' 'Removed server/UI build artifacts, Vite caches and local RustFS data/log/temp files.' \
     'Preserved tmp/rustfs and other files in tmp/.'

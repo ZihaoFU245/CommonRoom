@@ -112,14 +112,14 @@ pub(crate) async fn storage_server()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_cancelled_completions_keep_object_lock_until_commit() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let mut app = app(Engine::open_postgres(&fixture.url).unwrap());
     app.io_jobs = Arc::new(tokio::sync::Semaphore::new(64));
     let (storage, server) = storage_server().await;
     app.media = Some(storage.clone());
     let store = app.engine_read().unwrap().media_store();
-    let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
-    let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
+    let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     for avatar in [false, true] {
         let (base, input) = if avatar {
             ("/api/avatars/uploads", json!({"size":8}))
@@ -190,7 +190,7 @@ async fn postgres_cancelled_completions_keep_object_lock_until_commit() {
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 }
-async fn contract(mut app: App, db: crate::engine::database::Connection, postgres: bool) {
+async fn contract(mut app: App, db: crate::engine::database_test::Connection, postgres: bool) {
     let (storage, server) = storage_server().await;
     app.media = Some(storage);
     let mut changes = app.changes.subscribe();
@@ -350,7 +350,7 @@ async fn contract(mut app: App, db: crate::engine::database::Connection, postgre
         } else {
             "UPDATE media SET expires=?2 WHERE id=?1"
         },
-        crate::engine::database::params![id, expiry],
+        crate::engine::database_test::params![id, expiry],
     )
     .unwrap();
     let capped = request(
@@ -370,7 +370,7 @@ async fn contract(mut app: App, db: crate::engine::database::Connection, postgre
         } else {
             "UPDATE media SET expires=?2 WHERE id=?1"
         },
-        crate::engine::database::params![id, media.expires.unwrap()],
+        crate::engine::database_test::params![id, media.expires.unwrap()],
     )
     .unwrap();
     for input in [
@@ -481,7 +481,7 @@ async fn contract(mut app: App, db: crate::engine::database::Connection, postgre
         crate::engine::media::timestamp().saturating_sub(app.config.media.pending_ttl + 1);
     db.execute(if postgres {
         "UPDATE media SET created=$2,json=(json::jsonb || jsonb_build_object('created',$2::bigint))::text WHERE id=$1"
-    } else { "UPDATE media SET created=?2,json=json_set(json,'$.created',?2) WHERE id=?1" }, crate::engine::database::params![pending_id, created]).unwrap();
+    } else { "UPDATE media SET created=?2,json=json_set(json,'$.created',?2) WHERE id=?1" }, crate::engine::database_test::params![pending_id, created]).unwrap();
     assert!(cleanup(&app).await.unwrap());
     assert!(
         store.load(pending_id).await.is_err(),
@@ -501,7 +501,7 @@ async fn native_media_http_and_cleanup_keep_quota_permissions_and_private_reserv
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("chat.sqlite");
     let app = app(Engine::open(&path).unwrap());
-    let db = crate::engine::database::Connection::open(path).unwrap();
+    let db = crate::engine::database_test::Connection::open(path).unwrap();
     contract(app, db, false).await;
 }
 
@@ -509,15 +509,15 @@ async fn native_media_http_and_cleanup_keep_quota_permissions_and_private_reserv
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_native_media_http_and_cleanup_keep_quota_permissions_and_private_reservations_atomic()
  {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let app = app(Engine::open_postgres(&fixture.url).unwrap());
-    let db = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let db = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     contract(app, db, true).await;
 }
 
 async fn shared_media_contract(
     mut app: App,
-    db: crate::engine::database::Connection,
+    db: crate::engine::database_test::Connection,
     postgres: bool,
 ) {
     let (storage, server) = storage_server().await;
@@ -611,7 +611,7 @@ async fn shared_media_contract(
         } else {
             "UPDATE media SET json=json_set(json,'$.content_type','application/pdf') WHERE id=?1"
         },
-        crate::engine::database::params![second],
+        crate::engine::database_test::params![second],
     ).unwrap();
     let unpublished = upload(&app, &room, "unpublished.png").await;
     let library = upload(&app, "@library", "sticker.png").await;
@@ -726,7 +726,7 @@ async fn shared_media_contract(
         } else {
             "UPDATE media SET expires=?2 WHERE id=?1"
         },
-        crate::engine::database::params![direct, expiry],
+        crate::engine::database_test::params![direct, expiry],
     )
     .unwrap();
     let direct_path = "/api/media?view=%40direct%3Aalice&limit=1";
@@ -773,28 +773,28 @@ async fn shared_media_pages() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("chat.sqlite");
     let app = app(Engine::open(&path).unwrap());
-    let db = crate::engine::database::Connection::open(path).unwrap();
+    let db = crate::engine::database_test::Connection::open(path).unwrap();
     shared_media_contract(app, db, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_shared_media_pages() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let app = app(Engine::open_postgres(&fixture.url).unwrap());
-    let db = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let db = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     shared_media_contract(app, db, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_cancelled_media_reservation_releases_engine_and_orders_revocation() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let mut app = app(Engine::open_postgres(&fixture.url).unwrap());
     app.io_jobs = Arc::new(tokio::sync::Semaphore::new(4));
     let (storage, server) = storage_server().await;
     app.media = Some(storage);
-    let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.query_row(
         "SELECT key FROM entities WHERE kind='account' AND key='alice' FOR UPDATE",
@@ -816,7 +816,7 @@ async fn postgres_cancelled_media_reservation_releases_engine_and_orders_revocat
             .await
         }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT key FROM entities WHERE kind=%FOR UPDATE')", [], |row| row.get(0)).unwrap();
@@ -911,7 +911,7 @@ async fn orphan_staging_cleanup_uses_four_requests_and_acknowledges_deletions() 
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("chat.sqlite");
     let app = app(Engine::open(&path).unwrap());
-    let db = crate::engine::database::Connection::open(&path).unwrap();
+    let db = crate::engine::database_test::Connection::open(&path).unwrap();
     let store = app.engine_read().unwrap().media_store();
     let ids = {
         let engine = app.engine().unwrap();

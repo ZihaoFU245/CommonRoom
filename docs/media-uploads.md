@@ -403,7 +403,7 @@ caching or listing. Serve storage from a separate origin without chat cookies.
 Provider-specific bucket, CORS, credential, and lifecycle setup (AWS S3, Cloudflare R2,
 self-hosted RustFS) is in [Deployment](deployment.md#object-storage).
 
-SQLite upgrades v21 to v22 at startup. PostgreSQL has an
+SQLite uses schema v22. PostgreSQL has an
 independent current schema.
 
 ```sh

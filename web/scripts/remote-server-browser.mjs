@@ -343,7 +343,7 @@ export async function startRemoteServer(
       CHAT_S3_SECRET_KEY: "test-only-secret",
       RUST_LOG: "chat=info",
     });
-    child = spawn(join(root, "../target/debug/chat"), [], {
+    child = spawn(join(root, "../target/debug/chatd"), [], {
       cwd: work,
       env,
       stdio: ["pipe", "pipe", "pipe"],

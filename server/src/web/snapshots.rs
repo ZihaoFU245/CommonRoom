@@ -688,14 +688,14 @@ pub(crate) fn value(
     headers: &axum::http::HeaderMap,
     bot: bool,
 ) -> Result<Utf8Bytes, EngineError> {
-    crate::engine::database::block_on_storage(value_async(app, headers, bot))?
+    crate::engine::database_test::block_on_storage(value_async(app, headers, bot))?
 }
 #[cfg(test)]
 pub(crate) fn bot_value(
     app: &App,
     context: &crate::bots::auth::Context,
 ) -> Result<Utf8Bytes, crate::bots::error::Error> {
-    crate::engine::database::block_on_storage(bot_value_async(app, context))
+    crate::engine::database_test::block_on_storage(bot_value_async(app, context))
         .map_err(crate::bots::error::Error::storage)?
 }
 async fn value_for(app: &App, viewer: Viewer) -> Result<Baseline, SnapshotError> {

@@ -174,7 +174,7 @@ async fn native_media<T: Send + 'static>(
     access: &Access,
     id: String,
     missing: &'static str,
-    inspect: impl FnOnce(&Engine, &Identity, crate::engine::database::MediaRead) -> Result<T, ApiError>
+    inspect: impl FnOnce(&Engine, &Identity, crate::engine::MediaRead) -> Result<T, ApiError>
     + Send
     + 'static,
 ) -> Result<T, ApiError> {

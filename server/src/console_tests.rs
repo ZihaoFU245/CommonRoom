@@ -7,7 +7,7 @@ async fn command(app: &App, input: &str) -> Result<String, EngineError> {
         .await
         .map(|output| output.map_or_else(String::new, |output| output.reply))
 }
-async fn contract(mut app: App, db: crate::engine::database::Connection, postgres: bool) {
+async fn contract(mut app: App, db: crate::engine::database_test::Connection, postgres: bool) {
     app.io_jobs = Arc::new(tokio::sync::Semaphore::new(64));
     assert!(execute(&app, "  ".into()).await.unwrap().is_none());
     assert_eq!(
@@ -223,7 +223,7 @@ async fn native_console_preserves_trusted_operations_secrets_and_atomicity() {
     let path = directory.path().join("chat.sqlite");
     contract(
         app(Engine::open(&path).unwrap()),
-        crate::engine::database::Connection::open(&path).unwrap(),
+        crate::engine::database_test::Connection::open(&path).unwrap(),
         false,
     )
     .await;
@@ -241,10 +241,10 @@ async fn native_console_preserves_trusted_operations_secrets_and_atomicity() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_native_console_preserves_trusted_operations_secrets_and_atomicity() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     contract(
         app(Engine::open_postgres(&fixture.url).unwrap()),
-        crate::engine::database::Connection::postgres(&fixture.url, false).unwrap(),
+        crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap(),
         true,
     )
     .await;
@@ -262,10 +262,10 @@ async fn postgres_native_console_preserves_trusted_operations_secrets_and_atomic
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_cancelled_console_jobs_drain_before_shutdown_checkpoint() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let mut app = app(Engine::open_postgres(&fixture.url).unwrap());
     app.io_jobs = Arc::new(tokio::sync::Semaphore::new(64));
-    let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.query_row("SELECT id FROM state WHERE id=1 FOR UPDATE", [], |row| {
         row.get::<_, i64>(0)
@@ -282,7 +282,7 @@ async fn postgres_cancelled_console_jobs_drain_before_shutdown_checkpoint() {
             .map(|output| output.is_some())
         }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO state%')", [], |row| row.get(0)).unwrap();

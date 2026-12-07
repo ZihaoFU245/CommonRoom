@@ -1,6 +1,6 @@
 //! Authorized, cursor-paged attachment shares for a single conversation.
 use super::*;
-use crate::engine::{MediaStore, database::AttachmentShare, media::timestamp};
+use crate::engine::{AttachmentShare, MediaStore, media::timestamp};
 use axum::{
     Extension,
     extract::{Query, State},

@@ -108,7 +108,7 @@ pub(crate) fn browser_with_interests(
     changes: &[Change],
     interests: &mut super::transport::Interests,
 ) -> Result<(String, Vec<Utf8Bytes>), EngineError> {
-    crate::engine::database::block_on_storage(browser_with_interests_async(
+    crate::engine::database_test::block_on_storage(browser_with_interests_async(
         app, headers, bot, changes, interests,
     ))?
 }

@@ -13,7 +13,7 @@ BENCHMARK = Path('server/src/engine/tests/benchmarks.rs')
 
 
 def run_benchmark(tree, label):
-    target = 'chat-storage-baseline' if label == 'baseline' else 'chat'
+    target = 'chat-storage-baseline' if label == 'baseline' else 'chatd'
     env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / 'target'))
     print(f'Building {label} release benchmark...', flush=True)
     build = subprocess.run(

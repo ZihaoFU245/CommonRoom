@@ -5,16 +5,15 @@ Git `HEAD` commit captured when the UI was built (or the development server
 started). It appears in completion and `/help`, needs no command grant, and keeps
 its output in the current tab. Extra arguments are rejected.
 
-Run `chat --version` (or `./chat --version`) to print the server package version
+Run `chatd --version` (or `./chatd --version`) to print the server package version
 and full build-time commit and exit before opening data or starting the listener.
 Both commands work in debug and release builds. Builds from source archives
 without Git metadata show `unknown` for the commit. The UI and server report
 their own builds, so separately deployed artifacts may show different commits.
 
-Run `chat migrate [DATA_FOLDER]` with the server stopped to apply the SQLite
-upgrade without starting the server. It defaults to `CHAT_DATA`, then `data/`, takes
-the server folder lock, and is idempotent on the current schema. See
-[Data](data.md#offline-schema-migration) for the backup and upgrade steps.
+Run `chatd --help` for server startup and maintenance commands.
+[Data](data.md#database-maintenance) covers schema migration and integrity checks.
+[PostgreSQL](postgresql.md#transfer-an-existing-head-sqlite-database) covers transfer.
 
 Type commands in the composer. `/help` lists commands permitted here; `/man user`,
 `/man room`, and `/man grant` explain syntax and authorization. Commands check both

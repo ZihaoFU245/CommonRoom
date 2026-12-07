@@ -9,8 +9,8 @@ mod cursors;
 mod entities;
 #[cfg(test)]
 mod maintenance;
-mod migration;
-pub(crate) use migration::migrate_sqlite_schema;
+mod offline;
+pub(crate) use offline::{check_database, require_current_schema, transfer_sqlite};
 #[cfg(test)]
 mod receipts;
 pub(super) use entities::data_from_snapshot;

@@ -3,7 +3,7 @@
 //! exclusively before preparation, so authority stays stable through native commit
 //! and publication. Engine guards cover memory operations only.
 #[cfg(test)]
-use crate::engine::database;
+use crate::engine::database_test;
 use crate::engine::{Engine, EngineError};
 #[cfg(test)]
 use std::ops::{Deref, DerefMut};
@@ -144,7 +144,7 @@ impl Coordinator {
         if let Ok(permit) = self.metadata.clone().try_write_owned() {
             return Ok(permit);
         }
-        database::block_on_storage(self.metadata.clone().write_owned()).map_err(Into::into)
+        database_test::block_on_storage(self.metadata.clone().write_owned()).map_err(Into::into)
     }
     pub(crate) async fn conversation(
         self: &Arc<Self>,

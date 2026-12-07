@@ -15,7 +15,7 @@ async fn live_socket_recovers_a_failed_read_without_another_broadcast_and_closes
             .unwrap();
         engine.data.rooms["recovery"].id.clone()
     };
-    let database = crate::engine::database::Connection::open(&path).unwrap();
+    let database = crate::engine::database_test::Connection::open(&path).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel();

@@ -190,7 +190,7 @@ try {
   // Exercise the exact setup used by debug.sh, including an existing bucket.
   for (let attempt = 0; attempt < 2; attempt++) {
     const setup = launch(
-      join(root, "target/debug/chat"),
+      join(root, "target/debug/chatd"),
       ["--setup-local-s3"],
       env,
     );
@@ -205,7 +205,7 @@ try {
       media: { cleanup_interval: 1, cleanup_batch: 2 },
     }),
   );
-  let chat = launch(join(root, "target/debug/chat"), [], env);
+  let chat = launch(join(root, "target/debug/chatd"), [], env);
   await until(
     () =>
       chat.failure ||
@@ -668,7 +668,7 @@ try {
   );
   saved.media.cleanup_interval = 86400;
   await writeFile(join(env.CHAT_DATA, "config.json"), JSON.stringify(saved));
-  chat = launch(join(root, "target/debug/chat"), [], env);
+  chat = launch(join(root, "target/debug/chatd"), [], env);
   await until(
     () => chat.exitCode !== null || chat.output.includes("Chat server ready"),
     "restarted chat",

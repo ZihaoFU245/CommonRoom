@@ -151,7 +151,7 @@ async fn sqlite_room_avatar_enforces_permissions_caches_and_recovers() {
 #[tokio::test]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_room_avatar_enforces_permissions_caches_and_recovers() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let room = room_avatar_contract(app(Engine::open_postgres(&fixture.url).unwrap())).await;
     let engine = Engine::open_postgres(&fixture.url).unwrap();
     assert_eq!(engine.data.rooms["photos"].id, room);
@@ -161,9 +161,9 @@ async fn postgres_room_avatar_enforces_permissions_caches_and_recovers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_http_abort_during_profile_commit_still_publishes_and_stays_healthy() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let app = app(Engine::open_postgres(&fixture.url).unwrap());
-    let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     // A deferred trigger runs during COMMIT, after the ambiguity guard is set.
     blocker.execute_batch("CREATE FUNCTION delay_profile_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(1128808799::bigint); RETURN NEW; END $$; CREATE CONSTRAINT TRIGGER delay_profile_commit AFTER UPDATE ON entities DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind='account' AND NEW.key='alice') EXECUTE FUNCTION delay_profile_commit(); SELECT pg_advisory_lock(1128808799::bigint);").unwrap();
     let mut changes = app.changes.subscribe();
@@ -171,7 +171,7 @@ async fn postgres_http_abort_during_profile_commit_still_publishes_and_stays_hea
         let app = app.clone();
         async move { request(&app, "alice", "POST", "/api/color", json!({"color":"teal"})).await }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query='COMMIT')", [], |r| r.get(0)).unwrap();
@@ -218,7 +218,7 @@ async fn postgres_http_abort_during_profile_commit_still_publishes_and_stays_hea
     );
 }
 
-async fn contract(mut app: App, db: crate::engine::database::Connection, postgres: bool) {
+async fn contract(mut app: App, db: crate::engine::database_test::Connection, postgres: bool) {
     app.io_jobs = Arc::new(tokio::sync::Semaphore::new(64));
     let (storage, server) = storage_server().await;
     app.media = Some(storage);
@@ -449,7 +449,7 @@ async fn native_avatar_profile_commits_are_atomic_replay_safe_and_visible() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("chat.sqlite");
     let app = app(Engine::open(&path).unwrap());
-    let db = crate::engine::database::Connection::open(&path).unwrap();
+    let db = crate::engine::database_test::Connection::open(&path).unwrap();
     contract(app, db, false).await;
     let engine = Engine::open(&path).unwrap();
     assert_eq!(
@@ -466,16 +466,16 @@ async fn native_avatar_profile_commits_are_atomic_replay_safe_and_visible() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_native_avatar_profile_commits_are_atomic_replay_safe_and_visible() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let app = app(Engine::open_postgres(&fixture.url).unwrap());
-    let db = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let db = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     contract(app, db, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_avatar_retry_id_cannot_be_claimed_by_two_accounts() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let mut app = app(Engine::open_postgres(&fixture.url).unwrap());
     app.io_jobs = Arc::new(tokio::sync::Semaphore::new(64));
     app.media = Some(crate::media::tests::test_storage("http://127.0.0.1:1"));
@@ -506,7 +506,7 @@ async fn postgres_avatar_retry_id_cannot_be_claimed_by_two_accounts() {
             .0,
         StatusCode::OK
     );
-    let db = crate::engine::database::Connection::postgres(&fixture.url, true).unwrap();
+    let db = crate::engine::database_test::Connection::postgres(&fixture.url, true).unwrap();
     assert_eq!(
         db.query_row("SELECT count(*) FROM media", [], |row| row.get::<_, i64>(0))
             .unwrap(),
@@ -517,13 +517,13 @@ async fn postgres_avatar_retry_id_cannot_be_claimed_by_two_accounts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
 async fn postgres_profile_writes_progress_independently_and_cancelled_updates_publish() {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let mut app = app(Engine::open_postgres(&fixture.url).unwrap());
     app.io_jobs = Arc::new(tokio::sync::Semaphore::new(64));
     app.engine()
         .unwrap()
         .set_avatar_hosts(["example.com".into()].into());
-    let blocker = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.query_row(
         "SELECT key FROM entities WHERE kind='account' AND key='alice' FOR UPDATE",
@@ -535,7 +535,7 @@ async fn postgres_profile_writes_progress_independently_and_cancelled_updates_pu
         let app = app.clone();
         async move { request(&app, "alice", "POST", "/api/color", json!({"color":"red"})).await }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT projection #>> % FROM entities WHERE kind=%FOR UPDATE')", [], |row| row.get(0)).unwrap();
@@ -628,7 +628,7 @@ async fn postgres_linkless_media_fences_reference_changes_during_avatar_lookup()
 }
 
 async fn avatar_read_race(reference_change: bool) {
-    let fixture = crate::engine::database::tests::PostgresFixture::new();
+    let fixture = crate::engine::database_test::PostgresFixture::new();
     let mut app = app(Engine::open_postgres(&fixture.url).unwrap());
     app.media = Some(crate::media::tests::test_storage("http://127.0.0.1:1"));
     let (avatar, attachment) = {
@@ -678,7 +678,7 @@ async fn avatar_read_race(reference_change: bool) {
         }
         (avatar.id, attachment)
     };
-    let db = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let db = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let hold = db.unchecked_transaction().unwrap();
     hold.execute_batch("LOCK TABLE messages IN ACCESS EXCLUSIVE MODE")
         .unwrap();
@@ -709,7 +709,7 @@ async fn avatar_read_race(reference_change: bool) {
             }
         }
     });
-    let inspect = crate::engine::database::Connection::postgres(&fixture.url, false).unwrap();
+    let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
         let waiting: bool = inspect.query_row("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT conversation FROM messages WHERE conversation=ANY%')", [], |row| row.get(0)).unwrap();
@@ -729,7 +729,7 @@ async fn avatar_read_race(reference_change: bool) {
         inspect
             .execute(
                 "DELETE FROM message_media WHERE media_id=$1",
-                crate::engine::database::params![id],
+                crate::engine::database_test::params![id],
             )
             .unwrap();
         app.engine

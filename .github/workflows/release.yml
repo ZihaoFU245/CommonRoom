@@ -51,7 +51,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           mkdir release-assets
-          tar -cJf "release-assets/chat-linux-${ARCH}.tar.xz" chat
+          tar -cJf "release-assets/chatd-linux-${ARCH}.tar.xz" chatd
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.arch }}

@@ -282,7 +282,7 @@ mod tests {
             .0,
             StatusCode::CONFLICT
         );
-        let db = crate::engine::database::Connection::open(&db_path).unwrap();
+        let db = crate::engine::database_test::Connection::open(&db_path).unwrap();
         db.execute_batch("CREATE TRIGGER reject_clear BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
         assert_eq!(
             request(&app, "alice", "POST", &path, clear.clone()).await.0,
@@ -416,8 +416,8 @@ async fn room_cleanup_duration_preserves_newer_messages_and_other_rooms() {
             .unwrap();
         engine.data.rooms["dated"].id.clone()
     };
-    let db = crate::engine::database::Connection::open(&path).unwrap();
-    db.execute("UPDATE messages SET json=json_set(json,'$.time',?2) WHERE conversation=?1 AND sequence=(SELECT min(sequence) FROM messages WHERE conversation=?1)", crate::engine::database::params![room, now()-8*86400]).unwrap();
+    let db = crate::engine::database_test::Connection::open(&path).unwrap();
+    db.execute("UPDATE messages SET json=json_set(json,'$.time',?2) WHERE conversation=?1 AND sequence=(SELECT min(sequence) FROM messages WHERE conversation=?1)", crate::engine::database_test::params![room, now()-8*86400]).unwrap();
     let route = format!("/api/rooms/{room}/cleanup");
     let (status, matched) = request(
         &app,

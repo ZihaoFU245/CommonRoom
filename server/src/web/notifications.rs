@@ -492,7 +492,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires CHAT_TEST_POSTGRES_URL; run PostgreSQL tests with --test-threads=1"]
     async fn postgres_web_push_subscription_survives_restart_and_expires_with_its_session() {
-        let fixture = crate::engine::database::tests::PostgresFixture::new();
+        let fixture = crate::engine::database_test::PostgresFixture::new();
         let app = app(Engine::open_postgres(&fixture.url).unwrap());
         let (runtime, _) = crate::push::Runtime::new(Some("test-key".into()));
         app.engine().unwrap().push = Some(runtime);
