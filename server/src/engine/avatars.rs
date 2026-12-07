@@ -223,8 +223,8 @@ impl Engine {
         let Some(pending) = pending else {
             return Ok(false);
         };
-        database::block_on_storage(pending.save())??;
-        self.publish_profile(pending)
+        let committed = database::block_on_storage(pending.save())??;
+        self.publish_profile(committed)
     }
     #[cfg(test)]
     pub(crate) fn allocate_avatar(&self, user: &str, size: u64) -> Result<Media, EngineError> {

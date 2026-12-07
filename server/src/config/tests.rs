@@ -217,6 +217,15 @@ fn database_selection_change_during_startup_is_rejected_before_saving() {
     let raw = r#"{"database":{"backend":"postgres"}}"#;
     let path = dir.path().join("config.json");
     std::fs::write(&path, raw).unwrap();
+    let error = crate::engine::Engine::open_configured(dir.path(), &prepared, None)
+        .map(|_| ())
+        .unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("Configuration changed during startup")
+    );
+    assert!(!dir.path().join("chat.sqlite").exists());
     assert!(prepared.persist(dir.path()).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     let config = Config::load(dir.path()).unwrap();

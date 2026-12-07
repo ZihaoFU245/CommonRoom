@@ -55,8 +55,10 @@ pub(crate) struct SessionWrite {
     at: u64,
     revocations: Option<(VecDeque<(String, u64)>, String)>,
 }
+pub(crate) struct CommittedSessions(SessionWrite);
+
 impl SessionWrite {
-    pub(crate) async fn save(self) -> Result<Self, EngineError> {
+    pub(crate) async fn save(self) -> Result<CommittedSessions, EngineError> {
         let mut batch =
             storage::session_write(&self.before, &self.after, self.at, self.event.as_ref())?;
         if let Some((_, json)) = &self.revocations {
@@ -66,7 +68,7 @@ impl SessionWrite {
         }
         self.store.database.save_metadata(&batch).await?;
         drop(batch);
-        Ok(self)
+        Ok(CommittedSessions(self))
     }
 }
 impl Engine {
@@ -286,7 +288,11 @@ impl Engine {
             }),
         )
     }
-    pub(crate) fn publish_sessions(&mut self, pending: SessionWrite) -> Result<(), EngineError> {
+    pub(crate) fn publish_sessions(
+        &mut self,
+        committed: CommittedSessions,
+    ) -> Result<(), EngineError> {
+        let pending = committed.0;
         if self.data.sessions != pending.before {
             self.recovery_failed = true;
             return Err(EngineError::Unavailable(

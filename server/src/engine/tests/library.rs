@@ -11,8 +11,7 @@ pub(crate) fn upload(engine: &Engine, user: &str) -> media::Media {
     let pending = engine
         .prepare_media_allocation(user, "@library", "sticker.png", 8, BTreeMap::new())
         .unwrap();
-    run(pending.save()).unwrap();
-    let mut media = pending.media;
+    let mut media = run(pending.save()).unwrap().media;
     media.ready = true;
     media.content_type = "image/png".into();
     media.object_key = media.final_key();
@@ -1283,14 +1282,14 @@ fn metadata_media_usage_contract(mut engine: Engine) {
     let pending = engine
         .prepare_media_allocation("bob", &room, "pending.png", 5, BTreeMap::new())
         .unwrap();
-    run(pending.save()).unwrap();
+    let committed = run(pending.save()).unwrap();
     assert_eq!(inspect(&engine, "bob"), 13);
     // A lowered quota does not cap the reported usage or delete existing media.
     engine
         .execute(None, None, "/user set bob media.user_quota 7")
         .unwrap();
     assert_eq!(inspect(&engine, "bob"), 13);
-    let retiring = pending.media;
+    let retiring = committed.media;
     run(engine
         .media_store()
         .abandon(&retiring.id, &retiring.uploader))

@@ -6,7 +6,7 @@ use crate::bots::{
 };
 
 pub(crate) struct PendingMessage {
-    pub(crate) database: database::Handle,
+    database: database::Handle,
     pub(crate) history: std::sync::Arc<HistoryStore>,
     pub(crate) message: Message,
     pub(crate) conversation: String,
@@ -21,6 +21,22 @@ pub(crate) struct PendingMessage {
     library_independent: bool,
     new_conversation: Option<String>,
 }
+/// The persisted result travels with the exact plan that produced it.
+pub(crate) struct CommittedMessage {
+    pending: PendingMessage,
+    commit: database::MessageCommit,
+}
+
+impl CommittedMessage {
+    pub(crate) fn conversation(&self) -> &str {
+        &self.pending.conversation
+    }
+
+    pub(crate) fn creates_conversation(&self) -> bool {
+        self.pending.creates_conversation()
+    }
+}
+
 pub(super) enum PendingMutation {
     Append,
     Edit {
@@ -376,6 +392,13 @@ impl Engine {
     }
     pub(crate) fn publish_message(
         &mut self,
+        message: CommittedMessage,
+    ) -> Result<SendResult, EngineError> {
+        self.publish_message_commit(message.pending, message.commit)
+    }
+
+    pub(super) fn publish_message_commit(
+        &mut self,
         mut append: PendingMessage,
         commit: database::MessageCommit,
     ) -> Result<SendResult, EngineError> {
@@ -644,11 +667,32 @@ impl PendingMessage {
             at: now(),
         })
     }
-    pub(crate) async fn save(
-        &self,
+    async fn persist(self, receipt: Option<(&str, &str)>) -> database::Result<CommittedMessage> {
+        let commit = self.database.save_message(&self.write(receipt)?).await?;
+        Ok(CommittedMessage {
+            pending: self,
+            commit,
+        })
+    }
+
+    pub(crate) async fn save(self) -> Result<CommittedMessage, EngineError> {
+        Ok(self.persist(None).await?)
+    }
+
+    pub(crate) async fn save_bot(
+        self,
         receipt: Option<(&str, &str)>,
-    ) -> database::Result<database::MessageCommit> {
-        self.database.save_message(&self.write(receipt)?).await
+    ) -> Result<CommittedMessage, Error> {
+        self.persist(receipt).await.map_err(|error| match error {
+            database::Error::ReceiptConflict => Error::new(
+                Code::IdempotencyConflict,
+                "Key already used for another message.",
+            ),
+            database::Error::ReceiptCapacity => {
+                Error::new(Code::IdempotencyCapacity, "Wait for receipts to expire.")
+            }
+            error => Error::from(EngineError::from(error)),
+        })
     }
 }
 

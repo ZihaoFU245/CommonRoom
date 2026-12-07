@@ -10,6 +10,8 @@ pub(crate) struct PendingHistory {
     cleanups: Vec<(String, u64)>,
     audit: Audit,
 }
+pub(crate) struct CommittedHistory(PendingHistory);
+
 struct Target {
     id: String,
     key: String,
@@ -84,6 +86,13 @@ impl Engine {
     }
     pub(crate) fn publish_history(
         &mut self,
+        committed: CommittedHistory,
+    ) -> Result<CommandChange, EngineError> {
+        self.publish_history_commit(committed.0)
+    }
+
+    pub(super) fn publish_history_commit(
+        &mut self,
         pending: PendingHistory,
     ) -> Result<CommandChange, EngineError> {
         for target in &pending.targets {
@@ -152,9 +161,9 @@ impl PendingHistory {
         batch.operations.push(MetadataOp::AppendAudit(&self.audit));
         batch
     }
-    pub(crate) async fn save(&self) -> Result<(), EngineError> {
+    pub(crate) async fn save(self) -> Result<CommittedHistory, EngineError> {
         self.database.save_metadata(&self.write()).await?;
-        Ok(())
+        Ok(CommittedHistory(self))
     }
 }
 

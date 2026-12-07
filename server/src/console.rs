@@ -48,12 +48,11 @@ pub fn start(app: App) {
     });
     let _worker = tokio::spawn(async move {
         loop {
-            let shutdown = app.shutdown.notified();
-            if app.stopping.load(std::sync::atomic::Ordering::SeqCst) {
-                break;
-            }
-            let request =
-                tokio::select! { _ = shutdown => break, request = requests.recv() => request };
+            let request = tokio::select! {
+                biased;
+                _ = app.wait_for_shutdown() => break,
+                request = requests.recv() => request,
+            };
             let Some(request) = request else {
                 break;
             };
@@ -218,11 +217,11 @@ async fn action(app: &App, input: String) -> Result<String, EngineError> {
                 engine.prepare_retraction(None, None, &plan.action, &id, &original)
             })
             .await?;
-        pending.save().await?;
+        let committed = pending.save().await?;
         let changes = app.changes.clone();
         return app
             .with_conversation(&ordering, move |engine| {
-                if let Some(change) = Change::command(engine.publish_history(pending)?) {
+                if let Some(change) = Change::command(engine.publish_history(committed)?) {
                     let _ = changes.send(change);
                 }
                 Ok::<_, EngineError>("Message deleted.".into())
@@ -237,11 +236,11 @@ async fn action(app: &App, input: String) -> Result<String, EngineError> {
     let Some(pending) = pending else {
         return Ok(reply);
     };
-    let commit = pending.save(None).await?;
+    let commit = pending.save().await?;
     let changes = app.changes.clone();
     app.with_conversation(&ordering, move |engine| {
-        let id = pending.conversation.clone();
-        engine.publish_message(pending, commit)?;
+        let id = commit.conversation().to_owned();
+        engine.publish_message(commit)?;
         let _ = changes.send(Change::Conversation(id));
         Ok::<_, EngineError>(reply)
     })
@@ -285,10 +284,10 @@ async fn cleanup(app: &App, input: String) -> Result<String, EngineError> {
     let Some(pending) = pending else {
         return Ok(reply);
     };
-    pending.save().await?;
+    let committed = pending.save().await?;
     let changes = app.changes.clone();
     app.with_conversation(&ordering, move |engine| {
-        if let Some(change) = Change::command(engine.publish_history(pending)?) {
+        if let Some(change) = Change::command(engine.publish_history(committed)?) {
             let _ = changes.send(change);
         }
         Ok::<_, EngineError>(reply)

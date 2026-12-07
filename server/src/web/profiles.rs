@@ -80,10 +80,10 @@ pub(super) async fn update(app: &App, access: Access, update: Update) -> Result<
         if pending.changes_profile() {
             app.admission.profile_change(&identity.account)?;
         }
-        pending.save().await?;
+        let committed = pending.save().await?;
         let changes = app.changes.clone();
         app.with_conversation(&ordering, move |engine| -> Result<_, ApiError> {
-            let changed = engine.publish_profile(pending)?;
+            let changed = engine.publish_profile(committed)?;
             if changed {
                 let change = if color {
                     Change::Metadata(engine.metadata_change())

@@ -11,11 +11,13 @@ pub(crate) struct PendingProfile {
     ready: Option<Media>,
     colors: bool,
 }
+pub(crate) struct CommittedProfile(PendingProfile);
+
 impl PendingProfile {
     pub(crate) fn changes_profile(&self) -> bool {
         self.after.is_some()
     }
-    pub(crate) async fn save(&self) -> Result<(), EngineError> {
+    pub(crate) async fn save(self) -> Result<CommittedProfile, EngineError> {
         let json = self.after.as_ref().map(serde_json::to_string).transpose()?;
         let at = now();
         let ready = self
@@ -32,7 +34,7 @@ impl PendingProfile {
                 at,
             })
             .await?;
-        Ok(())
+        Ok(CommittedProfile(self))
     }
 }
 impl Engine {
@@ -141,7 +143,11 @@ impl Engine {
         }
         Ok(pending)
     }
-    pub(crate) fn publish_profile(&mut self, pending: PendingProfile) -> Result<bool, EngineError> {
+    pub(crate) fn publish_profile(
+        &mut self,
+        committed: CommittedProfile,
+    ) -> Result<bool, EngineError> {
+        let pending = committed.0;
         if self.data.users.get(&pending.user) != Some(&pending.before) {
             self.recovery_failed = true;
             return Err(EngineError::Unavailable(

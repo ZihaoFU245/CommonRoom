@@ -127,11 +127,10 @@ pub(crate) async fn read(
                 "Message is no longer in this conversation.",
             ));
         }
-        cursor.save().await?;
+        let committed = cursor.save().await?;
         let changes = app.changes.clone();
         app.with_conversation(&ordering, move |engine| -> Result<_, ApiError> {
-            let user = cursor.user.clone();
-            if engine.publish_read(cursor)? {
+            if let Some(user) = engine.publish_read(committed)? {
                 let _ = changes.send(Change::Read(user));
             }
             Ok(Json(json!({"ok":true})))

@@ -3,12 +3,14 @@ use super::*;
 pub(crate) struct CursorWrite {
     database: database::Handle,
     history: std::sync::Arc<HistoryStore>,
-    pub(crate) user: String,
+    user: String,
     key: String,
     conversation: String,
     through: u64,
     pub(crate) unchanged: bool,
 }
+pub(crate) struct CommittedRead(CursorWrite);
+
 impl Engine {
     pub(crate) fn prepare_read(
         &self,
@@ -30,8 +32,13 @@ impl Engine {
             through,
         })
     }
-    pub(crate) fn publish_read(&mut self, cursor: CursorWrite) -> Result<bool, EngineError> {
-        self.publish_read_position(&cursor.user, &cursor.key, cursor.through)
+    pub(crate) fn publish_read(
+        &mut self,
+        committed: CommittedRead,
+    ) -> Result<Option<String>, EngineError> {
+        let cursor = committed.0;
+        let changed = self.publish_read_position(&cursor.user, &cursor.key, cursor.through)?;
+        Ok(changed.then_some(cursor.user))
     }
 }
 impl CursorWrite {
@@ -40,7 +47,7 @@ impl CursorWrite {
             .contains_sequence_async(&self.conversation, self.through)
             .await
     }
-    pub(crate) async fn save(&self) -> Result<(), EngineError> {
+    pub(crate) async fn save(self) -> Result<CommittedRead, EngineError> {
         if self.unchanged {
             self.history.ensure_available_async().await?;
         } else {
@@ -52,6 +59,6 @@ impl CursorWrite {
                 })
                 .await?;
         }
-        Ok(())
+        Ok(CommittedRead(self))
     }
 }

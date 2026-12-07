@@ -27,6 +27,18 @@ pub(crate) struct Coordinator {
     pub(crate) audit: AsyncMutex<()>,
     conversations: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
 }
+// Release shutdown waiters even if the detached recovery task unwinds.
+struct RecoveryRun(Arc<Coordinator>);
+
+impl Drop for RecoveryRun {
+    fn drop(&mut self) {
+        self.0
+            .recovering
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.0.recovery_done.notify_waiters();
+    }
+}
+
 #[derive(Default)]
 struct WaitStats {
     completed: std::sync::atomic::AtomicU64,
@@ -122,6 +134,13 @@ impl Coordinator {
             }
             notified.await;
         }
+    }
+    fn begin_recovery(self: &Arc<Self>) -> Option<RecoveryRun> {
+        use std::sync::atomic::Ordering;
+        self.recovering
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| RecoveryRun(self.clone()))
     }
     pub(crate) async fn metadata(self: &Arc<Self>) -> Result<MetadataPermit, EngineError> {
         let guard = self
@@ -288,21 +307,25 @@ impl super::App {
                 EngineError::Internal("Mutation permit belongs to another engine.".into()).into(),
             );
         }
-        let app = self.clone();
+        self.with_engine_write(permit, |app, engine| app.mutate_engine(engine, mutate))
+            .await
+    }
+
+    async fn with_engine_write<T, E, P: EnginePermit>(
+        &self,
+        permit: &P,
+        write: impl FnOnce(&Self, std::sync::RwLockWriteGuard<'_, Engine>) -> Result<T, E>
+        + Send
+        + 'static,
+    ) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<EngineError> + Send + 'static,
+    {
         match self.engine.try_write() {
             Ok(engine) => {
                 return std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-                    let mut engine = engine;
-                    let result = engine
-                        .ensure_memory()
-                        .map_err(E::from)
-                        .and_then(|()| mutate(&mut engine));
-                    let recover = engine.needs_memory_recovery();
-                    drop(engine);
-                    if recover {
-                        app.schedule_memory_recovery();
-                    }
-                    result
+                    write(self, engine)
                 }))
                 .map_err(|_| E::from(EngineError::unavailable("Mutation worker panicked")))?;
             }
@@ -311,73 +334,80 @@ impl super::App {
             }
             Err(std::sync::TryLockError::WouldBlock) => {}
         }
+        let app = self.clone();
         let permit = permit.clone();
         tokio::task::spawn_blocking(move || {
-            let mut engine = app
+            // The worker retains ordering through publication even if its caller is cancelled.
+            let _permit = permit;
+            let engine = app
                 .engine
                 .write()
                 .map_err(|_| EngineError::unavailable("Engine state poisoned"))?;
-            let result = engine
-                .ensure_memory()
-                .map_err(E::from)
-                .and_then(|()| mutate(&mut engine));
-            let recover = engine.needs_memory_recovery();
-            drop(engine);
-            drop(permit);
-            if recover {
-                app.schedule_memory_recovery();
-            }
-            result
+            write(&app, engine)
         })
         .await
         .map_err(|error| E::from(EngineError::unavailable(error)))?
     }
 
-    fn schedule_memory_recovery(&self) {
-        use std::sync::atomic::Ordering;
-        if self.mutations.recovering.swap(true, Ordering::AcqRel) {
-            return;
+    fn mutate_engine<T, E>(
+        &self,
+        mut engine: std::sync::RwLockWriteGuard<'_, Engine>,
+        mutate: impl FnOnce(&mut Engine) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<EngineError>,
+    {
+        let result = engine
+            .ensure_memory()
+            .map_err(E::from)
+            .and_then(|()| mutate(&mut engine));
+        let recover = engine.needs_memory_recovery();
+        drop(engine);
+        if recover {
+            self.schedule_memory_recovery();
         }
+        result
+    }
+
+    fn schedule_memory_recovery(&self) {
+        let Some(run) = self.mutations.begin_recovery() else {
+            return;
+        };
         let app = self.clone();
         tokio::spawn(async move {
-            let result = async {
-                // Recovery is single-flight and participates in shutdown drain.
-                let _io = app
-                    .io_jobs
-                    .clone()
-                    .acquire_owned()
-                    .await
-                    .map_err(EngineError::unavailable)?;
-                let _metadata = app.mutations.recovery_metadata().await;
-                let database = {
-                    let mut engine = app
-                        .engine
-                        .write()
-                        .map_err(|_| EngineError::unavailable("Engine state poisoned"))?;
-                    engine.begin_memory_recovery()
-                };
-                let Some(database) = database else {
-                    return Ok::<_, EngineError>(());
-                };
-                let (snapshot, cursors) = database.recovery_snapshot().await?;
-                {
-                    let mut engine = app
-                        .engine
-                        .write()
-                        .map_err(|_| EngineError::unavailable("Engine state poisoned"))?;
-                    engine.restore_committed_metadata(snapshot, cursors)?;
-                }
-                // Invalidate all audiences only after validated state is installed.
-                let _ = app.changes.send(super::Change::All);
-                Ok(())
+            if let Err(error) = app.recover_memory(run).await {
+                tracing::error!(%error, "Committed-state recovery failed; restart required");
             }
-            .await;
-            if let Err(error) = result {
-                tracing::error!(%error,"Committed-state recovery failed; restart required");
-            }
-            app.mutations.recovering.store(false, Ordering::Release);
-            app.mutations.recovery_done.notify_waiters();
         });
+    }
+
+    async fn recover_memory(&self, run: RecoveryRun) -> Result<(), EngineError> {
+        // Recovery participates in shutdown drain and owns the exclusive metadata fence.
+        let _io = self
+            .io_jobs
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(EngineError::unavailable)?;
+        let metadata = self.mutations.recovery_metadata().await;
+        // Clear the single-flight flag before allowing a new publication.
+        let _run = run;
+        let recovery = self
+            .with_engine_write(&metadata, |_, mut engine| {
+                Ok::<_, EngineError>(engine.begin_memory_recovery())
+            })
+            .await?;
+        let Some(recovery) = recovery else {
+            return Ok(());
+        };
+        let recovered = recovery.load().await?;
+        self.with_engine_write(&metadata, move |_, mut engine| {
+            engine.restore_committed_metadata(recovered)
+        })
+        .await?;
+        // Invalidate all audiences only after validated state is installed.
+        let _ = self.changes.send(super::Change::All);
+        Ok(())
     }
 }
 

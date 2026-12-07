@@ -5,7 +5,7 @@ use super::{
     models,
 };
 use crate::{
-    engine::{PendingMessage, StorageError},
+    engine::PendingMessage,
     web::{App, Change},
 };
 use axum::http::HeaderMap;
@@ -70,23 +70,11 @@ pub(super) async fn message(
             })
             .await?;
         }
-        let commit = append
-            .save(Some((&key, &digest)))
-            .await
-            .map_err(|cause| match cause {
-                StorageError::ReceiptConflict => Error::new(
-                    Code::IdempotencyConflict,
-                    "Key already used for another message.",
-                ),
-                StorageError::ReceiptCapacity => {
-                    Error::new(Code::IdempotencyCapacity, "Wait for receipts to expire.")
-                }
-                cause => Error::from(crate::engine::EngineError::from(cause)),
-            })?;
+        let commit = append.save_bot(Some((&key, &digest))).await?;
         let changes = app.changes.clone();
         let sent = app
             .with_conversation(&permit, move |engine| -> Result<_, Error> {
-                let sent = engine.publish_message(append, commit)?;
+                let sent = engine.publish_message(commit)?;
                 // Publish committed state even if a credential expired during I/O.
                 let _ = changes.send(Change::Conversation(input.conversation_id));
                 context.user(engine)?;
@@ -155,13 +143,10 @@ pub(super) async fn reaction(
             })
             .await?;
         if let Some(pending) = pending {
-            let commit = pending
-                .save(None)
-                .await
-                .map_err(|cause| Error::from(crate::engine::EngineError::from(cause)))?;
+            let commit = pending.save().await?;
             let changes = app.changes.clone();
             app.with_conversation(&permit, move |engine| -> Result<_, Error> {
-                engine.publish_message(pending, commit)?;
+                engine.publish_message(commit)?;
                 let _ = changes.send(Change::Conversation(id));
                 context.user(engine).map(|_| ())
             })
@@ -222,11 +207,10 @@ pub(super) async fn read(
                 "Read position is no longer retained.",
             ));
         }
-        cursor.save().await?;
+        let committed = cursor.save().await?;
         let changes = app.changes.clone();
         app.with_conversation(&ordering, move |engine| -> Result<_, Error> {
-            let user = cursor.user.clone();
-            if engine.publish_read(cursor)? {
+            if let Some(user) = engine.publish_read(committed)? {
                 let _ = changes.send(Change::Read(user));
             }
             context.user(engine)?;

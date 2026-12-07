@@ -112,7 +112,7 @@ async fn shutdown_yields_drain_permits_to_queued_metadata_recovery() {
         })
         .await
         .unwrap();
-    let commit = pending.save(None).await.unwrap();
+    let commit = pending.save().await.unwrap();
     app.engine
         .write()
         .unwrap()
@@ -135,8 +135,7 @@ async fn shutdown_yields_drain_permits_to_queued_metadata_recovery() {
     });
     tokio::task::yield_now().await;
     assert!(
-        app.with_conversation(&permit, move |engine| engine
-            .publish_message(pending, commit))
+        app.with_conversation(&permit, move |engine| engine.publish_message(commit))
             .await
             .is_err()
     );
@@ -192,7 +191,7 @@ async fn recovery_contract(engine: Engine, corrupt_database: bool) {
         })
         .await
         .unwrap();
-    let commit = pending.save(None).await.unwrap();
+    let commit = pending.save().await.unwrap();
     {
         let mut engine = app.engine.write().unwrap();
         engine.data.rooms.get_mut("recovered").unwrap().id = uuid::Uuid::new_v4().to_string();
@@ -202,9 +201,7 @@ async fn recovery_contract(engine: Engine, corrupt_database: bool) {
     }
     let mut changes = app.changes.subscribe();
     let result = app
-        .with_conversation(&permit, move |engine| {
-            engine.publish_message(pending, commit)
-        })
+        .with_conversation(&permit, move |engine| engine.publish_message(commit))
         .await;
     assert!(result.is_err());
     drop(permit);
@@ -236,33 +233,64 @@ async fn recovery_contract(engine: Engine, corrupt_database: bool) {
             })
             .await
             .unwrap();
-        let commit = page.save(None).await.unwrap();
-        app.with_conversation(&permit, move |engine| engine.publish_message(page, commit))
+        let commit = page.save().await.unwrap();
+        app.with_conversation(&permit, move |engine| engine.publish_message(commit))
             .await
             .unwrap();
     }
 }
 #[tokio::test]
 async fn panicking_ordered_mutation_fails_closed_after_poisoning_the_engine() {
-    let app = crate::web::tests::login_test_app();
-    let permit = app
-        .mutations
-        .conversation("panic-test".into())
-        .await
-        .unwrap();
-    let result: Result<(), EngineError> = app
-        .with_conversation(&permit, |_engine| {
-            // Inject an unexpected failure through the actual guarded worker.
-            panic!("injected mutation panic")
-        })
-        .await;
-    assert!(matches!(result, Err(EngineError::Unavailable(_))));
-    assert!(app.engine.is_poisoned());
-    let next: Result<(), EngineError> = app.with_conversation(&permit, |_engine| Ok(())).await;
-    assert!(matches!(next, Err(EngineError::Unavailable(_))));
-    let read: Result<(), EngineError> = app.inspect_engine(|_, _| Ok(())).await;
-    assert!(matches!(read, Err(EngineError::Unavailable(_))));
+    use futures_util::FutureExt;
+    for contended in [false, true] {
+        let app = crate::web::tests::login_test_app();
+        let permit = app
+            .mutations
+            .conversation("panic-test".into())
+            .await
+            .unwrap();
+        let mut mutation = Box::pin(
+            app.with_conversation::<(), EngineError>(&permit, |_engine| {
+                panic!("injected mutation panic")
+            }),
+        );
+        if contended {
+            let _reader = app.engine.read().unwrap();
+            assert!(mutation.as_mut().now_or_never().is_none());
+        }
+        assert!(matches!(mutation.await, Err(EngineError::Unavailable(_))));
+        assert!(app.engine.is_poisoned());
+        let next: Result<(), EngineError> = app.with_conversation(&permit, |_engine| Ok(())).await;
+        assert!(matches!(next, Err(EngineError::Unavailable(_))));
+        let read: Result<(), EngineError> = app.inspect_engine(|_, _| Ok(())).await;
+        assert!(matches!(read, Err(EngineError::Unavailable(_))));
+    }
 }
+
+#[tokio::test]
+async fn cancelled_contended_mutation_retains_ordering_until_the_worker_finishes() {
+    use futures_util::FutureExt;
+    let app = crate::web::tests::login_test_app();
+    let permit = app.mutations.metadata().await.unwrap();
+    let (finished, completed) = tokio::sync::oneshot::channel();
+    {
+        let _reader = app.engine.read().unwrap();
+        let mut mutation = Box::pin(app.with_metadata::<(), EngineError>(&permit, move |_| {
+            let _ = finished.send(());
+            Ok(())
+        }));
+        assert!(mutation.as_mut().now_or_never().is_none());
+        drop(mutation);
+        drop(permit);
+        assert!(app.mutations.metadata.try_write().is_err());
+    }
+    tokio::time::timeout(Duration::from_secs(2), completed)
+        .await
+        .unwrap()
+        .unwrap();
+    app.mutations.metadata().await.unwrap();
+}
+
 #[tokio::test]
 async fn bulk_conversations_do_not_deadlock_a_queued_metadata_writer() {
     let coordinator = Arc::new(Coordinator::default());
@@ -388,4 +416,24 @@ async fn ordering_deadlines_release_partial_locks_and_report_timeouts() {
     assert_eq!(coordinator.stats()["conversations"]["timeouts"], 2);
     assert_eq!(coordinator.stats()["metadata"]["timeouts"], 1);
     assert_eq!(coordinator.stats()["audit"]["timeouts"], 1);
+}
+
+#[tokio::test]
+async fn recovery_waiters_wake_when_a_recovery_task_panics() {
+    use futures_util::FutureExt;
+    let coordinator = Arc::new(Coordinator::default());
+    let run = coordinator.begin_recovery().unwrap();
+    assert!(coordinator.begin_recovery().is_none());
+    let mut wait = Box::pin(coordinator.wait_for_recovery());
+    assert!(wait.as_mut().now_or_never().is_none());
+
+    let task = tokio::spawn(async move {
+        let _run = run;
+        panic!("injected recovery panic");
+    });
+    assert!(task.await.unwrap_err().is_panic());
+    tokio::time::timeout(Duration::from_secs(2), wait)
+        .await
+        .unwrap();
+    assert!(!coordinator.recovering());
 }

@@ -572,13 +572,18 @@ pub(crate) struct PreparedConfig {
 }
 
 impl PreparedConfig {
-    pub(crate) fn persist(self, data: &std::path::Path) -> Result<Config, String> {
-        let path = data.join("config.json");
-        if read_config_file(&path)? != self.raw {
+    pub(crate) fn ensure_unchanged(&self, data: &std::path::Path) -> Result<(), String> {
+        if read_config_file(&data.join("config.json"))? != self.raw {
             return Err(
                 "Configuration changed during startup; restart to use the new settings.".into(),
             );
         }
+        Ok(())
+    }
+
+    pub(crate) fn persist(self, data: &std::path::Path) -> Result<Config, String> {
+        self.ensure_unchanged(data)?;
+        let path = data.join("config.json");
         let normalized = serde_json::to_value(&self.config).map_err(|error| error.to_string())?;
         let unchanged = self.raw.as_deref().is_some_and(|bytes| {
             serde_json::from_slice::<serde_json::Value>(bytes)

@@ -10,10 +10,8 @@ fn commit_browser_message(engine: &mut Engine, text: &str) -> Message {
     let pending = engine
         .prepare_browser_message("alice", Some("lobby"), text, false)
         .unwrap();
-    let commit = database::block_on_storage(pending.save(None))
-        .unwrap()
-        .unwrap();
-    engine.publish_message(pending, commit).unwrap().message
+    let commit = database::block_on_storage(pending.save()).unwrap().unwrap();
+    engine.publish_message(commit).unwrap().message
 }
 fn committed_cache_contract(mut engine: Engine) {
     for (name, admin) in [("alice", true), ("bob", false)] {
@@ -53,10 +51,8 @@ fn committed_cache_contract(mut engine: Engine) {
         .prepare_reaction("bob", &id, target, "👍", true)
         .unwrap()
         .unwrap();
-    let commit = database::block_on_storage(pending.save(None))
-        .unwrap()
-        .unwrap();
-    engine.publish_message(pending, commit).unwrap();
+    let commit = database::block_on_storage(pending.save()).unwrap().unwrap();
+    engine.publish_message(commit).unwrap();
     let reacted = engine.history("bob", "lobby").unwrap();
     assert!(reacted.messages.last().unwrap().reactions["👍"].contains("bob"));
     let carried = history.unread(&id, "bob", 0, reacted.revision).unwrap();
@@ -104,10 +100,8 @@ fn committed_cache_contract(mut engine: Engine) {
             },
         )
         .unwrap();
-    let commit = database::block_on_storage(pending.save(None))
-        .unwrap()
-        .unwrap();
-    engine.publish_message(pending, commit).unwrap();
+    let commit = database::block_on_storage(pending.save()).unwrap().unwrap();
+    engine.publish_message(commit).unwrap();
     let edited = engine.history("bob", "lobby").unwrap();
     assert_eq!(
         edited.messages.last().unwrap().text,
@@ -234,11 +228,7 @@ fn rejected_native_writes_do_not_change_cached_content() {
     let pending = engine
         .prepare_browser_message("alice", Some("lobby"), "rejected", false)
         .unwrap();
-    assert!(
-        database::block_on_storage(pending.save(None))
-            .unwrap()
-            .is_err()
-    );
+    assert!(database::block_on_storage(pending.save()).unwrap().is_err());
     assert!(engine.history("bob", "lobby").unwrap().messages.to_vec() == before.messages.to_vec());
     assert_eq!(
         engine.history_store().stats().unwrap()["events"]["tail_updates"],
@@ -281,10 +271,8 @@ fn reactions_carry_unaffected_historical_pages_without_copying() {
         )
         .unwrap()
         .unwrap();
-    let commit = database::block_on_storage(pending.save(None))
-        .unwrap()
-        .unwrap();
-    engine.publish_message(pending, commit).unwrap();
+    let commit = database::block_on_storage(pending.save()).unwrap().unwrap();
+    engine.publish_message(commit).unwrap();
     let carried = engine.history_page("bob", "lobby", range).unwrap();
     assert!(carried.messages.shares_storage(&old.messages));
     assert_eq!(sequences(&carried), vec![1, 2]);

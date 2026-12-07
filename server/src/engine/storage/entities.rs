@@ -351,9 +351,37 @@ pub(super) fn write_delta_entities(
     Ok(())
 }
 pub(super) type ReadPositions = BTreeMap<String, BTreeMap<String, u64>>;
-pub(super) fn load_data(db: &Connection) -> Result<Data, EngineError> {
-    data_from_snapshot(db.metadata_snapshot()?)
+pub(super) struct StoredMetadata {
+    pub(in crate::engine) data: Data,
+    pub(in crate::engine) authorization: authorization::CompiledPolicy,
+    pub(in crate::engine) positions: ReadPositions,
 }
+
+impl StoredMetadata {
+    pub(super) fn load(db: &Connection) -> Result<Self, EngineError> {
+        Self::decode(db.metadata_snapshot()?, db.cursor_rows()?)
+    }
+
+    pub(super) fn decode(
+        snapshot: MetadataSnapshot,
+        cursors: database::CursorRows,
+    ) -> Result<Self, EngineError> {
+        let data = data_from_snapshot(snapshot)?;
+        crate::bots::models::validate(&data).map_err(EngineError::unavailable)?;
+        let authorization =
+            authorization::CompiledPolicy::compile(&data).map_err(EngineError::unavailable)?;
+        let mut positions = ReadPositions::new();
+        for (user, view, through) in cursors {
+            positions.entry(user).or_default().insert(view, through);
+        }
+        Ok(Self {
+            data,
+            authorization,
+            positions,
+        })
+    }
+}
+
 pub(in crate::engine) fn data_from_snapshot(
     snapshot: MetadataSnapshot,
 ) -> Result<Data, EngineError> {
@@ -369,11 +397,4 @@ pub(in crate::engine) fn data_from_snapshot(
         .retain(|grant| !grant.permissions.is_empty());
     apply_entities(snapshot, &mut data)?;
     Ok(data)
-}
-pub(super) fn load_read_positions(db: &Connection) -> Result<ReadPositions, EngineError> {
-    let mut positions = ReadPositions::new();
-    for (user, view, through) in db.cursor_rows()? {
-        positions.entry(user).or_default().insert(view, through);
-    }
-    Ok(positions)
 }

@@ -99,6 +99,55 @@ pub struct App {
     pub shutdown: Arc<tokio::sync::Notify>,
 }
 impl App {
+    pub(crate) fn new(
+        engine: Engine,
+        config: Config,
+        media: Option<Arc<crate::media::MediaStorage>>,
+    ) -> Result<Self, std::num::TryFromIntError> {
+        let limits = &config.server;
+        Ok(Self {
+            media,
+            engine: Arc::new(RwLock::new(engine)),
+            attempts: Default::default(),
+            changes: broadcast::channel(256).0,
+            admission: Arc::new(admission::Admission::new(limits.clone())),
+            io_jobs: Arc::new(tokio::sync::Semaphore::new(usize::try_from(
+                limits.io_jobs,
+            )?)),
+            password_jobs: Arc::new(tokio::sync::Semaphore::new(usize::try_from(
+                limits.password_jobs,
+            )?)),
+            snapshots: Arc::new(Mutex::new(snapshots::SnapshotCache::new(
+                limits.cache.snapshots.clone(),
+            ))),
+            mutations: Arc::new(mutations::Coordinator::new(std::time::Duration::from_secs(
+                limits.ordering_timeout_seconds,
+            ))),
+            config: Arc::new(config),
+            bot_runtimes: Default::default(),
+            stopping: Arc::default(),
+            shutdown: Arc::default(),
+        })
+    }
+
+    pub(crate) fn begin_shutdown(&self) {
+        use std::sync::atomic::Ordering;
+        if !self.stopping.swap(true, Ordering::SeqCst) {
+            self.shutdown.notify_waiters();
+            let _ = self.changes.send(Change::Shutdown);
+        }
+    }
+
+    pub(crate) async fn wait_for_shutdown(&self) {
+        let notified = self.shutdown.notified();
+        tokio::pin!(notified);
+        // Register before reading the flag so shutdown cannot fall between them.
+        notified.as_mut().enable();
+        if !self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            notified.await;
+        }
+    }
+
     pub(crate) fn password_permit(
         &self,
     ) -> Result<tokio::sync::OwnedSemaphorePermit, crate::engine::EngineError> {

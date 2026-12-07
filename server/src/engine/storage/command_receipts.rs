@@ -177,10 +177,10 @@ impl Engine {
             match committed.effect {
                 PendingCommand::None => CommandChange::Unchanged,
                 PendingCommand::Metadata(pending) => {
-                    self.publish_metadata(*pending)?;
+                    self.publish_metadata_commit(*pending)?;
                     CommandChange::Metadata(self.metadata_change())
                 }
-                PendingCommand::History(pending) => self.publish_history(pending)?,
+                PendingCommand::History(pending) => self.publish_history_commit(pending)?,
                 PendingCommand::Message(pending) => {
                     let created = pending.creates_conversation();
                     let id = pending.conversation.clone();
@@ -190,7 +190,7 @@ impl Engine {
                             "Missing committed command message",
                         ));
                     };
-                    self.publish_message(*pending, commit)?;
+                    self.publish_message_commit(*pending, commit)?;
                     if created {
                         CommandChange::Metadata(self.metadata_change())
                     } else {
@@ -271,21 +271,22 @@ impl Engine {
         self.recovery_failed = true;
         // Rollback is rare. Recover authoritative metadata/cursors after SQLite
         // rollback instead of cloning the whole instance for every native call.
-        let (data, cursors) = {
+        let StoredMetadata {
+            data,
+            authorization,
+            positions,
+        } = {
             let db = self.store.db.lock().map_err(Error::storage)?;
-            let data = load_data(&db).map_err(Error::storage)?;
-            let cursors = load_read_positions(&db).map_err(Error::storage)?;
-            (data, cursors)
+            StoredMetadata::load(&db).map_err(Error::storage)?
         };
-        self.authorization =
-            authorization::CompiledPolicy::compile(&data).map_err(Error::storage)?;
+        self.authorization = authorization;
         self.bot_index = crate::bots::models::Index::build(&data);
         self.read_model.advance();
         self.data = data;
         self.refresh_push_sessions();
         self.revision = revision;
         self.changed_conversation = changed;
-        self.store.read_positions = cursors;
+        self.store.read_positions = positions;
         self.recovery_failed = false;
         Ok(())
     }

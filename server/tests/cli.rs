@@ -31,3 +31,25 @@ fn informational_and_invalid_commands_do_not_open_data() {
         assert!(!path.exists(), "{args:?} created a data directory");
     }
 }
+
+#[test]
+fn occupied_listener_does_not_initialize_the_data_directory() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("unused data");
+    let output = Command::new(env!("CARGO_BIN_EXE_chatd"))
+        .env_clear()
+        .env("CHAT_DATA", &path)
+        .args([
+            "--bind",
+            &listener.local_addr().unwrap().to_string(),
+            "--origin",
+            "https://chat.example.com",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.to_lowercase().contains("already in use"), "{error}");
+    assert!(!path.exists());
+}

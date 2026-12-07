@@ -86,8 +86,8 @@ mod tests {
                 .unwrap();
             let pending = pending.unwrap();
             assert!(pending.media_records().await.unwrap().is_empty());
-            let commit = pending.save(None).await.unwrap();
-            engine.publish_message(pending, commit).unwrap();
+            let commit = pending.save().await.unwrap();
+            engine.publish_message(commit).unwrap();
         }
         let retained = engine.history("alice", "lobby").unwrap();
         assert_eq!(retained.messages[0].text, format!("{text} retained"));

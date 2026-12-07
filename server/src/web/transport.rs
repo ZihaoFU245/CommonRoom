@@ -12,20 +12,10 @@ const IDLE: Duration = Duration::from_secs(75);
 pub(crate) async fn run(app: &App, mut lease: SocketLease, connection: impl Future<Output = ()>) {
     tokio::select! {
         biased;
-        _ = shutdown(app) => {},
+        _ = app.wait_for_shutdown() => {},
         _ = lease.cancelled() => {},
         _ = connection => {},
     }
-}
-async fn shutdown(app: &App) {
-    let notified = app.shutdown.notified();
-    tokio::pin!(notified);
-    // Register before the flag check so shutdown cannot be lost between them.
-    notified.as_mut().enable();
-    if app.stopping.load(std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
-    notified.await;
 }
 /// A subscription is only a negative routing hint, never authorization. Refresh
 /// after baselines; oversized projections deliberately fall back to live routing.
@@ -410,9 +400,8 @@ mod tests {
     #[tokio::test]
     async fn preexisting_shutdown_is_observed_without_another_notification() {
         let app = crate::web::tests::login_test_app();
-        app.stopping
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        tokio::time::timeout(Duration::from_millis(50), shutdown(&app))
+        app.begin_shutdown();
+        tokio::time::timeout(Duration::from_millis(50), app.wait_for_shutdown())
             .await
             .unwrap();
     }
@@ -421,16 +410,14 @@ mod tests {
         let app = crate::web::tests::login_test_app();
         let first = tokio::spawn({
             let app = app.clone();
-            async move { shutdown(&app).await }
+            async move { app.wait_for_shutdown().await }
         });
         let second = tokio::spawn({
             let app = app.clone();
-            async move { shutdown(&app).await }
+            async move { app.wait_for_shutdown().await }
         });
         tokio::task::yield_now().await;
-        app.stopping
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        app.shutdown.notify_waiters();
+        app.begin_shutdown();
         tokio::time::timeout(Duration::from_millis(50), async {
             first.await.unwrap();
             second.await.unwrap();

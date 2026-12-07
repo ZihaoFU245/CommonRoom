@@ -895,3 +895,36 @@ fn sqlite_offline_check_reports_data_inconsistency_without_repairing_it() {
     assert!(error.to_string().contains("Retention summaries"), "{error}");
     assert_eq!(std::fs::read(&path).unwrap(), inconsistent);
 }
+
+#[test]
+fn sqlite_offline_check_rejects_bad_counter_cursor_and_message_sequence() {
+    for (sql, expected) in [
+        (
+            "UPDATE counters SET sequence=0",
+            "Invalid global message sequence",
+        ),
+        (
+            "UPDATE read_positions SET conversation='room:missing'",
+            "A read cursor has an invalid account, conversation, or sequence",
+        ),
+        (
+            "UPDATE messages SET json=json_set(json,'$.sequence',0)",
+            "A retained message has inconsistent sequence data",
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("chat.sqlite");
+        let mut engine = Engine::open(&path).unwrap();
+        populate(&mut engine);
+        drop(engine);
+        crate::engine::check_database(&path, None).unwrap();
+
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(sql).unwrap();
+        drop(db);
+        let before = std::fs::read(&path).unwrap();
+        let error = crate::engine::check_database(&path, None).unwrap_err();
+        assert!(error.message().contains(expected), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}

@@ -21,13 +21,8 @@ pub(crate) fn check_database(path: &Path, postgres_url: Option<&str>) -> Result<
 }
 
 fn validate_metadata(db: &Connection) -> database::Result<()> {
-    let data = load_data(db)
-        .map_err(|_| database::Error::InvalidData("Invalid stored metadata.".into()))?;
-    crate::bots::models::validate(&data)
-        .map_err(|_| database::Error::InvalidData("Invalid bot credential metadata.".into()))?;
-    authorization::CompiledPolicy::compile(&data)
-        .map_err(|_| database::Error::InvalidData("Invalid authorization policy.".into()))?;
-    load_read_positions(db)
-        .map_err(|_| database::Error::InvalidData("Invalid read cursor data.".into()))?;
+    StoredMetadata::load(db).map_err(|_| {
+        database::Error::InvalidData("Invalid stored metadata, policy, or read cursor data.".into())
+    })?;
     Ok(())
 }

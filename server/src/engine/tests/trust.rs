@@ -861,10 +861,12 @@ fn removed_console_command_ignores_legacy_grants() {
         .unwrap()
         .execute("UPDATE state SET json=?1 WHERE id=1", [&json])
         .unwrap();
-    let (snapshot, cursors) = database::block_on_storage(e.store.db.recovery_snapshot())
+    e.recovery_failed = true;
+    let recovery = e.begin_memory_recovery().unwrap();
+    let recovered = database::block_on_storage(recovery.load())
         .unwrap()
         .unwrap();
-    e.restore_committed_metadata(snapshot, cursors).unwrap();
+    e.restore_committed_metadata(recovered).unwrap();
 
     assert!(
         !e.commands_for(Some("bob"), None)

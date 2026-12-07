@@ -128,10 +128,10 @@ pub(super) async fn update(
             return Ok(Json(json!({"preview":preview,"cutoff":display_cutoff,"messages":messages,"attachments":attachments})));
         }
         if let Some(pending) = pending {
-            pending.save().await?;
+            let committed = pending.save().await?;
             let changes = app.changes.clone();
             app.with_conversation(&ordering, move |engine| -> Result<_, ApiError> {
-                if let Some(change) = Change::command(engine.publish_history(pending)?) { let _ = changes.send(change); }
+                if let Some(change) = Change::command(engine.publish_history(committed)?) { let _ = changes.send(change); }
                 media::verify_identity(&identity, engine)
             }).await?;
         } else {

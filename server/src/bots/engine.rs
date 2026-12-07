@@ -574,10 +574,8 @@ impl Engine {
         let Some(pending) = self.prepare_reaction(user, id, original, reaction, active)? else {
             return Ok(false);
         };
-        let commit = database::block_on_storage(pending.save(None))
-            .map_err(Error::storage)?
-            .map_err(|error| Error::from(EngineError::from(error)))?;
-        self.publish_message(pending, commit)?;
+        let commit = database::block_on_storage(pending.save()).map_err(Error::storage)??;
+        self.publish_message(commit)?;
         Ok(true)
     }
     pub(in crate::engine) fn validate_bot_send(
@@ -785,19 +783,9 @@ impl Engine {
             .map_err(|error| Error::from(EngineError::from(error)))?;
         self.validate_append_media(&pending, &media)?;
         let receipt = key.map(|key| (key, prepared.digest.as_str()));
-        let commit = database::block_on_storage(pending.save(receipt))
-            .map_err(Error::storage)?
-            .map_err(|error| match error {
-                database::Error::ReceiptConflict => Error::new(
-                    Code::IdempotencyConflict,
-                    "Key already used for another message.",
-                ),
-                database::Error::ReceiptCapacity => {
-                    Error::new(Code::IdempotencyCapacity, "Wait for receipts to expire.")
-                }
-                error => Error::from(EngineError::from(error)),
-            })?;
-        self.publish_message(pending, commit).map_err(Error::from)
+        let commit =
+            database::block_on_storage(pending.save_bot(receipt)).map_err(Error::storage)??;
+        self.publish_message(commit).map_err(Error::from)
     }
     #[cfg(test)]
     pub fn send_literal(&mut self, user: &str, view: &str, text: &str) -> Result<Message, Error> {

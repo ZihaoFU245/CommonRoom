@@ -6,10 +6,7 @@ use sqlx::{Executor as _, PgPool, SqlitePool};
 use std::{
     ops::{Deref, DerefMut},
     path::Path,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 enum Pool {
@@ -81,7 +78,8 @@ pub(crate) struct Database {
     owner_epoch: std::time::Instant,
     changes: ChangeCount,
     failed: AtomicBool,
-    folder_lock: Mutex<Option<std::fs::File>>,
+    // Keep ownership until the pools have drained during Drop.
+    _folder_lock: Option<std::fs::File>,
 }
 #[derive(Default)]
 struct ResultMetrics {
@@ -192,19 +190,8 @@ impl Database {
             owner_epoch: std::time::Instant::now(),
             changes: ChangeCount::default(),
             failed: AtomicBool::new(false),
-            folder_lock: Mutex::new(lock),
+            _folder_lock: lock,
         })
-    }
-    pub(crate) fn attach_folder_lock(&self, lock: Option<std::fs::File>) -> Result<()> {
-        let mut folder = self
-            .folder_lock
-            .lock()
-            .map_err(|_| Error::Conversion("Database ownership state poisoned"))?;
-        if folder.is_some() {
-            return Err(Error::Conversion("Database folder already owned"));
-        }
-        *folder = lock;
-        Ok(())
     }
     pub(crate) fn pool_stats(&self) -> serde_json::Value {
         serde_json::json!({"readers":self.reader_metrics.stats(&self.readers),

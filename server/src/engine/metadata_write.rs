@@ -33,6 +33,8 @@ pub(crate) struct PendingMetadata {
     renamed_accounts: Vec<(String, String)>,
     removed_cursors: BTreeSet<String>,
 }
+pub(crate) struct CommittedMetadata(PendingMetadata);
+
 impl PendingMetadata {
     pub(super) fn viewer_metadata(mut self) -> Self {
         self.viewer_metadata = true;
@@ -98,19 +100,18 @@ impl PendingMetadata {
     }
 
     pub(super) fn write(&mut self) -> MetadataWrite<'_> {
-        let mut batch = MetadataWrite::default();
-        batch
-            .operations
-            .extend(std::mem::take(&mut self.operations));
+        let mut batch = MetadataWrite {
+            operations: std::mem::take(&mut self.operations),
+        };
         for audit in &self.audit {
             batch.operations.push(MetadataOp::AppendAudit(audit));
         }
         batch
     }
-    pub(crate) async fn save(mut self) -> Result<Self, EngineError> {
+    pub(crate) async fn save(mut self) -> Result<CommittedMetadata, EngineError> {
         let database = self.database.clone();
         database.save_metadata(&self.write()).await?;
-        Ok(self)
+        Ok(CommittedMetadata(self))
     }
 }
 pub(crate) fn native_metadata_command(input: &str) -> bool {
@@ -501,7 +502,17 @@ impl Engine {
             removed_cursors: BTreeSet::new(),
         })
     }
-    pub(crate) fn publish_metadata(&mut self, pending: PendingMetadata) -> Result<(), EngineError> {
+    pub(crate) fn publish_metadata(
+        &mut self,
+        committed: CommittedMetadata,
+    ) -> Result<(), EngineError> {
+        self.publish_metadata_commit(committed.0)
+    }
+
+    pub(super) fn publish_metadata_commit(
+        &mut self,
+        pending: PendingMetadata,
+    ) -> Result<(), EngineError> {
         if !pending.before.unchanged(&self.data) {
             self.recovery_failed = true;
             return Err(EngineError::Unavailable(

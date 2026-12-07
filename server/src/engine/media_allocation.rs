@@ -9,6 +9,11 @@ pub(crate) struct PendingMedia {
     private: Option<(String, PrivateChat)>,
     quota: u64,
 }
+pub(crate) struct CommittedMedia {
+    pub(super) media: Media,
+    private: Option<(String, PrivateChat)>,
+}
+
 impl Engine {
     fn media_target(
         &self,
@@ -139,9 +144,9 @@ impl Engine {
     }
     pub(crate) fn publish_media_allocation(
         &mut self,
-        pending: PendingMedia,
+        committed: CommittedMedia,
     ) -> Result<Media, EngineError> {
-        if let Some((key, chat)) = pending.private {
+        if let Some((key, chat)) = committed.private {
             if self.data.private.contains_key(&key) {
                 self.recovery_failed = true;
                 return Err(EngineError::Unavailable(
@@ -157,11 +162,11 @@ impl Engine {
             self.read_model.advance();
             self.revision = self.revision.wrapping_add(1);
         }
-        Ok(pending.media)
+        Ok(committed.media)
     }
 }
 impl PendingMedia {
-    pub(crate) async fn save(&self) -> Result<(), EngineError> {
+    pub(crate) async fn save(self) -> Result<CommittedMedia, EngineError> {
         let private = self
             .private
             .as_ref()
@@ -184,6 +189,9 @@ impl PendingMedia {
             database::MediaWrite::Allocate(allocation)
         };
         self.store.database.media_write(&request).await?;
-        Ok(())
+        Ok(CommittedMedia {
+            media: self.media,
+            private: self.private,
+        })
     }
 }

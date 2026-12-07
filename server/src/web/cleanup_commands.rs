@@ -64,11 +64,11 @@ pub(super) async fn execute(
         let Some(pending) = pending else {
             return Ok((reply, None));
         };
-        pending.save().await?;
+        let committed = pending.save().await?;
         let changes = app.changes.clone();
         return app
             .with_conversation(&ordering, move |engine| -> Result<_, EngineError> {
-                if let Some(change) = Change::command(engine.publish_history(pending)?) {
+                if let Some(change) = Change::command(engine.publish_history(committed)?) {
                     let _ = changes.send(change);
                 }
                 identity.verify(engine)?;

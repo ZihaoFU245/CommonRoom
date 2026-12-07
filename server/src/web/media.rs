@@ -363,9 +363,9 @@ async fn reserve(
                 }
             })
             .await?;
-        pending.save().await?;
+        let committed = pending.save().await?;
         app.with_conversation(&ordering, move |engine| -> Result<_, ApiError> {
-            let media = engine.publish_media_allocation(pending)?;
+            let media = engine.publish_media_allocation(committed)?;
             verify_identity(&identity, engine)?;
             identity.permit_conversation(engine, &media.conversation)?;
             Ok(media)

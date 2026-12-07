@@ -748,10 +748,7 @@ async fn browser_history_contract(
     let (database, actor) = {
         let engine = app.engine_read().unwrap();
         (
-            engine
-                .prepare_browser_message("admin", Some("support"), "audit fixture", false)
-                .unwrap()
-                .database,
+            engine.test_database(),
             engine.data.users["admin"].id.clone(),
         )
     };

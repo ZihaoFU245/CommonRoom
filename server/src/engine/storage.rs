@@ -13,6 +13,7 @@ mod offline;
 pub(crate) use offline::{check_database, require_current_schema, transfer_sqlite};
 #[cfg(test)]
 mod receipts;
+#[cfg(test)]
 pub(super) use entities::data_from_snapshot;
 #[cfg(test)]
 pub(super) use entities::load_entities;
@@ -21,6 +22,7 @@ use entities::*;
 #[cfg(test)]
 pub(super) use maintenance::CLEANUP_COUNTS_SQL;
 mod auth;
+mod recovery;
 pub(super) use auth::session_write;
 mod command_receipts;
 pub(crate) use command_receipts::PendingCommand;

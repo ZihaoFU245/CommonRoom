@@ -494,14 +494,9 @@ pub(crate) fn start(
         let permits = Semaphore::new(8);
         let mut active = FuturesUnordered::new();
         loop {
-            let notified = app.shutdown.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if app.stopping.load(std::sync::atomic::Ordering::SeqCst) {
-                break;
-            }
             tokio::select! {
-                _ = &mut notified => break,
+                biased;
+                _ = app.wait_for_shutdown() => break,
                 Some(()) = active.next(), if !active.is_empty() => {},
                 event = events.recv(), if active.len() < 4 => {
                     let Some(event) = event else { break };

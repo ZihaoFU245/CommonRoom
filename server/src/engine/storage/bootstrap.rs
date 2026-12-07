@@ -5,11 +5,40 @@ impl Engine {
         &self.store.history
     }
 
-    pub fn open(path: &Path) -> Result<Self, EngineError> {
+    pub(crate) fn open_configured(
+        data: &Path,
+        prepared: &crate::config::PreparedConfig,
+        postgres_url: Option<&str>,
+    ) -> Result<Self, EngineError> {
+        let path = data.join("chat.sqlite");
+        let lock = database::lock_database_file(&path)?;
+        prepared
+            .ensure_unchanged(data)
+            .map_err(EngineError::Conflict)?;
+        match postgres_url {
+            Some(url) => Self::open_postgres_locked(
+                url,
+                lock,
+                prepared
+                    .config
+                    .database
+                    .postgres_pool
+                    .clone()
+                    .unwrap_or_default(),
+            ),
+            None => Self::open_sqlite_locked(&path, lock),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open(path: &Path) -> Result<Self, EngineError> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(EngineError::from)?;
         }
-        let lock = database::lock_database_file(path)?;
+        Self::open_sqlite_locked(path, database::lock_database_file(path)?)
+    }
+
+    fn open_sqlite_locked(path: &Path, lock: Option<std::fs::File>) -> Result<Self, EngineError> {
         let memory = path == Path::new(":memory:");
         let location = if memory {
             format!(
@@ -21,45 +50,44 @@ impl Engine {
         };
         let db = Connection::open(&location).map_err(EngineError::from)?;
         initialize(&db)?;
-        Self::from_database(db, lock, &location, memory, Default::default())
+        Self::from_database(db, lock, &location, Default::default())
     }
 
     #[cfg(test)]
     pub(crate) fn open_postgres(url: &str) -> Result<Self, EngineError> {
-        Self::open_postgres_with_pool(url, Default::default())
-    }
-    fn open_postgres_with_pool(
-        url: &str,
-        limits: crate::config::PostgresPoolConfig,
-    ) -> Result<Self, EngineError> {
-        let db = Connection::postgres(url, false)?;
-        initialize(&db)?;
-        Self::from_database(db, None, url, false, limits)
+        Self::open_postgres_locked(url, None, Default::default())
     }
 
+    #[cfg(test)]
     pub(crate) fn open_postgres_in_folder_with_pool(
         url: &str,
         path: &Path,
         limits: crate::config::PostgresPoolConfig,
     ) -> Result<Self, EngineError> {
-        let lock = database::lock_database_file(path)?;
-        let engine = Self::open_postgres_with_pool(url, limits)?;
-        engine.store.db.attach_folder_lock(lock)?;
-        Ok(engine)
+        Self::open_postgres_locked(url, database::lock_database_file(path)?, limits)
+    }
+
+    fn open_postgres_locked(
+        url: &str,
+        lock: Option<std::fs::File>,
+        limits: crate::config::PostgresPoolConfig,
+    ) -> Result<Self, EngineError> {
+        let db = Connection::postgres(url, false)?;
+        initialize(&db)?;
+        Self::from_database(db, lock, url, limits)
     }
 
     fn from_database(
         db: Connection,
         lock: Option<std::fs::File>,
         location: &str,
-        _memory: bool,
         limits: crate::config::PostgresPoolConfig,
     ) -> Result<Self, EngineError> {
-        let mut data = load_data(&db)?;
-        crate::bots::models::validate(&data).map_err(EngineError::unavailable)?;
-        let authorization = super::authorization::CompiledPolicy::compile(&data)
-            .map_err(EngineError::unavailable)?;
-        let read_positions = load_read_positions(&db)?;
+        let StoredMetadata {
+            mut data,
+            authorization,
+            positions: read_positions,
+        } = StoredMetadata::load(&db)?;
         data.sessions.retain(|_, session| session.expires > now());
         let db = std::sync::Arc::new(database::Database::from_connection(
             db, location, lock, limits,

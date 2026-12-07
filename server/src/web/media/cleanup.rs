@@ -12,18 +12,14 @@ pub(crate) fn start_cleanup(app: App) {
         let retry = normal.min(std::time::Duration::from_secs(60));
         let mut delay = std::time::Duration::ZERO;
         loop {
-            if app.stopping.load(std::sync::atomic::Ordering::SeqCst) {
-                break;
-            }
             tokio::select! {
-                () = app.shutdown.notified() => break,
+                biased;
+                () = app.wait_for_shutdown() => break,
                 () = tokio::time::sleep(delay) => {},
             }
-            if app.stopping.load(std::sync::atomic::Ordering::SeqCst) {
-                break;
-            }
             let result = tokio::select! {
-                () = app.shutdown.notified() => break,
+                biased;
+                () = app.wait_for_shutdown() => break,
                 result = tokio::time::timeout(std::time::Duration::from_secs(20), cleanup(&app)) => result,
             };
             delay = match result {

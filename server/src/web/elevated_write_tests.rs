@@ -546,8 +546,8 @@ async fn queued_global_edit_refreshes_a_reply_scrubbed_after_the_early_lookup() 
         })
         .await
         .unwrap();
-    pending.save().await.unwrap();
-    app.with_conversation(&ordering, move |engine| engine.publish_history(pending))
+    let committed = pending.save().await.unwrap();
+    app.with_conversation(&ordering, move |engine| engine.publish_history(committed))
         .await
         .unwrap();
     drop(ordering);

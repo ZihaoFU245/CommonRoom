@@ -14,12 +14,7 @@ mod web;
 
 use config::Config;
 use engine::Engine;
-use std::{
-    io,
-    path::PathBuf,
-    sync::{Arc, RwLock},
-};
-use tokio::sync::broadcast;
+use std::{io, path::PathBuf};
 use web::App;
 
 #[tokio::main]
@@ -89,27 +84,24 @@ async fn serve(
     }) {
         return Err("Media storage must use a separate origin from the chat application.".into());
     }
-    let database = config.database.clone();
-    let url = (database.backend == config::DatabaseBackend::Postgres)
+    let url = (config.database.backend == config::DatabaseBackend::Postgres)
         .then(maintenance::postgres_url)
         .transpose()?;
+    // A listener failure must not initialize storage, save configuration, or prune history.
+    let listener = tokio::net::TcpListener::bind(&config.bind).await?;
     std::fs::create_dir_all(&data_dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    let database_path = data_dir.join("chat.sqlite");
-    let mut engine = tokio::task::spawn_blocking(move || match url {
-        None => Engine::open(&database_path),
-        Some(url) => Engine::open_postgres_in_folder_with_pool(
-            &url,
-            &database_path,
-            database.postgres_pool.unwrap_or_default(),
-        ),
+    let (mut engine, config) = tokio::task::spawn_blocking(move || {
+        let engine = Engine::open_configured(&data_dir, &prepared, url.as_deref())?;
+        let config = prepared.persist(&data_dir)?;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>((engine, config))
     })
-    .await??;
-    let config = prepared.persist(&data_dir)?;
+    .await?
+    .map_err(|error| error as Box<dyn std::error::Error>)?;
     let (push_runtime, push_receiver) =
         push::Runtime::new(push_sender.as_ref().map(push::Sender::public_key));
     let push_metrics = push_runtime.metrics.clone();
@@ -128,32 +120,7 @@ async fn serve(
     if !engine.has_accounts() {
         tracing::info!("No accounts yet. Console: /new user alice a-long-password admin");
     }
-    let (changes, _) = broadcast::channel(256);
-    let limits = config.server.clone();
-    let app = App {
-        media,
-        engine: Arc::new(RwLock::new(engine)),
-        attempts: Default::default(),
-        changes,
-        config: Arc::new(config),
-        admission: Arc::new(web::admission::Admission::new(limits.clone())),
-        io_jobs: Arc::new(tokio::sync::Semaphore::new(usize::try_from(
-            limits.io_jobs,
-        )?)),
-        password_jobs: Arc::new(tokio::sync::Semaphore::new(usize::try_from(
-            limits.password_jobs,
-        )?)),
-        snapshots: Arc::new(std::sync::Mutex::new(web::snapshots::SnapshotCache::new(
-            limits.cache.snapshots.clone(),
-        ))),
-        mutations: Arc::new(web::mutations::Coordinator::new(
-            std::time::Duration::from_secs(limits.ordering_timeout_seconds),
-        )),
-        bot_runtimes: Default::default(),
-        stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        shutdown: Default::default(),
-    };
-    let listener = tokio::net::TcpListener::bind(&app.config.bind).await?;
+    let app = App::new(engine, config, media)?;
     if let Some(sender) = push_sender {
         push::start(app.clone(), sender, push_metrics, push_receiver);
     }
@@ -163,7 +130,7 @@ async fn serve(
     web::http_server::serve(
         listener,
         web::router(app.clone()),
-        limits,
+        app.config.server.clone(),
         app.admission.metrics.clone(),
         {
             let app = app.clone();
@@ -171,10 +138,7 @@ async fn serve(
                 if let Err(error) = shutdown_signal().await {
                     tracing::error!(error = %error, "Shutdown signal handler failed");
                 }
-                app.stopping
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                app.shutdown.notify_waiters();
-                let _ = app.changes.send(web::Change::Shutdown);
+                app.begin_shutdown();
                 tracing::info!("Shutting down");
             }
         },

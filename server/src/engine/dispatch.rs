@@ -157,8 +157,8 @@ impl Engine {
                     .ok_or("Message not found in this conversation.")?;
             if plan.action.is_retraction() {
                 let pending = self.prepare_retraction(actor, room, &plan.action, &id, &original)?;
-                database::block_on_storage(pending.save())??;
-                self.publish_history(pending)?;
+                let committed = database::block_on_storage(pending.save())??;
+                self.publish_history(committed)?;
                 return Ok("Message deleted.".into());
             }
             let (pending, reply) =
@@ -172,8 +172,8 @@ impl Engine {
             let mut plan = self.prepare_cleanup(actor, room, input)?;
             database::block_on_storage(plan.count())??;
             if let Some(pending) = self.prepare_cleanup_write(actor, &plan)? {
-                database::block_on_storage(pending.save())??;
-                self.publish_history(pending)?;
+                let committed = database::block_on_storage(pending.save())??;
+                self.publish_history(committed)?;
             }
             return Ok(plan.report());
         }
@@ -210,8 +210,8 @@ impl Engine {
         let media =
             database::block_on_storage(pending.media_records())?.map_err(EngineError::from)?;
         self.validate_append_media(&pending, &media)?;
-        let commit = database::block_on_storage(pending.save(None))??;
-        self.publish_message(pending, commit)?;
+        let commit = database::block_on_storage(pending.save())??;
+        self.publish_message(commit)?;
         Ok(())
     }
     // Some old fixtures seed a synthetic console-authored room message. Real

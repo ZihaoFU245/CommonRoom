@@ -2,9 +2,10 @@
 
 `config.json` explicitly selects `database.backend` (`sqlite` by default or
 `postgres`). The PostgreSQL URL is supplied only through `CHAT_DATABASE_URL` and
-never changes the selected backend by itself. Startup reads selection without
-saving, acquires ownership, then normalizes configuration after rechecking that
-the selection has not changed.
+never changes the selected backend by itself. Startup validates configuration and
+reserves the HTTP listener before opening storage. It rechecks the configuration
+snapshot under folder ownership before bootstrap and again before saving
+normalized settings. The listener serves requests after initialization succeeds.
 `engine/database/` owns SQLx sessions, native pools, typed operations, transaction
 scopes, lossless JSON projections, backend schemas and offline transfer mechanics. The engine exposes
 typed requests and results to the transport. Raw connections and SQL helpers are
@@ -75,11 +76,14 @@ unrelated commands can use independent writer leases. Console administration,
 queries, global edits/retractions and cleanup also use native owned plans. Browser
 fallback errors validate in memory; sudo local controls use the read-only query
 path. Startup retention/media cleanup and shutdown checkpoints await native
-storage. Accepted I/O and password-only login jobs drain through publication before
-checkpointing. The stdin reader owns no database reference. Test-only command
-adapters use the same native preparation, persistence and publication as the server. Synchronous SQLx utilities handle bootstrap,
-offline transfer and final pool draining. Backend
-switching preserves single-process ownership and wire contracts. See
+storage. Standalone message, history, profile, session, metadata, read-cursor, and
+upload reservation writes return owned values for publication after storage
+succeeds. Accepted I/O and password-only login jobs drain through publication
+before checkpointing. The stdin reader owns no database reference. Test-only
+command adapters use the same native preparation, persistence and publication as
+the server. Synchronous SQLx utilities handle bootstrap, offline transfer and
+final pool draining. Backend switching preserves single-process ownership and
+wire contracts. See
 [PostgreSQL](postgresql.md) for runtime and offline transfer details. SQLite/WAL and
 portable-folder details below apply to the SQLite backend.
 
@@ -94,9 +98,11 @@ Failed deletions remain claimed and quota-reserved for retry.
 A known durable commit whose publication fails schedules one authoritative
 metadata/cursor reload under the exclusive metadata fence. It rebuilds compiled
 authority, indexes and cache clocks before notifying clients to resynchronize.
-Reload I/O holds no engine guard, and shutdown drains queued recovery. Failed
-reloads, unknown commit outcomes, lost ownership and poisoned engine locks remain
-fail-closed and require restart.
+Reload I/O, metadata validation, policy compilation and bot index construction
+run outside the engine guard. Startup and offline maintenance use the same
+metadata validation. Shutdown drains queued recovery. Failed reloads, unknown
+commit outcomes, lost ownership and poisoned engine locks fail closed and
+require restart.
 
 CommonRoom has one Rust API/WebSocket executable, a separately built static UI served by Nginx, and a local configuration folder. SQLite keeps its portable database in that folder; PostgreSQL stores chat data externally. The web is a Preact application written in strict TypeScript. Node and pnpm are development/build dependencies, not production services.
 

@@ -355,11 +355,11 @@ async fn commit_write(
         PreparedWrite::History(pending) => {
             app.with_conversation(ordering, move |engine| identity.verify(engine))
                 .await?;
-            pending.save().await?;
+            let committed = pending.save().await?;
             let changes = app.changes.clone();
             let published = app
                 .with_conversation(ordering, move |engine| -> Result<(), EngineError> {
-                    let effect = engine.publish_history(pending)?;
+                    let effect = engine.publish_history(committed)?;
                     if let Some(change) = Change::command(effect) {
                         let _ = changes.send(change);
                     }
@@ -386,13 +386,13 @@ async fn commit_write(
     };
     app.with_conversation(ordering, move |engine| identity.verify(engine))
         .await?;
-    let commit = pending.save(None).await?;
+    let commit = pending.save().await?;
     let changes = app.changes.clone();
     let published = app
         .with_conversation(ordering, move |engine| -> Result<(), EngineError> {
-            let id = pending.conversation.clone();
-            let created = pending.creates_conversation();
-            engine.publish_message(pending, commit)?;
+            let id = commit.conversation().to_owned();
+            let created = commit.creates_conversation();
+            engine.publish_message(commit)?;
             let change = if created {
                 Change::Metadata(engine.metadata_change())
             } else {
