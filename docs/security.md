@@ -251,7 +251,7 @@ New room bots receive explicit direct grants rather than the user bundle: discov
 
 Issuance checks requested worker capabilities against live account permissions. Worker authentication resolves stable account ID to the current active username, then uses the same command execution, history/read checks, and snapshot filtering as browser sessions. Credentials cannot specify an author or bypass grants. Only hashes of 244-bit random secrets (two UUIDv4 values) are stored. Revocation is checked on subsequent actions and WebSocket updates/heartbeats; revocation broadcasts wake connected sockets. Already-delivered content cannot be recalled. Account-wide input throttling is shared across credentials and sockets. See [Bots](bots.md).
 
-Direct bot access: a bot running on the configured `trust` socket IP may use HTTP/WS directly against `/api/bot/v1/` (including the configured base path) without `X-Forwarded-Proto`. Bearer authentication and current account grants remain required. Socket identity, not X-Forwarded-For, authorizes this exception. Browser endpoints still require forwarded HTTPS; a bot request carrying X-Forwarded-Proto must also indicate https. With the default bind/trust of 127.0.0.1, same-machine agents can connect directly; when trust names a remote proxy, a local process must use the proxy or originate from the configured trusted IP.
+Direct bot access: a bot running on the configured `trust` socket IP may use HTTP/WS directly against registered bot-capable paths (including the configured base path) without `X-Forwarded-Proto`. Bearer authentication and current account grants remain required. Socket identity, not X-Forwarded-For, authorizes this exception. Browser endpoints still require forwarded HTTPS; a bot request carrying X-Forwarded-Proto must also indicate https. With the default bind/trust of 127.0.0.1, same-machine agents can connect directly; when trust names a remote proxy, a local process must use the proxy or originate from the configured trusted IP.
 
 `w:message.edit.any` permits changing another author's retained message when
 `r:message.read` and `/edit` are also granted on that conversation. It does not
@@ -344,19 +344,22 @@ all other state stayed consistent. Never recover the poisoned guard with
 
 ## Machine transport boundary
 
-Bot tokens authenticate only explicit `/api/bot/v1/` routes. All browser routes
-and `/ws` reject Authorization headers, including bearer plus session-cookie
-requests. Browser identity resolution is session-only, independently of that
-router guard, so new browser handlers cannot inherit bot authentication.
-Bot media/avatar/color adapters share services with browser handlers using an
-explicit caller type. Only worker tokens are accepted; issuer tokens can only obtain workers. Media
+Bot tokens authenticate only registered bot-capable routes after a
+`Bot-Api-Version: 2` negotiation. Browser-only routes reject Authorization
+headers, including bearer plus session-cookie requests. Shared paths resolve the
+credential explicitly and apply the worker’s operations and conversation scope
+before invoking the same browser handler/service; a browser cookie is never a
+fallback when Authorization is present. New browser-only routes do not inherit
+machine authentication. Media/avatar/color services use an explicit caller type
+so shared routes cannot blur the boundary. Only worker tokens are accepted for
+shared reads/writes and sockets; issuer tokens can only obtain workers. Media
 reads require token `read` in the object's conversation; media writes require
 `media_upload`, `read` and `send` there, in addition to existing account grants.
 Avatar reads restrict visibility to the worker's allowed conversations; account
 directory rights cannot bypass that filter. Explicit token `profile` delegates
 own account-wide appearance, while room colors additionally enforce room scope.
 Existing account grants, object ownership and live credential checks remain in
-the service/engine paths. See [Bot media and profiles](bots.md#media-and-profiles-v1-extension).
+the service/engine paths. See [Bot media and profiles](bots.md#media-and-profiles).
 
 ## Display names
 

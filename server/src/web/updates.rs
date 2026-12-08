@@ -153,7 +153,7 @@ pub(crate) async fn browser_with_interests_async(
                     let refreshed = interests
                         .refresh_needed(baseline)
                         .then(|| {
-                            engine.snapshot_stamp(&user, bot).map(|stamp| {
+                            engine.snapshot_stamp(&user, None).map(|stamp| {
                                 stamp
                                     .history
                                     .iter()

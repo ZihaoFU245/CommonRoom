@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Code {
     InvalidRequest,
+    MissingVersion,
+    InvalidVersion,
+    UnsupportedVersion,
     Unauthorized,
     Forbidden,
     NotFound,
@@ -44,7 +47,11 @@ impl Error {
     }
     pub fn status(&self) -> StatusCode {
         match self.code {
-            Code::InvalidRequest | Code::RuntimeRejected => StatusCode::BAD_REQUEST,
+            Code::InvalidRequest
+            | Code::MissingVersion
+            | Code::InvalidVersion
+            | Code::UnsupportedVersion
+            | Code::RuntimeRejected => StatusCode::BAD_REQUEST,
             Code::Unauthorized => StatusCode::UNAUTHORIZED,
             Code::Forbidden => StatusCode::FORBIDDEN,
             Code::NotFound => StatusCode::NOT_FOUND,
@@ -88,7 +95,7 @@ impl From<crate::engine::EngineError> for Error {
             EngineError::NotFound(_) => Code::NotFound,
             EngineError::Forbidden(_) => Code::Forbidden,
             EngineError::Conflict(_) => Code::Conflict,
-            // v1 has no internal-error code; preserve its unavailable contract.
+            // The machine contract has no internal-error code; preserve its unavailable contract.
             EngineError::Unavailable(_)
             | EngineError::Overloaded(_)
             | EngineError::OrderingBusy(_)
@@ -111,6 +118,12 @@ impl From<Error> for crate::engine::EngineError {
             }
             _ => EngineError::Invalid(error.message),
         }
+    }
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(_: serde_json::Error) -> Self {
+        Self::storage("JSON projection failed.")
     }
 }
 

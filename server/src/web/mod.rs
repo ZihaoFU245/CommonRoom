@@ -24,7 +24,7 @@ pub(crate) mod bot_commands;
 mod cleanup_commands;
 pub(crate) mod commands;
 mod deadline_io;
-mod deltas;
+pub(crate) mod deltas;
 pub(crate) mod history;
 pub(crate) mod http_server;
 pub(crate) mod library;
@@ -48,7 +48,7 @@ use axum::{
     http::StatusCode,
     middleware,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use serde_json::json;
 use std::{
@@ -303,46 +303,124 @@ impl App {
 pub fn router(app: App) -> Router {
     let mut registry = metrics::Registry::new(&app.config.base_url);
     let bots = crate::bots::routes(&mut registry);
-    let mut path = |path| registry.register("", path);
-    let routes = Router::new()
+    use axum::http::Method;
+    let mut shared_path =
+        |path, method| registry.register_bot(path, &[method], crate::bots::version::Access::Shared);
+    let shared = Router::new()
         .merge(bots)
-        .route(path("/api/avatars"), post(avatars::set))
-        .route(path("/api/avatars/uploads"), post(avatars::allocate))
         .route(
-            path("/api/avatars/uploads/{id}/complete"),
+            shared_path("/api/avatars", Method::POST),
+            post(avatars::set),
+        )
+        .route(
+            shared_path("/api/avatars/uploads", Method::POST),
+            post(avatars::allocate),
+        )
+        .route(
+            shared_path("/api/avatars/uploads/{id}/complete", Method::POST),
             post(avatars::complete),
         )
-        .route(path("/api/avatars/{id}/file"), get(avatars::download))
         .route(
-            path("/api/rooms/{room}/avatar/uploads"),
-            post(avatars::allocate_room),
+            shared_path("/api/avatars/{id}/file", Method::GET),
+            get(avatars::download),
         )
         .route(
-            path("/api/rooms/{room}/avatar/uploads/{id}/complete"),
-            post(avatars::complete_room),
+            shared_path("/api/avatars/{id}/info", Method::GET),
+            get(avatars::info),
         )
         .route(
-            path("/api/media"),
-            get(attachments::list).layer(axum::Extension(attachments::Cache::default())),
+            shared_path("/api/avatars/{id}/link", Method::GET),
+            get(avatars::link),
         )
-        .route(path("/api/media/config"), get(media::config))
-        .route(path("/api/media/resolve"), post(media_resolve::resolve))
-        .route(path("/api/library"), get(library::list))
-        .route(path("/api/library/{id}"), post(library::change))
-        .route(path("/api/media/uploads"), post(media::allocate))
         .route(
-            path("/api/media/uploads/{id}/complete"),
+            shared_path("/api/media/config", Method::GET),
+            get(media::config),
+        )
+        .route(
+            shared_path("/api/media/resolve", Method::POST),
+            post(media_resolve::resolve),
+        )
+        .route(shared_path("/api/library", Method::GET), get(library::list))
+        .route(
+            shared_path("/api/library/{id}", Method::POST),
+            post(library::change),
+        )
+        .route(
+            shared_path("/api/media/uploads", Method::POST),
+            post(media::allocate),
+        )
+        .route(
+            shared_path("/api/media/uploads/{id}/complete", Method::POST),
             post(media::complete),
         )
         .route(
-            path("/api/media/uploads/{id}/abandon"),
+            shared_path("/api/media/uploads/{id}/abandon", Method::POST),
             post(media::abandon),
         )
-        .route(path("/api/media/{id}/file"), get(media::download))
+        .route(
+            shared_path("/api/media/{id}/file", Method::GET),
+            get(media::download),
+        )
+        .route(
+            shared_path("/api/media/{id}/info", Method::GET),
+            get(media::info),
+        )
+        .route(
+            shared_path("/api/media/{id}/link", Method::GET),
+            get(media::link),
+        )
+        .route(shared_path("/api/me", Method::GET), get(auth::me))
+        .route(
+            shared_path("/api/history", Method::GET),
+            get(history::history),
+        )
+        .route(shared_path("/api/read", Method::POST), post(history::read))
+        .route(
+            shared_path("/api/messages", Method::POST),
+            post(crate::bots::shared::message).layer(axum::extract::DefaultBodyLimit::max(
+                crate::limits::BOT_TEXT_BODY_BYTES,
+            )),
+        )
+        .route(
+            shared_path("/api/reactions", Method::PUT),
+            put(crate::bots::shared::reaction),
+        )
+        .route(shared_path("/api/color", Method::POST), post(colors::set))
+        .route(
+            shared_path("/api/bot-commands", Method::GET),
+            get(bot_commands::get),
+        )
+        .route(shared_path("/ws", Method::GET), get(socket::upgrade))
+        .route(
+            shared_path("/api/displayname", Method::POST),
+            post(display_names::set_display_name),
+        )
+        .route(
+            shared_path("/api/media", Method::GET),
+            get(attachments::list).layer(axum::Extension(attachments::Cache::default())),
+        )
+        .route(
+            shared_path("/api/rooms/{room}/avatar/uploads", Method::POST),
+            post(avatars::allocate_room),
+        )
+        .route(
+            shared_path(
+                "/api/rooms/{room}/avatar/uploads/{id}/complete",
+                Method::POST,
+            ),
+            post(avatars::complete_room),
+        )
+        .route_layer(middleware::from_fn(crate::bots::version::enforce));
+    let mut path = |path| registry.register("", path);
+    let routes = Router::new()
+        .merge(shared)
+        .route(
+            path("/api/bot-interrupt"),
+            post(crate::bots::interrupt::request),
+        )
         .route(path("/api/login"), post(auth::login))
         .route(path("/api/register"), post(auth::register))
         .route(path("/api/logout"), post(auth::logout))
-        .route(path("/api/me"), get(auth::me))
         .route(path("/api/sync"), post(auth::background_sync))
         .route(path("/api/account"), post(account_updates::update))
         .route(path("/api/rooms/{id}"), post(rooms::update))
@@ -356,27 +434,19 @@ pub fn router(app: App) -> Router {
             get(auth::signed_in_devices).post(auth::revoke_device),
         )
         .route(path("/api/version"), get(build_info::version))
-        .route(path("/api/history"), get(history::history))
-        .route(path("/api/read"), post(history::read))
-        .route(path("/api/color"), post(colors::set))
         .route(path("/api/preferences"), post(preferences::set))
         .route(
             path("/api/notifications/push"),
             get(notifications::status).post(notifications::update),
         )
-        .route(
-            path("/api/displayname"),
-            post(display_names::set_display_name),
-        )
-        .route(path("/api/bot-commands"), get(bot_commands::get))
         .route(client_metrics::PATH, post(client_metrics::drop_batch))
-        .route(path("/api/health"), get(|| async { "ok" }))
-        .route(path("/ws"), get(socket::upgrade));
+        .route(path("/api/health"), get(|| async { "ok" }));
     let routes = if app.config.base_url == "/" {
         routes
     } else {
         Router::new().nest(app.config.base_url.trim_end_matches('/'), routes)
     };
+    let bot_routes = Arc::new(std::mem::take(&mut registry.bot_routes));
     app.admission.metrics.register_routes(registry);
     routes
         .layer(axum::extract::DefaultBodyLimit::max(
@@ -393,9 +463,6 @@ pub fn router(app: App) -> Router {
             app.clone(),
             metrics::observe,
         ))
-        .layer(middleware::from_fn_with_state(
-            app.clone(),
-            crate::bots::contract,
-        ))
+        .layer(axum::Extension(bot_routes))
         .with_state(app)
 }

@@ -438,10 +438,12 @@ fn mixed_browser_and_bot_sends_preserve_quotes_retention_and_shared_cursors() {
     assert!(reply.markdown);
     assert!(e.mark_read("helper", "support", reply.sequence).unwrap());
     assert_eq!(
-        e.bot_snapshot("helper").unwrap().conversations[0]
-            .unread
-            .as_ref()
+        e.snapshot_plan("helper")
             .unwrap()
+            .finish()
+            .unwrap()
+            .0
+            .unread["support"]
             .count,
         0
     );

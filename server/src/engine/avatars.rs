@@ -121,7 +121,7 @@ impl Engine {
             let viewer_id = self.active_account_id(viewer)?;
             let cached = conversations_scope
                 .is_none()
-                .then(|| self.read_model.conversations(viewer_id, false))
+                .then(|| self.read_model.conversations(viewer_id))
                 .flatten();
             let candidates: Box<dyn Iterator<Item = &String>> =
                 if let Some(ids) = conversations_scope {

@@ -14,17 +14,19 @@ pub(crate) async fn set_display_name(
     headers: HeaderMap,
     Json(input): Json<DisplayNameInput>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    security::check_origin(&app, &headers)?;
+    let access = media::request_access(&app, &headers, "profile", false).await?;
     let permit = app.io_permit()?;
     admission::spawn_io(permit, async move {
-        let (identity, store) =
-            media::native_context(&app, media::Access::Browser(headers)).await?;
+        let (identity, store) = media::native_context(&app, access).await?;
         let ordering = app.mutations.metadata().await?;
         let pending = app
             .with_metadata(&ordering, {
                 let identity = identity.clone();
                 move |engine| -> Result<_, ApiError> {
                     media::verify_identity(&identity, engine)?;
+                    if let Some(room) = input.room.as_deref() {
+                        identity.permit_conversation(engine, room)?;
+                    }
                     Ok(engine.prepare_display_name(&identity.user, input.value, input.room)?)
                 }
             })

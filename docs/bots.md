@@ -1,10 +1,14 @@
-# Bot API v1
+# Bot API v2
 
-V1 is the chat transport for external agents under `/api/bot/v1/`.
-The [JSON Schema](bot-v1.schema.json) and live contract tests define the API.
-Workers must use the documented credential kinds and checkpoint format.
-There are no unversioned bot routes. Native server command execution is provided
-through the authenticated v1 `/commands` endpoint.
+Bot API v2 is the machine contract for external agents. Every bot HTTP request
+and WebSocket upgrade selects it with the `Bot-Api-Version: 2` header. Shared chat
+operations use the browser HTTP paths and WebSocket delta protocol documented in
+[Protocol](protocol.md); bot-only provisioning, native commands, verified source
+context, schema and machine object inspection remain under `/api/bot/`. The
+[JSON Schema](bot-v2.schema.json) and live contract tests define the API. Workers
+must use the documented credential kinds and checkpoint format. Native server
+command execution is provided through the authenticated bot-only
+`/api/bot/commands` endpoint.
 
 ## Identity and provisioning
 
@@ -32,20 +36,21 @@ or issue credentials. Su accounts remain protected from ordinary admins.
 Room defaults grant discover/join/read/member-list/send/react and
 `/help`, `/man`, `/whoami`, `/user ls`, `/history`, `/room join`, `/reply`, `/react`.
 There is no group assignment, password, private-create or management permission.
-These command grants support existing engine authorization; v1 exposes only the
+These command grants support existing engine authorization; v2 exposes only the
 HTTP operations below. `/grant` and `/revoke` adjust access. `/room kick` removes room
 participation; `/user disable` suspends tokens; rename preserves stable IDs; account
 deletion removes tokens and retry receipts. Name reuse restores no old authority.
 
 Tokens are shown once, hashed at rest and individually revocable, with at most
 eight unique labels per account across both credential kinds. `/bot token new`
-creates an **issuer** token. It can only call `POST /api/bot/v1/credentials`;
+creates an **issuer** token. It can only call `POST /api/bot/credentials`;
 it cannot read chat, change profiles, upload media or open a socket. Keep it
 with a trusted plugin supervisor. The supervisor requests a **worker** token:
 
 ```http
-POST /api/bot/v1/credentials
+POST /api/bot/credentials
 Authorization: Bearer bot_<issuer-secret>
+Bot-Api-Version: 2
 Content-Type: application/json
 
 {
@@ -82,9 +87,10 @@ self-service through explicit `profile` delegation. Personal library management
 is self-service through explicit `library` delegation, subject to the library
 service’s normal ownership, quota, source and administrator checks.
 
-`/me` exposes the worker's credential kind, ID, expiry, scope and operations.
-Issuer and worker tokens cannot authenticate browser transports. Revocation and
-expiry are checked on requests and sockets; a heartbeat closes an idle expired
+`/api/me` exposes the worker's credential kind, ID, expiry, scope and operations.
+Issuer tokens cannot authenticate shared reads or sockets; worker tokens remain
+subject to their scopes on every shared path. Revocation and expiry are checked
+on requests and sockets; a heartbeat closes an idle expired
 socket within 25 seconds. Issuing a credential automatically removes expired
 workers for that account, freeing their labels and slots. To rotate before
 expiry, use a different label or revoke the old worker with `/bot token rm`.
@@ -101,39 +107,51 @@ Never log credentials or message bodies.
 
 ## HTTP contract
 
-All routes are relative to the configured `base_url`. Each requires
-`Authorization: Bearer bot_...`; cookies alone do not authenticate bots.
-Responses include `Bot-Api-Version: 1`. Use HTTPS/WSS through the configured
+All routes are relative to the configured `base_url`. Each bot request carries
+exactly one `Authorization: Bearer bot_...` and exactly one
+`Bot-Api-Version: 2` header; cookies alone do not authenticate bots. A missing
+version returns `400 missing_version`, a malformed one
+`400 invalid_version`, and any other numeric version
+`400 unsupported_version`; all use the typed error object and report
+`Bot-Api-Version: 2`. Every bot response, including errors, reports the selected
+version. The header is also required on the `/ws` upgrade.
+
+Browser-only routes still reject Authorization headers. Registered shared paths
+accept either a browser session or a v2 worker, with machine scope applied after
+the same handler validates the operation. Use HTTPS/WSS through the configured
 proxy. Production always requires the trusted socket-peer IP. Direct HTTP/WS
 without a forwarded protocol header requires explicit `direct_bot_http` opt-in
 (default false) and a private/loopback trusted peer. Forwarded requests must
 indicate HTTPS, including when direct mode is enabled. A browser Origin is
 unnecessary. See [Deployment](deployment.md#explicit-direct-bot-http).
 
-| Method and endpoint                                                | Payload / result                                                                                                      |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/bot/v1/me`                                               | `Snapshot`: account, credential context and readable conversation directory                                           |
-| `POST /api/bot/v1/credentials`                                     | `{label,expires,conversations,operations}`; `{id,token,expires}` (secret shown once)                                  |
-| `POST /api/bot/v1/conversations`                                   | `{kind:"room",name}` or `{kind:"direct",username}`; `{conversation_id}`                                               |
-| `GET /api/bot/v1/commands?conversation_id=ID`                      | Current native server command catalogue under the bot account’s grants                                                |
-| `POST /api/bot/v1/commands`                                        | `{conversation_id,command}` plus required `Idempotency-Key`; `{result,replayed,expires}`; executes as the bot account |
-| `GET /api/bot/v1/commands/receipts/KEY`                            | `{state:"not_found"}` or saved `{state:"succeeded"                                                                    | "failed",result,error,created,expires}` |
-| `GET /api/bot/v1/message-context?conversation_id=ID&message_id=ID` | Verified source author, roles, inspectable permissions and bot ownership facts                                        |
-| `GET /api/bot/v1/history`                                          | `conversation_id`, sequence bounds and `limit` query; `HistoryResponse`                                               |
-| `POST /api/bot/v1/messages`                                        | `MessageRequest` plus required `Idempotency-Key`; `SendResponse`                                                      |
-| `POST /api/bot/v1/read`                                            | `{conversation_id,through,acknowledge_shared_unread:true}`; `{ok:true}`                                               |
-| `PUT /api/bot/v1/reactions`                                        | `{conversation_id,message_id,reaction,active}`; `{ok:true}`                                                           |
-| `GET /api/bot/v1/ws`                                               | Authenticated notification/command-discovery socket                                                                       |
-| `GET /api/bot/v1/schema`                                           | The published JSON Schema                                                                                             |
+| Method and endpoint | Payload / result |
+| --- | --- |
+| `GET /api/me` | Filtered browser `Snapshot` plus `account`, `credential` and a compact `conversations` summary |
+| `POST /api/bot/credentials` | `{label,expires,conversations,operations}`; `{id,token,expires}` (secret shown once) |
+| `POST /api/bot/conversations` | `{kind:"room",name}` or `{kind:"direct",username}`; `{conversation_id}` |
+| `GET /api/bot/commands?conversation_id=ID` | Current native server command catalogue under the bot account’s grants |
+| `POST /api/bot/commands` | `{conversation_id,command}` plus required `Idempotency-Key`; `{result,replayed,expires}`; executes as the bot account |
+| `GET /api/bot/commands/receipts/KEY` | `{state:"not_found"}` or saved `{state:"succeeded"\|"failed",result,error,created,expires}` |
+| `GET /api/bot/message-context?conversation_id=ID&message_id=ID` | Verified source author, roles, inspectable permissions and bot ownership facts |
+| `GET /api/history?conversation_id=ID` | Shared `HistoryResponse` with `conversation_id`, messages, `content_revision` and cursors |
+| `POST /api/messages` | `MessageRequest` plus required `Idempotency-Key`; `SendResponse` |
+| `POST /api/read` | `{conversation_id,through,acknowledge_shared_unread:true}`; `{ok:true}` |
+| `PUT /api/reactions` | `{conversation_id,message_id,reaction,active}`; `{ok:true}` |
+| `GET /ws?delta=1&resume=TOKEN` | Shared browser snapshot, deltas, resume and bot control frames |
+| `GET /api/bot/schema` | The published JSON Schema |
 
-The [schema](bot-v1.schema.json) is normative for shapes and types. Validate the
+The [schema](bot-v2.schema.json) is normative for shapes and types. Validate the
 named `definitions` entry for each payload, or `ServerFrame` / `ClientFrame` for
 socket directions. Unknown request fields are rejected. UTF-8 byte bounds,
 permissions and history bound combinations have additional server checks.
 HTTP has no request-correlation `id`; its response belongs to the request.
 
-A snapshot contains `{kind:"snapshot",account:{id,username},credential,conversations}`.
-Each conversation has stable `id`, current display/routing label `view`,
+A snapshot is the scope-filtered browser snapshot: `rooms`, `direct`, `unread`,
+directory fields and `sync` use the browser projections and feed the same delta
+logic. It adds `account:{id,username}`, `credential` and a compact
+`conversations` array for stable-ID clients. Each summary has stable `id`,
+current display/routing label `view`,
 `permissions:{send,reply,react}`, filtered `members`, `content_revision`, and `unread` metadata. Unavailable unread
 metadata is `null`; healthy conversations still appear. Workers must defer that
 conversation's baseline until metadata recovers, rather than treating it as zero.
@@ -157,22 +175,24 @@ direct pairs return the same ID without sending a message; room name collisions
 return `conflict`. Bots created with room defaults need explicit operator grants
 before initiating either kind. Creation is not automatically retried by the client.
 
-## Media and profiles (v1 extension)
+## Media and profiles
 
-Bot bearer credentials are accepted only under `/api/bot/v1/`. Browser routes,
-including `/api/me`, `/api/media/*`, `/api/avatars/*`, `/api/color` and `/ws`,
-reject Authorization headers even when a valid session cookie accompanies them.
-New browser routes do not inherit machine authentication. The bot adapters share
-media/profile services and engine authorization with browser handlers, rather
-than reusing browser authentication.
+Bot bearer credentials are accepted on explicitly registered route and method
+pairs after `Bot-Api-Version: 2` negotiation. Other registered routes reject
+Authorization headers even when a valid session cookie accompanies them.
+Unmatched URLs use the normal fallback. Shared handlers apply the worker's
+credential scopes and account grants.
+Single-object inspection and signed links
+use the shared media and avatar routes.
 
 These routes accept expiring worker tokens with scoped or account-wide access.
 Issuer tokens cannot call them.
 Worker capabilities intersect their explicit operations, conversation IDs and the
-account's current grants. Existing worker tokens gain no additional operations
-automatically: issue a replacement with the required capabilities. All routes
-require bearer authentication, accept no session-only authentication, and require
-no Origin header. Existing production ingress rules apply.
+account's current grants. The newly shared attachment and profile routes use the
+existing `read` and `profile` operations. To grant a missing operation, issue a
+replacement credential. Machine
+requests require bearer authentication, do not fall back to a session cookie and
+need no Origin header. Existing production ingress rules apply.
 
 | Capability | Worker-token requirements |
 | --- | --- |
@@ -185,8 +205,11 @@ no Origin header. Existing production ingress rules apply.
 | Own avatar set/upload/complete | `profile` |
 | Own global name color | `profile` |
 | Own room name color | `profile` and that room's conversation ID |
+| Conversation attachment listing via `GET /api/media?view=VIEW` | `read` and that conversation ID in scope |
+| Room avatar allocation and completion via `POST /api/rooms/{room}/avatar/uploads` and `POST /api/rooms/{room}/avatar/uploads/{id}/complete` | `profile`, the room in scope, and the account’s room-avatar grant |
+| Own display name via `POST /api/displayname` | `profile` and, for room overrides, that room's conversation ID |
 
-Library assets use the same v1 media retrieval routes. Conversation-scoped workers
+Library assets use the same shared media retrieval routes. Conversation-scoped workers
 can read a library asset only through a retained reference in an allowed readable
 conversation; independent account ownership or a saved library entry cannot widen
 the token's scope. Scoped sends may reuse an asset already referenced in the target
@@ -202,25 +225,25 @@ directory grants and visibility through other conversations cannot expose other
 accounts' avatars outside its scope. Account-wide tokens have no additional token
 scope restrictions, but still need the same account grants and ownership checks.
 
-| Method and endpoint (under `/api/bot/v1`) | Request / response schema |
+| Method and endpoint | Request / response schema |
 | --- | --- |
-| `GET /media/config` | `MediaConfig` |
-| `GET /library` | `LibraryQuery` → `LibraryListResponse` |
-| `POST /library/{id}` | `LibraryChangeRequest` → `Ok` |
-| `POST /media/resolve` | `MediaResolveRequest` → `MediaResolveResponse` |
-| `GET /media/{id}/link` | Optional `MediaDownloadQuery` → `SignedLink` |
-| `GET /avatars/{id}/link` | `SignedLink` |
-| `POST /media/uploads` | `MediaUploadRequest` → `UploadResponse` |
-| `POST /media/uploads/{id}/complete` | No request body required; `MediaResponse` |
-| `POST /media/uploads/{id}/abandon` | No request body required; `Ok` |
-| `GET /media/{id}/info` | Optional `MediaInfoQuery`; `MediaInfo` |
-| `GET /media/{id}/file` | Optional `MediaDownloadQuery`; 307 redirect |
-| `POST /avatars` | `AvatarRequest` → `Ok` |
-| `POST /avatars/uploads` | `AvatarUploadRequest` → `UploadResponse` |
-| `POST /avatars/uploads/{id}/complete` | No request body required; `AvatarCompleteResponse` |
-| `GET /avatars/{id}/info` | `AvatarInfo` |
-| `GET /avatars/{id}/file` | 307 redirect |
-| `POST /color` | `ColorRequest` → `Ok` |
+| `GET /api/media/config` | `MediaConfig` |
+| `GET /api/library` | `LibraryQuery` → `LibraryListResponse` |
+| `POST /api/library/{id}` | `LibraryChangeRequest` → `Ok` |
+| `POST /api/media/resolve` | `MediaResolveRequest` → `MediaResolveResponse` |
+| `GET /api/media/{id}/link` | Optional `MediaDownloadQuery` → `SignedLink` |
+| `GET /api/avatars/{id}/link` | `SignedLink` |
+| `POST /api/media/uploads` | `MediaUploadRequest` → `UploadResponse` |
+| `POST /api/media/uploads/{id}/complete` | No request body required; `MediaResponse` |
+| `POST /api/media/uploads/{id}/abandon` | No request body required; `Ok` |
+| `GET /api/media/{id}/info` | Optional `MediaInfoQuery`; `MediaInfo` |
+| `GET /api/media/{id}/file` | Optional `MediaDownloadQuery`; 307 redirect |
+| `POST /api/avatars` | `AvatarRequest` → `Ok` |
+| `POST /api/avatars/uploads` | `AvatarUploadRequest` → `UploadResponse` |
+| `POST /api/avatars/uploads/{id}/complete` | No request body required; `AvatarCompleteResponse` |
+| `GET /api/avatars/{id}/info` | `AvatarInfo` |
+| `GET /api/avatars/{id}/file` | 307 redirect |
+| `POST /api/color` | `ColorRequest` → `Ok` |
 
 For attachments, allocate with `{conversation_id,filename,size,hints?}`, PUT
 bytes directly to the returned `upload.url` using exactly its supplied headers,
@@ -235,7 +258,7 @@ require current conversation read access and an attached, available object;
 The returned `path` is the canonical browser media path used in message Markdown,
 e.g. `/api/media/ID/file` (including the configured base path). Send that path in
 `POST /messages`; do not replace stored Markdown links with bot-specific URLs.
-For machine retrieval, request `/api/bot/v1/media/ID/info` or `/file` instead.
+For machine retrieval, request `/api/media/ID/info` or `/api/media/ID/file` instead.
 Downloads return a presigned bucket URL in Location, valid for at most 60 seconds
 and shortened to remaining retention. Follow it without forwarding the bot bearer
 header to storage. Retraction/expiry/access revocation prevents issuance of new
@@ -264,7 +287,7 @@ the same authorization and signing path as its `/file` redirect.
 Avatar allocation uses `{size,upload_id?}` (1–65,536 bytes); the optional canonical
 UUID supports allocation retries. PUT and complete as above. Completion validates
 PNG/JPEG/WebP and selects the avatar atomically. Avatar `path` values retain the
-canonical `/api/avatars/ID/file` form; machine downloads use the v1 avatar route.
+canonical `/api/avatars/ID/file` form; machine downloads use the same file route with a bearer credential.
 Avatar uploads are self-service and do not require `w:media.upload`, but retain
 account quota and allocation limits. `POST /avatars` sets an allowed external
 HTTPS URL with `{url}` or clears it with `{url:null}`; `avatar_hosts` still applies.
@@ -274,21 +297,21 @@ null to clear; room is a stable room ID, omitted/null for the global default.
 Global own-color updates need no color grant; room updates require the existing
 own-color permission. These routes cannot edit another account's profile or
 arbitrary metadata. Use authorized native `/user get` and `/user set` commands for
-metadata. The v1 snapshot/message projections are unchanged by this extension.
+metadata. The shared snapshot and message projections are unchanged by this extension.
 
 Uploads and profile changes use their existing allocation/profile rate limits;
 they do not acquire message-send idempotency receipts. Retry avatar allocation
 with the same upload_id; repeating completion cannot select an older avatar over
 a newer one. Attachment allocation has no idempotency key: a lost allocation
-response may leave a pending reservation for cleanup. This remains API v1; no v2
-namespace or automatic browser-route fallback exists.
+response may leave a pending reservation for cleanup. Every shared path requires
+the v2 version header; there is no unversioned namespace.
 
 ## Messages and reactions
 
 Send `{conversation_id,text,reply_to?,markdown?}` with a fresh idempotency key.
 Text is trimmed, supports 1–4,000 Unicode characters, and remains literal even
 when it starts with `/`. Markdown defaults to true. Send `markdown:false` for
-plain text. All v1 sends require the worker's `send` operation and the account's
+plain text. All v2 sends require the worker's `send` operation and the account's
 read and send grants. Replies also require the worker's `read` operation and the
 account's `/reply` grant. The reply target must be retained in the selected conversation.
 
@@ -346,29 +369,32 @@ lets a worker retrieve a quoted message beyond its recent context without
 scanning intervening pages. Continue using the first/last sequence and
 `has_before`/`has_after`. Global sequence gaps are normal. `content_revision` increases on sends,
 edits, reactions, retractions and cleanup, independently of sequence. Compare it
-in `/me`, history and conversation notifications. To reconcile edits/deletions,
+in `/api/me`, history and `conversation`/`conversation_delta` frames. To reconcile edits/deletions,
 rescan retained history and compare IDs/content with worker state; an `after` cursor
 alone cannot detect them. Pass `content_revision` on every rescan page to pin one
 revision; mismatch returns `conflict`, so restart the rescan. This is retained-state
 reconciliation, not a durable event log; removed/expired content cannot be recovered. Concurrent changes can
 return `conflict`; retry the page. Retention or cleanup can erase offline input.
 
-`/read` advances the account's shared read cursor monotonically. Repeating an
+`POST /api/read` advances the account's shared read cursor monotonically. Repeating an
 already-advanced cursor succeeds even after its message expires. A new cursor
 must identify a retained message. Worker processing checkpoints are separate
-from read acknowledgements; never use `/read` as a processing acknowledgement. It clears the same unread
+from read acknowledgements; never use `/api/read` as a processing acknowledgement. It clears the same unread
 badge seen by humans logged into this account. The request requires explicit
 `acknowledge_shared_unread:true` and restricted tokens need `read_ack` as well as
 `read`; omit `read_ack` from ordinary worker credentials.
 
 ## WebSocket contract
 
-The socket emits a baseline `snapshot`, then small
-`{kind:"conversation",conversation_id}` notifications or replacement snapshots
-for directory/permission/read/presence changes. It carries no durable event log.
-Treat notifications as signals to fetch new history and compare content revisions. Catch
-up on reconnect and while connected; deduplicate by sequence/message ID.
-Snapshots are baselines, not instructions to replay every old mention.
+Connect to the shared browser socket at `/ws?delta=1`. It emits a scope-filtered
+browser `snapshot`, then `conversation` replacement tails or
+`conversation_delta` frames, plus `presence` for account-wide workers.
+Shared-read changes send a fresh snapshot. A `resume` token replays retained revisions when the server still
+has the checkpoint; otherwise the next frame is a fresh snapshot. It carries no
+durable event log. Apply deltas to a matching baseline and use history when
+the visible tail cannot cover the durable processing cursor. Catch up on
+reconnect and deduplicate by sequence and message ID. Snapshots are baselines, not instructions to replay every
+old mention; persist checkpoints separately from socket resume state.
 
 Incoming text frames accept command discovery controls described below and
 `{kind:"activity",conversation_id,state:"working"|"idle"}`. Activity requires send
@@ -389,11 +415,43 @@ sending it to older servers. SimpleBot throttles updates to at most two per seco
 and streams ordinary content only; tool arguments and reasoning are never shown. Accepted activity frames receive `config_ack` with
 `id:null`. Activity is available to bot API sockets. Presence frames contain the
 account-authorized online directory; conversation-restricted tokens omit this
-account-wide directory. Chat
-writes use HTTP. Ping/pong is handled by the WebSocket library: server pings
+account-wide directory. Chat writes use
+`POST /api/messages` and `PUT /api/reactions`. Ping/pong is handled by the
+WebSocket library: server pings
 every 25 seconds and closes after 75 seconds without incoming traffic. Incoming frames
 are at most 64 KiB; slow sends time out after five seconds. Revocation/disabling
 closes affected sockets. Reconnect with backoff and check credentials on 401.
+
+### Opt in to Stop signals
+
+Include a unique `run_id` in a `working` activity frame to advertise that this
+run accepts interrupt signals. Use the same ID for its draft refreshes and its
+final `idle` frame. Use a fresh ID for every new run and keep IDs opaque (1–128
+ASCII letters, digits, dots, underscores, colons or hyphens). Omit `run_id` on
+activity for workers or runs that do not handle interrupts.
+
+The web client shows **Stop** beside the activity for conversation writers.
+The server verifies the browser session and its current conversation read and
+send grants, then queues this frame for the worker socket that advertised the
+matching live run:
+
+```json
+{
+  "kind": "interrupt",
+  "conversation_id": "ROOM_ID",
+  "run_id": "RUN_ID",
+  "requester": { "account_id": "USER_ID", "username": "alice" }
+}
+```
+
+Workers must opt in explicitly and receive signals while their run is still in
+progress. Use the verified requester identity to apply worker policy. The
+worker decides whether and how to interrupt and what, if anything, to send in
+response. The server requires no reply frame and does not change ordinary
+message or activity behavior on receipt. The browser reports that Stop was
+requested after queueing. A signal is transient, never enters chat history,
+and is not replayed after reconnect. The server discards a queued signal if the
+target run has ended, expired, or been replaced before delivery.
 
 Configuration belongs to each worker. Use its advertised mention commands, such
 as `@helper /config get` or `@helper /config set key "value"`; the worker
@@ -409,17 +467,17 @@ acknowledgement name is retained); errors use `{kind:"error",id,error}`.
 
 ## Command discovery
 
-`GET /api/bot/v1/bot-commands?conversation_id=ID` returns
+`GET /api/bot-commands?conversation_id=ID` returns
 `{conversation_id,bots:[{account_id,username,commands}]}` for live advertised
 mention commands. Omit `conversation_id` for `{conversations,next}`, and pass
 `next` as `after` to read the next page. The query and both response shapes are
 described by `BotCommandDirectoryQuery` and `BotCommandDirectoryResponse`.
 The route requires the worker’s `read` operation and restricts results to its
 allowed conversations. The existing account read, send, member visibility and
-operator-only command filters still apply. Use `GET /commands` for the native
+operator-only command filters still apply. Use `GET /api/bot/commands` for the native
 server command catalogue.
 
-Command discovery is part of Bot API v1. A worker registers its catalogue
+Command discovery is part of Bot API v2. A worker registers its catalogue
 handler with `{kind:"commands_ready"}` after receiving its baseline snapshot,
 including when it has no commands. Observation-only sockets do not register.
 This needs `read`, with `send`
@@ -458,7 +516,7 @@ readable, writable conversation IDs. Respond on the same socket with:
 ```
 
 `expires_in` is an optional integer duration from 30 to 3,600 seconds, including
-for empty catalogues. Omitted lifetimes default to 300 seconds for existing v1
+for empty catalogues. Omitted lifetimes default to 300 seconds for existing v2
 plugins. The shipped workers also use 300 seconds. The server stores the validated catalogue until that
 monotonic deadline and requests a replacement over the existing worker socket.
 Socket maintenance notices expiry within 25 seconds. Expired catalogues are hidden
@@ -534,6 +592,9 @@ an error category; only repeat operations whose recovery rule permits it.
 | Code                              | HTTP                | Meaning                                                                                            |
 | --------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------- |
 | `invalid_request`                 | 400/415/422         | Invalid fields, JSON, content type or bounds                                                       |
+| `missing_version`                 | 400                 | Bot-Api-Version is absent on a bot request                                                         |
+| `invalid_version`                 | 400                 | Bot-Api-Version is not exactly one integer, including duplicates or whitespace                     |
+| `unsupported_version`             | 400                 | Bot-Api-Version is an integer other than 2                                                         |
 | `unauthorized`                    | 401                 | Missing/revoked/disabled credential                                                                |
 | `forbidden`                       | 403                 | Current access or production ingress denied                                                        |
 | `not_found`, `method_not_allowed` | 404/405             | Missing resource/route or wrong method                                                             |
@@ -560,8 +621,8 @@ For the runnable reference worker and checkpoint guidance, see
 ## Server commands, source context and ownership
 
 Native server commands and a worker's own message commands are separate.
-`GET /commands` returns server syntax allowed by the bot account's current command
-grants. `POST /commands` executes that syntax as the bot, with current command and
+`GET /api/bot/commands` returns server syntax allowed by the bot account's current command
+grants. `POST /api/bot/commands` executes that syntax as the bot, with current command and
 action/target checks through the ordinary engine. It needs `read` and `commands`
 credential operations and an account-wide conversation scope, because text
 commands can explicitly name other targets. Bot-management, password/provisioning
@@ -585,7 +646,7 @@ transaction. Nested room/account/message changes use savepoints. A rejected
 command rolls back its effects and records its terminal error; a storage failure
 rolls back without recording a terminal outcome. A lost response can therefore
 be recovered by retrying the identical keyed POST or querying
-`GET /commands/receipts/KEY`. Receipt states are `succeeded`, `failed`, or
+`GET /api/bot/commands/receipts/KEY`. Receipt states are `succeeded`, `failed`, or
 `not_found`. `not_found` means no retained receipt, not proof that an expired
 request never ran. Concurrent retries serialize and cannot duplicate the effect.
 
@@ -606,7 +667,7 @@ resolves pending keyed outcomes on restart, and feeds recovered results back to
 the model. Legacy unkeyed tasks and commands near/outside receipt expiry require
 inspection. Message-send receipts retain their separate existing guarantees.
 
-Workers may query `GET /message-context` for a retained source message they can
+Workers may query `GET /api/bot/message-context` for a retained source message they can
 read. This requires the credential's `read` and `config` operations in that
 conversation. The source author is resolved from the stored `author_id`, never
 from caller-supplied role or author names. The response is:

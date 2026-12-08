@@ -20,15 +20,18 @@ pub struct SendResult {
     pub replayed: bool,
 }
 
-#[derive(Clone, Serialize)]
-pub struct Snapshot {
-    pub kind: &'static str,
+/// v2 snapshot wrapper: the shared browser projection stays byte-compatible
+/// with conversation frames so socket deltas can diff identical message JSON.
+#[derive(Serialize)]
+pub struct SnapshotV2<'a> {
+    #[serde(flatten)]
+    pub snapshot: &'a crate::engine::Snapshot,
     pub account: Account,
     pub credential: serde_json::Value,
-    pub policy_revision: u64,
-    pub server_instance: String,
     pub conversations: Vec<Conversation>,
+    pub server_instance: &'a str,
 }
+
 #[derive(Clone, Serialize)]
 pub struct Account {
     pub id: String,
@@ -56,6 +59,71 @@ pub(crate) fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+}
+
+/// Compact stable-ID directory retained as an optional convenience alongside
+/// the shared browser projection. Browser rooms/direct remain the canonical
+/// source for deltas, history cursors and resume.
+pub(crate) fn conversation_summaries(snapshot: &crate::engine::Snapshot) -> Vec<Conversation> {
+    let permits =
+        |permissions: &[String], commands: &[crate::commands::Command], operation: &str| {
+            match operation {
+                "send" => permissions.iter().any(|value| value == "w:message.create"),
+                "reply" => {
+                    permissions.iter().any(|value| value == "w:message.create")
+                        && commands.iter().any(|command| command.name == "/reply")
+                }
+                "react" => {
+                    permissions.iter().any(|value| value == "w:message.react")
+                        && commands.iter().any(|command| command.name == "/react")
+                }
+                _ => false,
+            }
+        };
+    let mut conversations =
+        Vec::with_capacity(snapshot.rooms.len() + snapshot.private_access.len());
+    for room in &snapshot.rooms {
+        let unread = snapshot.unread.get(&room.name);
+        conversations.push(Conversation {
+            id: room.id.clone(),
+            view: room.name.clone(),
+            permissions: Permissions {
+                send: permits(&room.permissions, &room.commands, "send"),
+                reply: permits(&room.permissions, &room.commands, "reply"),
+                react: permits(&room.permissions, &room.commands, "react"),
+            },
+            members: room.members.iter().cloned().collect(),
+            unread: unread.cloned(),
+            content_revision: unread.map_or(0, |unread| unread.revision),
+        });
+    }
+    for (view, access) in &snapshot.private_access {
+        let unread = snapshot.unread.get(view);
+        let peer = view
+            .strip_prefix("@direct:")
+            .map(str::to_owned)
+            .or_else(|| {
+                view.strip_prefix("@private:").map(|pair| {
+                    pair.split(':')
+                        .find(|name| *name != snapshot.username)
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+            });
+        conversations.push(Conversation {
+            id: access.id.clone(),
+            view: view.clone(),
+            permissions: Permissions {
+                send: permits(&access.permissions, &access.commands, "send"),
+                reply: permits(&access.permissions, &access.commands, "reply"),
+                react: permits(&access.permissions, &access.commands, "react"),
+            },
+            members: peer.into_iter().collect(),
+            unread: unread.cloned(),
+            content_revision: unread.map_or(0, |unread| unread.revision),
+        });
+    }
+    conversations
 }
 // An explicit projection insulates bot fields from browser/model additions.
 pub(crate) fn message_json(m: &crate::engine::Message) -> serde_json::Value {

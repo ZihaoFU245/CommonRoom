@@ -4,18 +4,16 @@ use super::*;
 async fn profile_is_bearer_only_scoped_and_has_no_legacy_command_transport() {
     let (app, token) = fixture();
     assert_eq!(
-        request(&app, None, "GET", "/api/bot/v1/me", json!({}))
-            .await
-            .0,
-        StatusCode::UNAUTHORIZED
+        request(&app, None, "GET", "/api/me", json!({})).await.0,
+        StatusCode::FORBIDDEN
     );
-    let (status, snapshot) = request(&app, Some(&token), "GET", "/api/bot/v1/me", json!({})).await;
+    let (status, snapshot) = request(&app, Some(&token), "GET", "/api/me", json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(snapshot["account"]["username"], "helper");
     assert_eq!(snapshot["conversations"].as_array().unwrap().len(), 1);
     assert_eq!(snapshot["conversations"][0]["id"], conversation(&app));
     assert_eq!(snapshot["conversations"][0]["permissions"]["reply"], true);
-    assert!(snapshot.get("rooms").is_none());
+    assert!(snapshot["rooms"].is_array());
     for path in ["/api/bot/me", "/api/bot/ws"] {
         assert_eq!(
             request(&app, Some(&token), "GET", path, json!({})).await.0,
@@ -34,8 +32,8 @@ async fn profile_is_bearer_only_scoped_and_has_no_legacy_command_transport() {
             StatusCode::NOT_FOUND
         );
     }
-    let (_, schema) = request(&app, Some(&token), "GET", "/api/bot/v1/schema", json!({})).await;
-    assert_eq!(schema["$id"], "urn:commonroom:bot-api:v1");
+    let (_, schema) = request(&app, Some(&token), "GET", "/api/bot/schema", json!({})).await;
+    assert_eq!(schema["$id"], "urn:commonroom:bot-api:v2");
     assert!(schema["definitions"]["ServerFrame"].is_object());
 }
 
@@ -49,7 +47,7 @@ async fn typed_errors_distinguish_permissions_missing_records_and_failed_storage
             &app,
             Some(&token),
             "POST",
-            "/api/bot/v1/read",
+            "/api/read",
             json!({"conversation_id":view,"through":1,"acknowledge_shared_unread":true}),
         )
         .await;
@@ -94,7 +92,7 @@ async fn typed_errors_distinguish_permissions_missing_records_and_failed_storage
     assert_eq!(gone.1["error"]["code"], "message_gone");
     app.stopping
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let unavailable = request(&app, Some(&token), "GET", "/api/bot/v1/me", json!({})).await;
+    let unavailable = request(&app, Some(&token), "GET", "/api/me", json!({})).await;
     assert_eq!(unavailable.0, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(unavailable.1["error"]["code"], "unavailable");
 }
@@ -108,23 +106,23 @@ async fn extractor_limits_throttling_and_production_ingress_obey_the_contract() 
     for (method, path, body, code) in [
         (
             "GET",
-            "/api/bot/v1/history?conversation_id=x&after=-1",
+            "/api/history?conversation_id=x&after=-1",
             json!({}),
             "invalid_request",
         ),
         (
             "POST",
-            "/api/bot/v1/messages",
+            "/api/messages",
             json!({"conversation_id":id,"text":"x","view":"support"}),
             "invalid_request",
         ),
         (
             "POST",
-            "/api/bot/v1/messages",
+            "/api/messages",
             json!({"conversation_id":id,"text":"x".repeat(crate::limits::BOT_TEXT_BODY_BYTES)}),
             "payload_too_large",
         ),
-        ("POST", "/api/bot/v1/me", json!({}), "method_not_allowed"),
+        ("POST", "/api/me", json!({}), "method_not_allowed"),
     ] {
         let (_, result) = request(&app, Some(&token), method, path, body).await;
         assert_eq!(result["error"]["code"], code);
@@ -165,9 +163,10 @@ async fn extractor_limits_throttling_and_production_ingress_obey_the_contract() 
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/api/bot/v1/messages")
+                .uri("/api/messages")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("bot-api-version", "2")
                 .header("idempotency-key", "full")
                 .body(Body::from(
                     json!({"conversation_id":id,"text":"x"}).to_string(),
@@ -188,13 +187,13 @@ async fn extractor_limits_throttling_and_production_ingress_obey_the_contract() 
     for (peer, path, forwarded, status) in [
         (
             "127.0.0.1:4000",
-            "/commonroom/api/bot/v1/me",
+            "/commonroom/api/me",
             false,
             StatusCode::OK,
         ),
         (
             "127.0.0.2:4000",
-            "/commonroom/api/bot/v1/me",
+            "/commonroom/api/me",
             true,
             StatusCode::FORBIDDEN,
         ),
@@ -214,7 +213,8 @@ async fn extractor_limits_throttling_and_production_ingress_obey_the_contract() 
         let mut builder = Request::builder()
             .uri(path)
             .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
-            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header("bot-api-version", "2");
         if forwarded {
             builder = builder.header("x-forwarded-proto", "https");
         }
@@ -244,25 +244,25 @@ async fn escaped_bot_text_uses_unicode_limits() {
     let router = web::router(app.clone());
     for (path, body, status, message) in [
         (
-            "messages",
+            "api/messages",
             format!(r#"{{"conversation_id":"{id}","text":"{emoji}"}}"#),
             StatusCode::OK,
             None,
         ),
         (
-            "commands",
+            "api/bot/commands",
             format!(r#"{{"conversation_id":"{id}","command":"{command}"}}"#),
             StatusCode::OK,
             None,
         ),
         (
-            "messages",
+            "api/messages",
             format!(r#"{{"conversation_id":"{id}","text":"{emoji}x"}}"#),
             StatusCode::BAD_REQUEST,
             Some("Messages support 1–4000 characters."),
         ),
         (
-            "commands",
+            "api/bot/commands",
             format!(r#"{{"conversation_id":"{id}","command":"{command}x"}}"#),
             StatusCode::BAD_REQUEST,
             Some(crate::limits::COMMAND_TOO_LONG),
@@ -271,9 +271,10 @@ async fn escaped_bot_text_uses_unicode_limits() {
         let response = router
             .clone()
             .oneshot(
-                Request::post(format!("/api/bot/v1/{path}"))
+                Request::post(format!("/{path}"))
                     .header(header::CONTENT_TYPE, "application/json")
                     .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header("bot-api-version", "2")
                     .header("idempotency-key", uuid::Uuid::new_v4().to_string())
                     .body(Body::from(body))
                     .unwrap(),
@@ -307,7 +308,7 @@ async fn authentication_tracks_stable_accounts_through_rename_and_rejects_cookie
         account.user(&app.engine_read().unwrap()).unwrap(),
         "renamed"
     );
-    let snapshot = request(&app, Some(&token), "GET", "/api/bot/v1/me", json!({}))
+    let snapshot = request(&app, Some(&token), "GET", "/api/me", json!({}))
         .await
         .1;
     assert_eq!(snapshot["account"]["id"], account.account);
@@ -322,20 +323,20 @@ async fn authentication_tracks_stable_accounts_through_rename_and_rejects_cookie
     let response = web::router(app.clone())
         .oneshot(
             Request::builder()
-                .uri("/api/bot/v1/me")
+                .uri("/api/me")
                 .header(header::COOKIE, "chat_session=cookie")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     headers.append(header::AUTHORIZATION, "Bearer invalid".parse().unwrap());
     assert!(authenticate(&app, &headers).is_err());
 }
 
 #[tokio::test]
-async fn restricted_credentials_are_scoped_expiring_and_cannot_escape_v1() {
+async fn restricted_credentials_are_scoped_expiring_and_cannot_escape_scope() {
     let (app, _token) = fixture();
     let id = conversation(&app);
     let expires = crate::bots::now() + 300;
@@ -344,7 +345,7 @@ async fn restricted_credentials_are_scoped_expiring_and_cannot_escape_v1() {
         &app,
         Some(&issuer(&app)),
         "POST",
-        "/api/bot/v1/credentials",
+        "/api/bot/credentials",
         json!({"label":"reader","expires":expires,"conversations":[id],"operations":["read"]}),
     )
     .await;
@@ -358,7 +359,7 @@ async fn restricted_credentials_are_scoped_expiring_and_cannot_escape_v1() {
     assert!(notice.targets(app.engine_read().unwrap().account_id("helper").unwrap()));
     assert!(notice.catalogues().any(|conversation| conversation == &id));
     let restricted = issued.1["token"].as_str().unwrap();
-    let snapshot = request(&app, Some(restricted), "GET", "/api/bot/v1/me", json!({}))
+    let snapshot = request(&app, Some(restricted), "GET", "/api/me", json!({}))
         .await
         .1;
     assert_eq!(snapshot["credential"]["expires"], expires);
@@ -379,14 +380,14 @@ async fn restricted_credentials_are_scoped_expiring_and_cannot_escape_v1() {
         request(&app, Some(restricted), "GET", "/api/me", json!({}))
             .await
             .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::OK
     );
     assert_eq!(
         request(
             &app,
             Some(restricted),
             "POST",
-            "/api/bot/v1/credentials",
+            "/api/bot/credentials",
             json!({"label":"escape","expires":expires,"conversations":[id],"operations":["send"]})
         )
         .await
@@ -402,7 +403,7 @@ async fn restricted_credentials_are_scoped_expiring_and_cannot_escape_v1() {
             .execute(None, None, "/rename room support renamed_room")
             .unwrap();
     }
-    let snapshot = request(&app, Some(restricted), "GET", "/api/bot/v1/me", json!({}))
+    let snapshot = request(&app, Some(restricted), "GET", "/api/me", json!({}))
         .await
         .1;
     assert_eq!(snapshot["account"]["username"], "renamed");
@@ -419,7 +420,7 @@ async fn restricted_credentials_are_scoped_expiring_and_cannot_escape_v1() {
         .unwrap()
         .expires = Some(crate::bots::now());
     assert_eq!(
-        request(&app, Some(restricted), "GET", "/api/bot/v1/me", json!({}))
+        request(&app, Some(restricted), "GET", "/api/me", json!({}))
             .await
             .0,
         StatusCode::UNAUTHORIZED
@@ -438,13 +439,13 @@ async fn account_admission_uses_the_typed_bot_rate_limit_contract() {
     let leases: Vec<_> = (0..8)
         .map(|_| app.admission.http(context.account.clone()).unwrap())
         .collect();
-    let (status, value) = request(&app, Some(&secret), "GET", "/api/bot/v1/me", json!({})).await;
+    let (status, value) = request(&app, Some(&secret), "GET", "/api/me", json!({})).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(value["error"]["code"], "rate_limited");
     assert_eq!(value["error"]["retryable"], true);
     drop(leases);
     assert_eq!(
-        request(&app, Some(&secret), "GET", "/api/bot/v1/me", json!({}))
+        request(&app, Some(&secret), "GET", "/api/me", json!({}))
             .await
             .0,
         StatusCode::OK
@@ -468,11 +469,12 @@ async fn production_direct_bot_http_requires_explicit_opt_in_and_never_accepts_f
             ..Config::default()
         });
         let mut builder = Request::builder()
-            .uri("/api/bot/v1/me")
+            .uri("/api/me")
             .extension(ConnectInfo(
                 "127.0.0.1:1234".parse::<std::net::SocketAddr>().unwrap(),
             ))
-            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header("bot-api-version", "2");
         if let Some(proto) = proto {
             builder = builder.header("x-forwarded-proto", proto);
         }

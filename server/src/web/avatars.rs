@@ -60,6 +60,9 @@ async fn allocate_upload(
                 let room = room.clone();
                 move |engine| -> Result<_, ApiError> {
                     super::media::verify_identity(&identity, engine)?;
+                    if let Some(room) = room.as_deref() {
+                        identity.permit_conversation(engine, room)?;
+                    }
                     Ok(engine.prepare_avatar_upload(
                         &identity.user,
                         input.size,
@@ -75,6 +78,9 @@ async fn allocate_upload(
         let media = worker
             .with_conversation(&ordering, move |engine| -> Result<_, ApiError> {
                 super::media::verify_identity(&identity, engine)?;
+                if let Some(room) = room.as_deref() {
+                    identity.permit_conversation(engine, room)?;
+                }
                 engine.authorize_avatar_upload(&identity.user, &media, room.as_deref())?;
                 Ok(media)
             })
@@ -142,6 +148,7 @@ async fn complete_upload(
                     let identity = identity.clone();
                     move |engine| -> Result<_, ApiError> {
                         super::media::verify_identity(&identity, engine)?;
+                        identity.permit_conversation(engine, &room)?;
                         Ok(engine.prepare_room_avatar_completion(
                             &identity.user,
                             &room,
@@ -225,6 +232,9 @@ async fn owner(
         let media = store.load(&id).await?.0;
         app.inspect_engine(move |engine, _| -> Result<_, ApiError> {
             super::media::verify_identity(&identity, engine)?;
+            if let Some(room) = room.as_deref() {
+                identity.permit_conversation(engine, room)?;
+            }
             engine.authorize_avatar_upload(&identity.user, &media, room.as_deref())?;
             Ok(media)
         })
@@ -314,13 +324,8 @@ pub(crate) async fn set(
     headers: HeaderMap,
     Json(input): Json<SetAvatar>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    security::check_origin(&app, &headers)?;
-    set_as(
-        State(app),
-        super::media::Access::Browser(headers),
-        Json(input),
-    )
-    .await
+    let access = super::media::request_access(&app, &headers, "profile", false).await?;
+    set_as(State(app), access, Json(input)).await
 }
 
 pub(crate) async fn allocate(
@@ -328,13 +333,8 @@ pub(crate) async fn allocate(
     headers: HeaderMap,
     Json(input): Json<Upload>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    security::check_origin(&app, &headers)?;
-    allocate_as(
-        State(app),
-        super::media::Access::Browser(headers),
-        Json(input),
-    )
-    .await
+    let access = super::media::request_access(&app, &headers, "profile", false).await?;
+    allocate_as(State(app), access, Json(input)).await
 }
 
 pub(crate) async fn complete(
@@ -342,8 +342,8 @@ pub(crate) async fn complete(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    security::check_origin(&app, &headers)?;
-    complete_as(State(app), super::media::Access::Browser(headers), Path(id)).await
+    let access = super::media::request_access(&app, &headers, "profile", false).await?;
+    complete_as(State(app), access, Path(id)).await
 }
 
 pub(super) async fn allocate_room(
@@ -352,8 +352,8 @@ pub(super) async fn allocate_room(
     Path(room): Path<String>,
     Json(input): Json<Upload>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    security::check_origin(&app, &headers)?;
-    allocate_upload(app, Access::Browser(headers), input, Some(room)).await
+    let access = super::media::request_access(&app, &headers, "profile", false).await?;
+    allocate_upload(app, access, input, Some(room)).await
 }
 
 pub(super) async fn complete_room(
@@ -361,8 +361,8 @@ pub(super) async fn complete_room(
     headers: HeaderMap,
     Path((room, id)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    security::check_origin(&app, &headers)?;
-    complete_upload(app, Access::Browser(headers), id, Some(room)).await
+    let access = super::media::request_access(&app, &headers, "profile", false).await?;
+    complete_upload(app, access, id, Some(room)).await
 }
 
 pub(crate) async fn download(
@@ -370,6 +370,25 @@ pub(crate) async fn download(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Redirect, ApiError> {
-    security::check_read_origin(&app, &headers)?;
-    download_as(State(app), super::media::Access::Browser(headers), Path(id)).await
+    let access = super::media::request_access(&app, &headers, "read", true).await?;
+    download_as(State(app), access, Path(id)).await
+}
+
+pub(crate) async fn info(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let access = super::media::request_access(&app, &headers, "read", true).await?;
+    info_as(State(app), access, Path(id)).await
+}
+
+pub(crate) async fn link(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let access = super::media::request_access(&app, &headers, "read", true).await?;
+    let url = download_url_as(&app, access, id).await?;
+    Ok(Json(json!({"url":url})))
 }

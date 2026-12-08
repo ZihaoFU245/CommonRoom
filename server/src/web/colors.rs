@@ -39,11 +39,6 @@ pub(crate) async fn set(
     headers: HeaderMap,
     Json(input): Json<SetColor>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    security::check_origin(&app, &headers)?;
-    set_as(
-        State(app),
-        super::media::Access::Browser(headers),
-        Json(input),
-    )
-    .await
+    let access = super::media::request_access(&app, &headers, "profile", false).await?;
+    set_as(State(app), access, Json(input)).await
 }

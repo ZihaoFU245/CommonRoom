@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn bearer_authentication_is_confined_to_bot_routes_including_base_paths() {
+async fn bearer_authentication_is_confined_to_bot_capable_routes_including_base_paths() {
     let (mut app, token) = fixture();
     app.engine()
         .unwrap()
@@ -9,39 +9,22 @@ async fn bearer_authentication_is_confined_to_bot_routes_including_base_paths() 
         .unwrap();
     for base in ["/", "/chat/"] {
         Arc::make_mut(&mut app.config).base_url = base.into();
-        for (method, path) in [
-            ("GET", "api/me"),
-            ("GET", "api/session"),
-            ("GET", "api/history?view=support"),
-            ("POST", "api/read"),
-            ("POST", "api/login"),
-            ("POST", "api/logout"),
-            ("POST", "api/color"),
-            ("POST", "api/avatars"),
-            ("POST", "api/avatars/uploads"),
-            ("POST", "api/avatars/uploads/missing/complete"),
-            ("GET", "api/avatars/missing/file"),
-            ("GET", "api/media/config"),
-            ("GET", "api/library"),
-            ("POST", "api/library/missing"),
-            ("POST", "api/media/uploads"),
-            ("POST", "api/media/uploads/missing/complete"),
-            ("POST", "api/media/uploads/missing/abandon"),
-            ("GET", "api/media/missing/file"),
-            ("POST", "api/media/resolve"),
-            ("GET", "api/bot-commands?conversation_id=missing"),
-            ("GET", "ws"),
-            ("GET", "api/health"),
-            ("GET", "future-browser-feature"),
+        // Browser-only routes must not accept machine credentials even when a
+        // valid session cookie and trusted Origin accompany them.
+        for path in [
+            "api/session",
+            "api/login",
+            "api/logout",
+            "api/health",
+            "api/preferences",
         ] {
-            // Even an allowed Origin and a valid session must not turn bearer
-            // credentials into browser authentication or fall back to the cookie.
             let response = web::router(app.clone())
                 .oneshot(
                     Request::builder()
-                        .method(method)
+                        .method("POST")
                         .uri(format!("{base}{path}"))
                         .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .header("bot-api-version", "2")
                         .header(header::COOKIE, "chat_session=browser")
                         .header(header::ORIGIN, "http://localhost:5173")
                         .header(header::CONTENT_TYPE, "application/json")
@@ -50,18 +33,14 @@ async fn bearer_authentication_is_confined_to_bot_routes_including_base_paths() 
                 )
                 .await
                 .unwrap();
-            assert_eq!(
-                response.status(),
-                StatusCode::UNAUTHORIZED,
-                "{method} {base}{path}"
-            );
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{base}{path}");
         }
         assert_eq!(
             request(
                 &app,
                 Some(&token),
                 "GET",
-                &format!("{base}api/bot/v1/me"),
+                &format!("{base}api/me"),
                 json!({})
             )
             .await
@@ -73,7 +52,7 @@ async fn bearer_authentication_is_confined_to_bot_routes_including_base_paths() 
                 &app,
                 Some(&token),
                 "GET",
-                &format!("{base}api/bot/v1/media/config"),
+                &format!("{base}api/media/config"),
                 json!({})
             )
             .await
@@ -118,7 +97,7 @@ async fn scoped_workers_cannot_launder_independent_library_access_into_messages(
             &app,
             Some(&scoped),
             "GET",
-            &format!("/api/bot/v1/media/{}/info", media.id),
+            &format!("/api/media/{}/info", media.id),
             json!({})
         )
         .await
@@ -145,7 +124,7 @@ async fn scoped_workers_cannot_launder_independent_library_access_into_messages(
             &app,
             Some(&scoped),
             "GET",
-            &format!("/api/bot/v1/media/{}/info", media.id),
+            &format!("/api/media/{}/info", media.id),
             json!({})
         )
         .await
@@ -175,14 +154,14 @@ async fn worker_library_upload_management_and_scoped_resolution() {
         &app,
         Some(&issuer(&app)),
         "POST",
-        "/api/bot/v1/credentials",
+        "/api/bot/credentials",
         json!({"label":"library","expires":crate::bots::now()+600,"conversations":null,
             "operations":["read","send","media_upload","library"]}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{issued}");
     let worker = issued["token"].as_str().unwrap();
-    let listing = "/api/bot/v1/library";
+    let listing = "/api/library";
     assert_eq!(
         request(
             &app,
@@ -206,7 +185,7 @@ async fn worker_library_upload_management_and_scoped_resolution() {
             &app,
             Some(&scoped),
             "POST",
-            "/api/bot/v1/media/uploads",
+            "/api/media/uploads",
             json!({"conversation_id":"@library","filename":"image.png","size":8}),
         )
         .await
@@ -219,7 +198,7 @@ async fn worker_library_upload_management_and_scoped_resolution() {
         &app,
         Some(worker),
         "POST",
-        &format!("/api/bot/v1/media/uploads/{asset}/complete"),
+        &format!("/api/media/uploads/{asset}/complete"),
         json!({}),
     )
     .await;
@@ -262,7 +241,7 @@ async fn worker_library_upload_management_and_scoped_resolution() {
         StatusCode::OK
     );
 
-    let link = format!("/api/bot/v1/media/{asset}/link?download=true");
+    let link = format!("/api/media/{asset}/link?download=true");
     let (status, signed) = request(&app, Some(worker), "GET", &link, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{signed}");
     assert!(signed["url"].as_str().unwrap().contains("X-Amz-Signature="));
@@ -279,7 +258,7 @@ async fn worker_library_upload_management_and_scoped_resolution() {
             &app,
             Some(secret),
             "POST",
-            "/api/bot/v1/media/resolve",
+            "/api/media/resolve",
             json!({"items":[item.clone(),item.clone()]}),
         )
     };
@@ -328,36 +307,24 @@ async fn media_profile_routes_require_machine_credentials_and_explicit_operation
         ("GET", "/avatars/missing/file", json!({})),
         ("POST", "/color", json!({"color":"blue"})),
     ] {
-        let path = format!("/api/bot/v1{path}");
-        let cookie_only = web::router(app.clone())
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(&path)
-                    .header(header::COOKIE, "chat_session=browser-profile")
-                    .header(header::ORIGIN, "http://localhost:5173")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(cookie_only.status(), StatusCode::UNAUTHORIZED, "{path}");
+        let path = format!("/api{path}");
         for (secret, expected) in [
-            (None, StatusCode::UNAUTHORIZED),
+            (
+                None,
+                if path.starts_with("/api/bot/") {
+                    StatusCode::BAD_REQUEST
+                } else {
+                    StatusCode::FORBIDDEN
+                },
+            ),
             (Some(limited.as_str()), StatusCode::FORBIDDEN),
             (Some(issuer.as_str()), StatusCode::FORBIDDEN),
         ] {
             let (status, error) = request(&app, secret, method, &path, body.clone()).await;
             assert_eq!(status, expected, "{path}: {error}");
-            assert_eq!(
-                error["error"]["code"],
-                if secret.is_some() {
-                    "forbidden"
-                } else {
-                    "unauthorized"
-                }
-            );
+            if secret.is_some() {
+                assert_eq!(error["error"]["code"], "forbidden", "{path}");
+            }
         }
     }
 }
@@ -368,12 +335,13 @@ async fn redirect(app: &App, token: &str, path: &str) -> (StatusCode, String) {
             Request::builder()
                 .uri(path)
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("bot-api-version", "2")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(response.headers()["bot-api-version"], "1");
+    assert_eq!(response.headers()["bot-api-version"], "2");
     let status = response.status();
     let location = response
         .headers()
@@ -394,7 +362,7 @@ async fn bot_media_lifecycle_preserves_grants_ownership_and_download_authorizati
         &app,
         Some(&token),
         "POST",
-        "/api/bot/v1/media/uploads",
+        "/api/media/uploads",
         body.clone(),
     )
     .await;
@@ -408,7 +376,7 @@ async fn bot_media_lifecycle_preserves_grants_ownership_and_download_authorizati
         &app,
         Some(&token),
         "POST",
-        "/api/bot/v1/media/uploads",
+        "/api/media/uploads",
         body.clone(),
     )
     .await;
@@ -427,16 +395,16 @@ async fn bot_media_lifecycle_preserves_grants_ownership_and_download_authorizati
             &app,
             Some(&other),
             "POST",
-            &format!("/api/bot/v1/media/uploads/{media}/{action}"),
+            &format!("/api/media/uploads/{media}/{action}"),
             json!({}),
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
     }
-    let complete = format!("/api/bot/v1/media/uploads/{media}/complete");
+    let complete = format!("/api/media/uploads/{media}/complete");
     let (status, completed) = request(&app, Some(&token), "POST", &complete, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{completed}");
-    let file = format!("/api/bot/v1/media/{media}/file");
+    let file = format!("/api/media/{media}/file");
     assert_eq!(redirect(&app, &token, &file).await.0, StatusCode::NOT_FOUND);
     let (status, sent) = send(
         &app,
@@ -448,7 +416,7 @@ async fn bot_media_lifecycle_preserves_grants_ownership_and_download_authorizati
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{sent}");
-    let info = format!("/api/bot/v1/media/{media}/info");
+    let info = format!("/api/media/{media}/info");
     let (status, metadata) = request(&app, Some(&token), "GET", &info, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{metadata}");
     assert_eq!(metadata["content_type"], "image/png");
@@ -469,21 +437,14 @@ async fn bot_media_lifecycle_preserves_grants_ownership_and_download_authorizati
         StatusCode::BAD_REQUEST
     );
     // Unattached reservations can be abandoned through the machine API.
-    let (_, pending) = request(
-        &app,
-        Some(&token),
-        "POST",
-        "/api/bot/v1/media/uploads",
-        body,
-    )
-    .await;
+    let (_, pending) = request(&app, Some(&token), "POST", "/api/media/uploads", body).await;
     assert_eq!(
         request(
             &app,
             Some(&token),
             "POST",
             &format!(
-                "/api/bot/v1/media/uploads/{}/abandon",
+                "/api/media/uploads/{}/abandon",
                 pending["media_id"].as_str().unwrap()
             ),
             json!({})
@@ -516,7 +477,7 @@ async fn bot_avatar_and_color_routes_preserve_self_service_and_revocation() {
         &app,
         Some(&token),
         "POST",
-        "/api/bot/v1/avatars",
+        "/api/avatars",
         json!({"url":"https://example.com/avatar.png"}),
     )
     .await;
@@ -526,7 +487,7 @@ async fn bot_avatar_and_color_routes_preserve_self_service_and_revocation() {
             &app,
             Some(&token),
             "POST",
-            "/api/bot/v1/avatars",
+            "/api/avatars",
             json!({"url":"https://denied.example/avatar.png"})
         )
         .await
@@ -538,7 +499,7 @@ async fn bot_avatar_and_color_routes_preserve_self_service_and_revocation() {
             &app,
             Some(&token),
             "POST",
-            "/api/bot/v1/color",
+            "/api/color",
             json!({"color":"blue"})
         )
         .await
@@ -553,7 +514,7 @@ async fn bot_avatar_and_color_routes_preserve_self_service_and_revocation() {
         &app,
         Some(&token),
         "POST",
-        "/api/bot/v1/avatars/uploads",
+        "/api/avatars/uploads",
         json!({"size":8}),
     )
     .await;
@@ -562,13 +523,13 @@ async fn bot_avatar_and_color_routes_preserve_self_service_and_revocation() {
         &app,
         Some(&token),
         "POST",
-        &format!("/api/bot/v1/avatars/uploads/{media}/complete"),
+        &format!("/api/avatars/uploads/{media}/complete"),
         json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{completed}");
-    let info = format!("/api/bot/v1/avatars/{media}/info");
-    let file = format!("/api/bot/v1/avatars/{media}/file");
+    let info = format!("/api/avatars/{media}/info");
+    let file = format!("/api/avatars/{media}/file");
     assert_eq!(
         request(&app, Some(&token), "GET", &info, json!({})).await.0,
         StatusCode::OK
@@ -581,7 +542,7 @@ async fn bot_avatar_and_color_routes_preserve_self_service_and_revocation() {
         &app,
         Some(&token),
         "GET",
-        &format!("/api/bot/v1/avatars/{media}/link"),
+        &format!("/api/avatars/{media}/link"),
         json!({}),
     )
     .await;
@@ -591,7 +552,7 @@ async fn bot_avatar_and_color_routes_preserve_self_service_and_revocation() {
         &app,
         Some(&token),
         "POST",
-        "/api/bot/v1/media/resolve",
+        "/api/media/resolve",
         json!({"items":[{"kind":"avatars","id":media,"link":true}]}),
     )
     .await;
@@ -616,7 +577,7 @@ async fn bot_avatar_and_color_routes_preserve_self_service_and_revocation() {
             &app,
             Some(&token),
             "POST",
-            "/api/bot/v1/color",
+            "/api/color",
             json!({"color":"red"})
         )
         .await
@@ -631,7 +592,7 @@ async fn upload(app: &App, token: &str, room: &str) -> String {
         app,
         Some(token),
         "POST",
-        "/api/bot/v1/media/uploads",
+        "/api/media/uploads",
         json!({"conversation_id":room,"filename":"image.png","size":8}),
     )
     .await;
@@ -644,7 +605,7 @@ async fn attach(app: &App, token: &str, room: &str, media: &str) {
         app,
         Some(token),
         "POST",
-        &format!("/api/bot/v1/media/uploads/{media}/complete"),
+        &format!("/api/media/uploads/{media}/complete"),
         json!({}),
     )
     .await;
@@ -685,7 +646,7 @@ async fn worker_media_access_intersects_operations_conversations_and_account_gra
         .unwrap();
     let scoped = scoped_worker(&app, "upload-a", &[&a], &["read", "send", "media_upload"]).await;
     let read_only = scoped_worker(&app, "read-a", &[&a], &["read"]).await;
-    let (status, _) = request(&app, Some(&issuer(&app)), "POST", "/api/bot/v1/credentials",
+    let (status, _) = request(&app, Some(&issuer(&app)), "POST", "/api/bot/credentials",
         json!({"label":"upload-no-send","expires":crate::bots::now()+600,"conversations":[a],"operations":["read","media_upload"]})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let empty = scoped_worker(&app, "empty", &[], &["read", "send", "media_upload"]).await;
@@ -700,7 +661,7 @@ async fn worker_media_access_intersects_operations_conversations_and_account_gra
             &app,
             Some(&scoped),
             "POST",
-            "/api/bot/v1/media/uploads",
+            "/api/media/uploads",
             payload.clone()
         )
         .await
@@ -717,7 +678,7 @@ async fn worker_media_access_intersects_operations_conversations_and_account_gra
                 &app,
                 Some(token),
                 "POST",
-                "/api/bot/v1/media/uploads",
+                "/api/media/uploads",
                 payload.clone()
             )
             .await
@@ -730,7 +691,7 @@ async fn worker_media_access_intersects_operations_conversations_and_account_gra
             &app,
             Some(&scoped),
             "POST",
-            "/api/bot/v1/media/uploads",
+            "/api/media/uploads",
             json!({"conversation_id":b,"filename":"image.png","size":8})
         )
         .await
@@ -742,7 +703,7 @@ async fn worker_media_access_intersects_operations_conversations_and_account_gra
             &app,
             Some(&read_only),
             "GET",
-            "/api/bot/v1/media/config",
+            "/api/media/config",
             json!({})
         )
         .await
@@ -751,7 +712,7 @@ async fn worker_media_access_intersects_operations_conversations_and_account_gra
     );
     let media_a = upload(&app, &scoped, &a).await;
     attach(&app, &scoped, &a, &media_a).await;
-    let file_a = format!("/api/bot/v1/media/{media_a}/file");
+    let file_a = format!("/api/media/{media_a}/file");
     assert_eq!(
         redirect(&app, &read_only, &file_a).await.0,
         StatusCode::TEMPORARY_REDIRECT
@@ -761,7 +722,7 @@ async fn worker_media_access_intersects_operations_conversations_and_account_gra
             &app,
             Some(&read_only),
             "GET",
-            &format!("/api/bot/v1/media/{media_a}/info"),
+            &format!("/api/media/{media_a}/info"),
             json!({})
         )
         .await
@@ -780,7 +741,7 @@ async fn worker_media_access_intersects_operations_conversations_and_account_gra
                 &app,
                 Some(&scoped),
                 "POST",
-                &format!("/api/bot/v1/media/uploads/{pending_b}/{action}"),
+                &format!("/api/media/uploads/{pending_b}/{action}"),
                 json!({})
             )
             .await
@@ -790,16 +751,15 @@ async fn worker_media_access_intersects_operations_conversations_and_account_gra
     }
     attach(&app, &account, &b, &pending_b).await;
     for action in ["info", "file"] {
+        let path = if action == "info" {
+            format!("/api/media/{pending_b}/info")
+        } else {
+            format!("/api/media/{pending_b}/file")
+        };
         assert_eq!(
-            request(
-                &app,
-                Some(&read_only),
-                "GET",
-                &format!("/api/bot/v1/media/{pending_b}/{action}"),
-                json!({})
-            )
-            .await
-            .0,
+            request(&app, Some(&read_only), "GET", &path, json!({}))
+                .await
+                .0,
             StatusCode::FORBIDDEN
         );
     }
@@ -809,7 +769,7 @@ async fn worker_media_access_intersects_operations_conversations_and_account_gra
             &app,
             Some(&scoped),
             "POST",
-            &format!("/api/bot/v1/media/uploads/{abandoned}/abandon"),
+            &format!("/api/media/uploads/{abandoned}/abandon"),
             json!({})
         )
         .await
@@ -821,15 +781,9 @@ async fn worker_media_access_intersects_operations_conversations_and_account_gra
         .execute(None, None, "/revoke helper #support w:media.upload")
         .unwrap();
     assert_eq!(
-        request(
-            &app,
-            Some(&scoped),
-            "POST",
-            "/api/bot/v1/media/uploads",
-            payload
-        )
-        .await
-        .0,
+        request(&app, Some(&scoped), "POST", "/api/media/uploads", payload)
+            .await
+            .0,
         StatusCode::FORBIDDEN
     );
     app.engine()
@@ -867,7 +821,7 @@ async fn worker_profile_is_explicit_and_room_colors_remain_scoped() {
             &app,
             Some(&profile),
             "POST",
-            "/api/bot/v1/color",
+            "/api/color",
             json!({"color":"blue","room":a})
         )
         .await
@@ -883,7 +837,7 @@ async fn worker_profile_is_explicit_and_room_colors_remain_scoped() {
             &app,
             Some(&reader),
             "POST",
-            "/api/bot/v1/avatars",
+            "/api/avatars",
             json!({"url":null})
         )
         .await
@@ -895,7 +849,7 @@ async fn worker_profile_is_explicit_and_room_colors_remain_scoped() {
             &app,
             Some(&profile),
             "POST",
-            "/api/bot/v1/avatars",
+            "/api/avatars",
             json!({"url":"https://example.com/avatar.png"})
         )
         .await
@@ -907,7 +861,7 @@ async fn worker_profile_is_explicit_and_room_colors_remain_scoped() {
             &app,
             Some(&profile),
             "POST",
-            "/api/bot/v1/color",
+            "/api/color",
             json!({"color":"blue","room":a})
         )
         .await
@@ -919,7 +873,7 @@ async fn worker_profile_is_explicit_and_room_colors_remain_scoped() {
             &app,
             Some(&profile),
             "POST",
-            "/api/bot/v1/color",
+            "/api/color",
             json!({"color":"red","room":b})
         )
         .await
@@ -931,7 +885,7 @@ async fn worker_profile_is_explicit_and_room_colors_remain_scoped() {
             &app,
             Some(&profile),
             "POST",
-            "/api/bot/v1/color",
+            "/api/color",
             json!({"color":"blue"})
         )
         .await
@@ -942,7 +896,7 @@ async fn worker_profile_is_explicit_and_room_colors_remain_scoped() {
         &app,
         Some(&profile),
         "POST",
-        "/api/bot/v1/avatars/uploads",
+        "/api/avatars/uploads",
         json!({"size":8}),
     )
     .await;
@@ -953,7 +907,7 @@ async fn worker_profile_is_explicit_and_room_colors_remain_scoped() {
             &app,
             Some(&profile),
             "POST",
-            &format!("/api/bot/v1/avatars/uploads/{id}/complete"),
+            &format!("/api/avatars/uploads/{id}/complete"),
             json!({})
         )
         .await
@@ -961,7 +915,7 @@ async fn worker_profile_is_explicit_and_room_colors_remain_scoped() {
         StatusCode::OK
     );
     assert_eq!(
-        redirect(&app, &reader, &format!("/api/bot/v1/avatars/{id}/file"))
+        redirect(&app, &reader, &format!("/api/avatars/{id}/file"))
             .await
             .0,
         StatusCode::TEMPORARY_REDIRECT
@@ -983,7 +937,7 @@ async fn worker_profile_is_explicit_and_room_colors_remain_scoped() {
             &app,
             Some(&profile),
             "POST",
-            "/api/bot/v1/color",
+            "/api/color",
             json!({"color":null})
         )
         .await
@@ -1017,7 +971,7 @@ async fn worker_avatar_reads_do_not_inherit_account_directory_or_other_conversat
         &app,
         Some(&outsider),
         "POST",
-        "/api/bot/v1/avatars/uploads",
+        "/api/avatars/uploads",
         json!({"size":8}),
     )
     .await;
@@ -1028,14 +982,14 @@ async fn worker_avatar_reads_do_not_inherit_account_directory_or_other_conversat
             &app,
             Some(&outsider),
             "POST",
-            &format!("/api/bot/v1/avatars/uploads/{id}/complete"),
+            &format!("/api/avatars/uploads/{id}/complete"),
             json!({})
         )
         .await
         .0,
         StatusCode::OK
     );
-    let file = format!("/api/bot/v1/avatars/{id}/file");
+    let file = format!("/api/avatars/{id}/file");
     assert_eq!(
         redirect(&app, &account, &file).await.0,
         StatusCode::TEMPORARY_REDIRECT

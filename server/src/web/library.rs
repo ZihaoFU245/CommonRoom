@@ -42,13 +42,8 @@ pub(crate) async fn list(
     headers: HeaderMap,
     Query(input): Query<List>,
 ) -> Result<Response, ApiError> {
-    security::check_read_origin(&app, &headers)?;
-    let value = list_as(
-        State(app),
-        media::Access::Browser(headers.clone()),
-        Query(input),
-    )
-    .await?;
+    let access = media::request_access(&app, &headers, "library", true).await?;
+    let value = list_as(State(app), access, Query(input)).await?;
     revalidation::json(&headers, &value.0, false)
 }
 
@@ -117,14 +112,8 @@ pub(crate) async fn change(
     Path(id): Path<String>,
     Json(input): Json<Change>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    security::check_origin(&app, &headers)?;
-    change_as(
-        State(app),
-        media::Access::Browser(headers),
-        Path(id),
-        Json(input),
-    )
-    .await
+    let access = media::request_access(&app, &headers, "library", false).await?;
+    change_as(State(app), access, Path(id), Json(input)).await
 }
 
 pub(crate) async fn change_as(

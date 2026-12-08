@@ -322,7 +322,6 @@ pub(crate) async fn http(
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    use axum::response::IntoResponse;
     let path = request.uri().path();
     if super::client_metrics::is_drop(&app, request.method(), path)
         || !path.contains("/api/")
@@ -333,6 +332,7 @@ pub(crate) async fn http(
     {
         return next.run(request).await;
     }
+    let machine = super::auth::machine(request.headers());
     let headers = request.headers().clone();
     let resolved = app
         .inspect_engine({
@@ -347,13 +347,25 @@ pub(crate) async fn http(
     let resolved = match resolved {
         Ok(Some(resolved)) => resolved,
         Ok(None) => return next.run(request).await,
-        Err(error) => return error.into_response(),
+        Err(error) => {
+            return crate::bots::version::rejection(
+                machine,
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                match error {
+                    crate::engine::EngineError::Overloaded(_) => "Server busy; retry shortly.",
+                    _ => "Server state unavailable; restart the service.",
+                },
+            );
+        }
     };
     let lease = match app.admission.http(resolved.principal.account().to_owned()) {
         Ok(lease) => lease,
-        Err(message) => {
-            return super::error(axum::http::StatusCode::TOO_MANY_REQUESTS, &message)
-                .into_response();
+        Err(_) => {
+            return crate::bots::version::rejection(
+                machine,
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                "Account busy; retry shortly.",
+            );
         }
     };
     request.extensions_mut().insert(resolved.clone());

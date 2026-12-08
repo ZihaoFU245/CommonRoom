@@ -942,6 +942,9 @@ export function Chat({
               <div class="bot-progress-area" ref={activityArea}>
                 {showBotStatus && (
                   <BotProgress
+                    canInterrupt={commands.permissions.includes(
+                      "w:message.create",
+                    )}
                     activities={botActivities.filter(
                       (item) =>
                         item.conversation_id ===

@@ -15,7 +15,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const binary = join(
   root,
   "target/debug",
-  process.platform === "win32" ? "chat.exe" : "chat",
+  process.platform === "win32" ? "chatd.exe" : "chatd",
 );
 const temporary = await mkdtemp(join(tmpdir(), "commonroom-smoke-"));
 const origin = "http://localhost:5173";
@@ -26,6 +26,30 @@ let child;
 let base;
 let logs = "";
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function botRoute(path) {
+  if (/^me(?:$|\?)/.test(path)) return path.replace(/^me/, "api/me");
+  if (path === "history" || path.startsWith("history?"))
+    return path.replace(/^history/, "api/history");
+  if (path === "messages") return "api/messages";
+  if (path === "read") return "api/read";
+  if (path === "reactions") return "api/reactions";
+  if (path === "schema") return "api/bot/schema";
+  if (path === "credentials") return "api/bot/credentials";
+  if (path === "conversations") return "api/bot/conversations";
+  if (path === "commands") return "api/bot/commands";
+  if (path === "media/config" || path === "media/resolve") return `api/${path}`;
+  if (path.startsWith("media/uploads/") || path === "media/uploads")
+    return `api/${path}`;
+  if (/^media\/[^/]+\/(file|info|link)$/.test(path)) return `api/${path}`;
+  if (path === "library" || path.startsWith("library/")) return `api/${path}`;
+  if (path === "avatars" || path.startsWith("avatars/uploads"))
+    return `api/${path}`;
+  if (/^avatars\/[^/]+\/(file|info|link)$/.test(path)) return `api/${path}`;
+  if (path === "color") return "api/color";
+  if (path === "bot-commands") return "api/bot-commands";
+  throw new Error(`Unknown bot route: ${path}`);
+}
+
 async function until(predicate, label) {
   const start = Date.now();
   while (!predicate()) {
@@ -53,7 +77,7 @@ async function start(data, release = false, trust, baseUrl) {
   }
   child = spawn(
     release
-      ? join(root, process.platform === "win32" ? "chat.exe" : "chat")
+      ? join(root, process.platform === "win32" ? "chatd.exe" : "chatd")
       : binary,
     [],
     {
@@ -125,11 +149,14 @@ async function login(username, password = `${username}-long-password`) {
 async function connect(cookie, botToken = null, directBot = false) {
   const client = {
     ws: new WebSocket(
-      `${base.replace("http:", "ws:")}${botToken ? "/api/bot/v1/ws" : "/ws"}`,
+      `${base.replace("http:", "ws:")}${botToken ? "/ws?delta=1" : "/ws"}`,
       {
         headers: {
           ...(botToken
-            ? { Authorization: `Bearer ${botToken}` }
+            ? {
+                Authorization: `Bearer ${botToken}`,
+                "Bot-Api-Version": "2",
+              }
             : { Origin: production ? publicOrigin : origin, Cookie: cookie }),
           ...(production && !directBot ? { "X-Forwarded-Proto": "https" } : {}),
         },
@@ -1565,10 +1592,11 @@ try {
     .at(-1);
   assert.match(issuerSecret, /^bot_[a-f0-9]{64}$/);
   assert.ok(!logs.includes(issuerSecret));
-  const workerResponse = await fetch(`${base}/api/bot/v1/credentials`, {
+  const workerResponse = await fetch(`${base}/api/bot/credentials`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${issuerSecret}`,
+      "Bot-Api-Version": "2",
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
@@ -1596,16 +1624,17 @@ try {
     key,
     method = body === undefined ? "GET" : "POST",
   ) => {
-    const response = await fetch(`${base}/api/bot/v1/${path}`, {
+    const response = await fetch(`${base}/${botRoute(path)}`, {
       method,
       headers: {
         Authorization: `Bearer ${path === "credentials" ? issuerSecret : botSecret}`,
+        "Bot-Api-Version": "2",
         ...(body ? { "Content-Type": "application/json" } : {}),
         ...(key ? { "Idempotency-Key": key } : {}),
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    assert.equal(response.headers.get("bot-api-version"), "1");
+    assert.equal(response.headers.get("bot-api-version"), "2");
     const value = await response.json();
     const endpoint = path.split("?")[0];
     if (!response.ok) validate("ErrorResponse", value);
@@ -1640,7 +1669,7 @@ try {
   assert.equal((await botFetch("media/config")).status, 200);
   assert.equal((await botFetch("color", { color: "blue" })).status, 200);
   assert.equal((await botFetch("avatars", { url: null })).status, 200);
-  for (const path of ["/api/me", "/api/media/config", "/ws"]) {
+  for (const path of ["/api/session", "/api/health"]) {
     const response = await fetch(`${base}${path}`, {
       headers: { Authorization: `Bearer ${botSecret}`, Origin: origin },
     });
@@ -1650,14 +1679,18 @@ try {
     ["GET", "me"],
     ["GET", "history"],
     ["POST", "read"],
-    ["POST", "commands"],
     ["POST", "messages"],
     ["GET", "ws"],
+    ["GET", "media/asset/info"],
+    ["GET", "media/asset/link"],
+    ["GET", "avatars/asset/info"],
+    ["GET", "avatars/asset/link"],
   ]) {
     const removed = await fetch(`${base}/api/bot/${endpoint}`, {
       method,
       headers: {
         Authorization: `Bearer ${botSecret}`,
+        "Bot-Api-Version": "2",
         "X-Forwarded-Proto": "https",
       },
     });
@@ -1674,8 +1707,11 @@ try {
     operations: ["read"],
   });
   assert.equal(scoped.status, 200);
-  const scopedResponse = await fetch(`${base}/api/bot/v1/me`, {
-    headers: { Authorization: `Bearer ${scoped.value.token}` },
+  const scopedResponse = await fetch(`${base}/api/me`, {
+    headers: {
+      Authorization: `Bearer ${scoped.value.token}`,
+      "Bot-Api-Version": "2",
+    },
   });
   const scopedSnapshot = validate("Snapshot", await scopedResponse.json());
   assert.equal(scopedSnapshot.conversations[0].permissions.send, false);
@@ -1782,7 +1818,8 @@ try {
     () =>
       agent.frames.some(
         (f) =>
-          f.kind === "conversation" && f.conversation_id === conversationId,
+          ["conversation", "conversation_delta"].includes(f.kind) &&
+          f.id === conversationId,
       ),
     "conversation notification",
   );
@@ -1931,8 +1968,11 @@ try {
     ).value.messages.at(-1).text,
     "while agent offline",
   );
-  const persistedCredential = await fetch(`${base}/api/bot/v1/me`, {
-    headers: { Authorization: `Bearer ${scoped.value.token}` },
+  const persistedCredential = await fetch(`${base}/api/me`, {
+    headers: {
+      Authorization: `Bearer ${scoped.value.token}`,
+      "Bot-Api-Version": "2",
+    },
   });
   assert.equal(persistedCredential.status, 200);
   assert.equal(
@@ -1996,10 +2036,11 @@ try {
     .find((frame) => frame.id === operator.serial)
     .text.split("\n")
     .at(-1);
-  const controlCredential = await fetch(`${base}/api/bot/v1/credentials`, {
+  const controlCredential = await fetch(`${base}/api/bot/credentials`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${controlIssuer}`,
+      "Bot-Api-Version": "2",
       "Content-Type": "application/json",
       "X-Forwarded-Proto": "https",
     },
@@ -2048,10 +2089,11 @@ try {
     if (n < 29) assert.equal(result.kind, "config_ack");
     else assert.equal(result.error.code, "rate_limited");
   }
-  const chargedHttp = await fetch(`${base}/api/bot/v1/messages`, {
+  const chargedHttp = await fetch(`${base}/api/messages`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${controlToken}`,
+      "Bot-Api-Version": "2",
       "X-Forwarded-Proto": "https",
       "Content-Type": "application/json",
       "Idempotency-Key": "shared-controls",
@@ -2085,7 +2127,7 @@ try {
   );
   child = null;
   console.log(
-    "PASS: v1 bot API, durable keyed sends, Markdown, reference-worker live/reconnect recovery, bot bearer API, mentions, replies, scoped permissions, credential revocation, reconnect recovery, base paths, bounded range/cursor/around history, concurrent page requests, cache statistics, invalid bounds, online presence across tabs, message editing and room/private message retraction, account deletion and username reuse, login, cross-device unread syncing, partial reads beyond snapshot tails, independent private retention, second-device directories, roles, privacy, revocation, folder migration, API-only routing, production HTTPS, secure cookies, and proxy IP trust.",
+    "PASS: v2 bot API, durable keyed sends, Markdown, reference-worker live/reconnect recovery, bot bearer API, mentions, replies, scoped permissions, credential revocation, reconnect recovery, base paths, bounded range/cursor/around history, concurrent page requests, cache statistics, invalid bounds, online presence across tabs, message editing and room/private message retraction, account deletion and username reuse, login, cross-device unread syncing, partial reads beyond snapshot tails, independent private retention, second-device directories, roles, privacy, revocation, folder migration, API-only routing, production HTTPS, secure cookies, and proxy IP trust.",
   );
 } finally {
   try {

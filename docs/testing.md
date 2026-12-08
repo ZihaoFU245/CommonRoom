@@ -578,7 +578,7 @@ privacy and sudo inspection without joining or retaining elevated authority.
 
 Lifecycle tests cover scoped safe defaults, admin/su boundaries, credentials,
 revocation/disable/delete, name reuse, persistence and failed-write rollback.
-Frozen v1 tests cover stable targets through rename/recreate, atomic retry
+V2 contract tests cover stable targets through rename/recreate, atomic retry
 receipts, expiry/capacity, replies, desired-state reactions, read cursor retries,
 permissions, Unicode, body limits, typed failures and production ingress.
 Discovery tests check credential/access rechecks, socket lifetimes and bounded
@@ -610,11 +610,11 @@ bounds. Browser checks exercise this with the virtualized conversation list.
 
 ## Bot contract guardrails
 
-`web/tests/botContract.test.js` validates the v1 schema and
+`web/tests/botContract.test.js` validates the v2 schema and
 payloads in both socket directions. `web/tests/botClient.test.js` covers bounded
 retries, multipage recovery, duplicate signals, original outbox payload/key reuse,
 account mismatch and expired/corrupt checkpoints. These run with the normal web
-suite. V1 is the sole bot API namespace. Its credential, revision and shared
+suite. V2 is the sole bot contract. Its credential, revision and shared
 unread rules are tested with the worker; update the schema and consumers together. Rebuild both binaries before running the real
 integration suite.
 
@@ -646,7 +646,7 @@ Markdown defaults and opt-out, live model configuration, edit replies, reactions
 and restart without duplicate output. Working `data/` and `simpleBot/data/` are
 never used by tests.
 
-Command discovery regressions cover typed v1 frames, catalogue bounds, duplicate
+Command discovery regressions cover typed v2 frames, catalogue bounds, duplicate
 publication ownership, unsolicited/stale responses, request expiry/capacity,
 scoped credentials without configuration authority, member-list privacy,
 revocation, and browser session authorization. Browser tests check mention-prefix
@@ -805,11 +805,11 @@ chunk byte-identical, and a revision change revalidates.
 Reply-ownership regressions reject different second answers to one input,
 including job completion, delayed continuation and restart; multiple messages
 for one input within one tick are combined. Distinct new inputs
-and unanswered group inputs remain eligible. Old v1 group-decision fixtures
+and unanswered group inputs remain eligible. Older group-decision fixtures
 cover saved silence and a lost send acknowledgement, verifying recovery without
 inference and reuse of the original outbox receipt key. Recovery also releases
 unfinished old batch members and avoids staging v2 output again when obsolete
-v1 batch metadata remains.
+older batch metadata remains.
 The actual worker integration gateway emits finish_tick decisions for buffered
 and streaming requests and verifies native tools, output and restart recovery.
 
@@ -1256,9 +1256,11 @@ request is cancelled; publication, subsequent authentication and another write
 must succeed. A panic through `with_conversation` must poison the engine and
 reject subsequent reads/mutations until restart, as documented in Security.
 
-Bot transport-boundary regressions reject bearer headers across every browser
-route and unknown future routes, with valid Origin/cookie combinations and a
-non-root base path. V1 media/profile contracts cover anonymous and restricted
+Bot transport-boundary regressions reject bearer headers across browser-only
+routes and unknown future routes, with valid Origin/cookie combinations and a
+non-root base path; shared paths require `Bot-Api-Version: 2` and reject missing,
+malformed and unsupported versions before dispatch. V2 media/profile contracts
+cover anonymous and restricted
 token operation checks, default upload denial, granted upload/completion/attachment/
 info/download/abandon, signed 307 redirects, conversation revocation, self-service
 avatar completion, allowed external hosts, color updates and token revocation.
@@ -1282,7 +1284,7 @@ privacy after membership revocation.
 
 Bot discovery regressions retain registration/catalogues after failed async
 verification, allow corrected responses to reuse a rejected request, and preserve
-legacy v1 responses with a default 300-second lifetime. Hook tests replay changing
+responses that omit `expires_in` with a default 300-second lifetime. Hook tests replay changing
 conversation/version maps without postponing initial or periodic refresh timers;
 cache tests require outage backoff across version changes. Directory tests page
 through more than 32 readable conversations in stable order, while the client

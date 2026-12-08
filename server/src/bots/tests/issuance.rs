@@ -23,15 +23,7 @@ async fn credential_issuance_reclaims_expired_workers_at_capacity() {
             "conversations": [&conversation], "operations": ["read"],
         })
     };
-    let issue = |input| {
-        request(
-            &app,
-            Some(&issuer),
-            "POST",
-            "/api/bot/v1/credentials",
-            input,
-        )
-    };
+    let issue = |input| request(&app, Some(&issuer), "POST", "/api/bot/credentials", input);
     assert_eq!(issue(body("overflow")).await.0, StatusCode::BAD_REQUEST);
 
     let expired = {
@@ -58,7 +50,7 @@ async fn credential_issuance_reclaims_expired_workers_at_capacity() {
     assert_eq!(status, StatusCode::OK, "{replacement}");
     for secret in [worker.as_str(), replacement["token"].as_str().unwrap()] {
         assert_eq!(
-            request(&app, Some(secret), "GET", "/api/bot/v1/me", json!({}))
+            request(&app, Some(secret), "GET", "/api/me", json!({}))
                 .await
                 .0,
             StatusCode::OK
@@ -99,18 +91,18 @@ async fn issuer_only_mints_workers_and_checks_live_account_permissions() {
     let id = conversation(&app);
     let expires = crate::bots::now() + 600;
     for (method, path, body) in [
-        ("GET", "/api/bot/v1/me", json!({})),
-        ("GET", "/api/bot/v1/schema", json!({})),
-        ("GET", "/api/bot/v1/ws", json!({})),
-        ("GET", "/api/bot/v1/commands", json!({})),
+        ("GET", "/api/me", json!({})),
+        ("GET", "/api/bot/schema", json!({})),
+        ("GET", "/ws", json!({})),
+        ("GET", "/api/bot/commands", json!({})),
         (
             "POST",
-            "/api/bot/v1/messages",
+            "/api/messages",
             json!({"conversation_id":id,"text":"denied"}),
         ),
         (
             "POST",
-            "/api/bot/v1/conversations",
+            "/api/bot/conversations",
             json!({"kind":"room","name":"denied"}),
         ),
     ] {
@@ -123,7 +115,7 @@ async fn issuer_only_mints_workers_and_checks_live_account_permissions() {
         json!({"label":"denied-create","expires":expires,"conversations":null,"operations":["create"]}),
         json!({"label":"denied-scope","expires":expires,"conversations":[app.engine_read().unwrap().data.rooms["secret"].id],"operations":["read"]}),
     ] {
-        let result = request(&app, Some(&issuer), "POST", "/api/bot/v1/credentials", body).await;
+        let result = request(&app, Some(&issuer), "POST", "/api/bot/credentials", body).await;
         assert_eq!(result.0, StatusCode::FORBIDDEN, "{result:?}");
     }
     assert!(app.engine_read().unwrap().data.bots == before);
@@ -136,8 +128,7 @@ async fn issuer_only_mints_workers_and_checks_live_account_permissions() {
         json!({"label":"empty-ops","expires":expires,"conversations":[id],"operations":[]}),
     ] {
         let label = body["label"].clone();
-        let (status, _) =
-            request(&app, Some(&issuer), "POST", "/api/bot/v1/credentials", body).await;
+        let (status, _) = request(&app, Some(&issuer), "POST", "/api/bot/credentials", body).await;
         assert!(status.is_client_error(), "{label}: {status}");
     }
     let body = json!({"label":"account-worker","expires":expires,"conversations":null,"operations":["read","send"]});
@@ -146,19 +137,19 @@ async fn issuer_only_mints_workers_and_checks_live_account_permissions() {
             &app,
             Some(&worker),
             "POST",
-            "/api/bot/v1/credentials",
+            "/api/bot/credentials",
             body.clone()
         )
         .await
         .0,
         StatusCode::FORBIDDEN
     );
-    let issued = request(&app, Some(&issuer), "POST", "/api/bot/v1/credentials", body).await;
+    let issued = request(&app, Some(&issuer), "POST", "/api/bot/credentials", body).await;
     assert_eq!(issued.0, StatusCode::OK, "{issued:?}");
     assert_eq!(issued.1["expires"], expires);
     let token = issued.1["token"].as_str().unwrap();
     assert_eq!(
-        request(&app, Some(token), "GET", "/api/bot/v1/me", json!({}))
+        request(&app, Some(token), "GET", "/api/me", json!({}))
             .await
             .1["credential"]["kind"],
         "worker"
@@ -169,6 +160,6 @@ async fn issuer_only_mints_workers_and_checks_live_account_permissions() {
         .unwrap();
     assert!(app.engine_read().unwrap().data.bots.is_empty());
     for secret in [&issuer, &worker, token] {
-        assert_eq!(request(&app, Some(secret), "POST", "/api/bot/v1/credentials", json!({"label":"deleted","expires":expires,"conversations":null,"operations":["read"]})).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(request(&app, Some(secret), "POST", "/api/bot/credentials", json!({"label":"deleted","expires":expires,"conversations":null,"operations":["read"]})).await.0, StatusCode::UNAUTHORIZED);
     }
 }

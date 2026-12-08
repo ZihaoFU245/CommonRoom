@@ -17,16 +17,8 @@ pub(crate) async fn get(
     headers: HeaderMap,
     Query(input): Query<QueryInput>,
 ) -> Result<Response, ApiError> {
-    super::security::check_read_origin(&app, &headers)?;
-    if super::auth::bearer(&headers).is_some() {
-        return Err(error(StatusCode::UNAUTHORIZED, "Browser session required."));
-    }
-    let value = get_as(
-        State(app),
-        media::Access::Browser(headers.clone()),
-        Query(input),
-    )
-    .await?;
+    let access = media::request_access(&app, &headers, "read", true).await?;
+    let value = get_as(State(app), access, Query(input)).await?;
     revalidation::json(&headers, &value.0, false)
 }
 

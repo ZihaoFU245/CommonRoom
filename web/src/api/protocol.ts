@@ -195,6 +195,7 @@ export interface BotActivity {
   state: "working" | "idle";
   expires: number;
   draft?: string;
+  run_id?: string;
 }
 export interface ChatNotification {
   kind: "notification";
@@ -528,6 +529,9 @@ export function parseFrame(raw: string): ServerFrame | null {
     (value.username === undefined || typeof value.username === "string") &&
     (value.state === "working" || value.state === "idle") &&
     integer(value.expires) &&
+    (value.run_id === undefined ||
+      (typeof value.run_id === "string" &&
+        /^[A-Za-z0-9._:-]{1,128}$/.test(value.run_id))) &&
     (value.draft === undefined ||
       (typeof value.draft === "string" &&
         Array.from(value.draft).length <= 4000))
@@ -540,6 +544,7 @@ export function parseFrame(raw: string): ServerFrame | null {
       expires: value.expires,
       ...(value.username === undefined ? {} : { username: value.username }),
       ...(value.draft === undefined ? {} : { draft: value.draft }),
+      ...(value.run_id === undefined ? {} : { run_id: value.run_id }),
     };
   }
   if (

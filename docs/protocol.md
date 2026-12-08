@@ -18,6 +18,7 @@ All paths are relative to the configured `base_url`. Nginx serves web assets and
 | `GET /api/history?view=...` | View + sequence cursors/range + limit | `{view,messages,revision,has_before,has_after,name_colors}` |
 | `POST /api/read` | `{view,through}` | `{ok:true}`; targeted read update if cursor advanced |
 | `POST /api/displayname` | `{value:string|null,room?:string|null}` | `{ok:true,sync}`; self only; omit room for global default; stable room ID requires own/any displayname permission |
+| `POST /api/bot-interrupt` | `{account_id,conversation_id,run_id}`; browser session with current read and send grants | `{ok:true}` when the transient Stop signal is queued for the matching worker run |
 | `POST /api/preferences` | `{values:{key:string|null},initialize?:boolean,reset_notification_filters?:boolean,pin_contact?:string,move_pin?:{id,neighbor,direction}}` | `{values,sync}`; validated own-account settings; initialization fills only absent keys, normal updates patch/unset; reset requires empty values and clears account filter overrides and bot-filter preferences; private metadata notice after commit |
 | `GET /api/notifications/push` | — | `{public_key:string|null,installed:boolean,subscription_id:string|null}` for the current browser session |
 | `POST /api/notifications/push` | `{subscription:{endpoint,keys:{p256dh,auth},scope?}|null,account_id?}` | `{ok:true}`; attach or remove the current browser session's Web Push subscription. When supplied, `account_id` must match the signed-in account. |
@@ -40,7 +41,7 @@ registration attempts per minute per verified client IP. Empty, malformed, or un
 invite codes return 400, and a taken username returns 409. Account creation and
 redemption commit together. Sign-in uses the existing login endpoint.
 
-Browser API errors contain `{error:string}`. Bot API errors contain `{error:{code,message,retryable}}`; see [Bots](bots.md). Production requests must come from the configured trusted socket-peer IP. Browser and proxied requests require `X-Forwarded-Proto: https`; direct bearer-authenticated bot requests under `/api/bot/v1/` can omit it only with explicit `direct_bot_http` opt-in (default false). Login/logout/read and the WebSocket handshake check browser Origin. The reverse proxy must overwrite forwarded headers. Cookies are HttpOnly, SameSite Strict by default, scoped to `base_url`, and Secure in production. No bearer token is exposed to JavaScript. Browser routes and `/ws` reject Authorization headers; bot bearer authentication is confined to `/api/bot/v1/`. Media/profile bot counterparts are listed in [Bots](bots.md#media-and-profiles-v1-extension).
+Browser API errors contain `{error:string}`. Bot API errors contain `{error:{code,message,retryable}}`; see [Bots](bots.md). Production requests must come from the configured trusted socket-peer IP. Browser and proxied requests require `X-Forwarded-Proto: https`; direct bearer-authenticated bot requests on registered bot-capable paths can omit it only with explicit `direct_bot_http` opt-in (default false). Login/logout/read and the WebSocket handshake check browser Origin; machine requests instead use the bearer credential and `Bot-Api-Version: 2`. The reverse proxy must overwrite forwarded headers. Cookies are HttpOnly, SameSite Strict by default, scoped to `base_url`, and Secure in production. No bearer token is exposed to JavaScript. Browser-only routes reject Authorization headers. Registered shared paths (`/api/me`, `/api/history`, `/api/read`, `/api/messages`, `/api/reactions`, `/api/bot-commands`, media/library/avatar/color paths and `/ws`) accept either a browser session or a v2 worker credential; each caller’s own authentication and scopes apply. Shared machine media/profile behavior is listed in [Bots](bots.md#media-and-profiles).
 
 The login page’s bottom-right gear opens a server settings card. Save stores a
 normalized server directory URL in browser storage, scoped to this UI deployment;
@@ -125,8 +126,7 @@ server requests remain exempt. Shutdown cancels sockets immediately.
 
 Admission budgets and header/body/socket-write/request deadlines are configured in
 `server`; see [Deployment](deployment.md#http-resource-limits). Browser HTTP bodies
-are bounded to 4 KiB. Bot v1 allows 64 KiB for message and command POST requests
-and 32 KiB for other requests. Body and handler deadlines return
+are bounded to 4 KiB. Bot v2 allows 64 KiB for `/api/messages` and native command POST requests and 32 KiB for other machine requests. Body and handler deadlines return
 408; oversized bodies return 413. Incomplete/rejected bodies close the connection.
 Ordering waits exceeding their deadline return retryable 503 before mutation
 commit. Accepted durable writes still finish commit/publication after HTTP
@@ -376,13 +376,16 @@ and keeps the current session.
 
 ## Bot API
 
-The frozen `/api/bot/v1/` profile is independent of browser snapshots and command
-frames. It uses stable conversation IDs, required keyed sends, desired-state
-reactions, typed errors, compact directories and notification/command-discovery
-sockets. Its complete contract, limits and freeze policy are in [Bots](bots.md)
-and [the published schema](bot-v1.schema.json). Browser shapes above remain the
-browser contract. Direct trusted bot access has the production HTTP/WS exception
-specified in the bot guide.
+V2 selects the machine contract with `Bot-Api-Version: 2` on every request and
+socket upgrade. Shared chat operations use the browser paths and projections
+above, with the worker’s operations and conversation scope applied on top;
+writes retain message and command idempotency receipts. Bot-only provisioning,
+native commands, verified source context, schema and machine object inspection
+remain under `/api/bot/`. Snapshot shape and delta/resume semantics are shared,
+and the filtered snapshot also carries `account`, `credential` and a compact
+`conversations` summary. The complete contract and limits are in [Bots](bots.md)
+and [the published schema](bot-v2.schema.json). Direct trusted bot access has the
+production HTTP/WS exception specified in the bot guide.
 
 ## Editing messages
 
@@ -649,7 +652,7 @@ Browser resolver results for library media include `library`, `unavailable`,
 and account-local `saved` collection membership. Authorized saved users,
 owners, and message readers can resolve placeholder metadata after retirement.
 Retired assets yield no signed link, and direct `/file` reads return 404.
-Bot v1 also exposes single-object `/info`, including retired metadata when
+Bot v2 also exposes single-object `/api/media/{id}/info`, including retired metadata when
 `include_expired=true` is authorized. The service worker requires a valid read lease and
 rejects resolver results marked unavailable; existing leases can remain usable
 until expiry if invalidation is missed. Scoped bot reads require a retained
@@ -802,9 +805,9 @@ restart. Unsupported or stale checkpoints request a foreground refresh.
 Signed-in devices revoked remotely receive `session_revoked` (401) while the
 server retains a bounded revocation record.
 
-Native v1 bot commands preserve domain failure classes: invalid arguments return
+Native v2 bot commands preserve domain failure classes: invalid arguments return
 400, denied authority returns 403, conflicting state returns 409, and persistence
-failures return retryable 503. Database diagnostics remain server-side. The v1
+failures return retryable 503. Database diagnostics remain server-side. The v2
 contract maps internal backend failures to its existing `unavailable` code.
 Browser command frames and console output retain their existing text presentation;
 error types are preserved inside the engine until those final boundaries.
@@ -830,7 +833,7 @@ Browser plugin command discovery uses `GET /api/bot-commands` with session auth.
 It returns `{conversations:[{conversation_id,bots}]}` for accessible conversations,
 with command metadata filtered by current viewer and bot authority. One directory
 request is cached locally and rechecked every 120 seconds; server invalidations
-refresh it earlier. Bot v1 `commands_response` requires `expires_in` (30–3,600
+refresh it earlier. Bot v2 `commands_response` requires `expires_in` (30–3,600
 seconds). The server owns expiry refresh and bounds the cache; see [Bots](bots.md#command-discovery).
 
 Browser snapshots may include `bot_credentials:[{id,bot,label,kind}]` for `/bot`

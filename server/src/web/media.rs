@@ -62,6 +62,35 @@ impl Access {
         }
     }
 }
+
+/// Resolve one shared browser route for either a session or a v2 worker.
+/// Browser Origin rules stay browser-only; machine callers already negotiated
+/// the version header in the outer middleware.
+pub(crate) async fn request_access(
+    app: &App,
+    headers: &HeaderMap,
+    operation: &'static str,
+    read: bool,
+) -> Result<Access, ApiError> {
+    if auth::machine(headers) {
+        let context = crate::bots::auth::Context::authenticate_async(app, headers)
+            .await
+            .map_err(ApiError::from)?;
+        app.inspect_engine({
+            let context = context.clone();
+            move |engine, _| context.permits(engine, operation, crate::bots::auth::Scope::Global)
+        })
+        .await?;
+        Ok(Access::Bot { context, operation })
+    } else {
+        if read {
+            security::check_read_origin(app, headers)?;
+        } else {
+            security::check_origin(app, headers)?;
+        }
+        Ok(Access::Browser(headers.clone()))
+    }
+}
 impl Identity {
     pub(super) fn permit_library(&self, engine: &Engine) -> Result<(), ApiError> {
         verify_identity(self, engine)?;
@@ -620,8 +649,8 @@ pub(crate) async fn config(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    security::check_read_origin(&app, &headers)?;
-    let Json(value) = config_as(State(app), super::media::Access::Browser(headers.clone())).await?;
+    let access = request_access(&app, &headers, "read", true).await?;
+    let Json(value) = config_as(State(app), access).await?;
     revalidation::json(&headers, &value, false)
 }
 
@@ -630,13 +659,8 @@ pub(crate) async fn allocate(
     headers: HeaderMap,
     Json(input): Json<Upload>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    security::check_origin(&app, &headers)?;
-    allocate_as(
-        State(app),
-        super::media::Access::Browser(headers),
-        Json(input),
-    )
-    .await
+    let access = request_access(&app, &headers, "media_upload", false).await?;
+    allocate_as(State(app), access, Json(input)).await
 }
 
 pub(crate) async fn complete(
@@ -644,8 +668,8 @@ pub(crate) async fn complete(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    security::check_origin(&app, &headers)?;
-    complete_as(State(app), super::media::Access::Browser(headers), Path(id)).await
+    let access = request_access(&app, &headers, "media_upload", false).await?;
+    complete_as(State(app), access, Path(id)).await
 }
 
 pub(crate) async fn abandon(
@@ -653,8 +677,8 @@ pub(crate) async fn abandon(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    security::check_origin(&app, &headers)?;
-    abandon_as(State(app), super::media::Access::Browser(headers), Path(id)).await
+    let access = request_access(&app, &headers, "media_upload", false).await?;
+    abandon_as(State(app), access, Path(id)).await
 }
 
 pub(crate) async fn download(
@@ -663,12 +687,27 @@ pub(crate) async fn download(
     Path(id): Path<String>,
     Query(options): Query<Download>,
 ) -> Result<Redirect, ApiError> {
-    security::check_read_origin(&app, &headers)?;
-    download_as(
-        State(app),
-        super::media::Access::Browser(headers),
-        Path(id),
-        Query(options),
-    )
-    .await
+    let access = request_access(&app, &headers, "read", true).await?;
+    download_as(State(app), access, Path(id), Query(options)).await
+}
+
+pub(crate) async fn info(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(options): Query<MediaInfoQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let access = request_access(&app, &headers, "read", true).await?;
+    info_as(State(app), access, Path(id), Query(options)).await
+}
+
+pub(crate) async fn link(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(options): Query<Download>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let access = request_access(&app, &headers, "read", true).await?;
+    let url = download_url_as(&app, access, id, options).await?;
+    Ok(Json(json!({"url":url})))
 }

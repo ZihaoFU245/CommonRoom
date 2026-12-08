@@ -50,7 +50,7 @@ async fn remote_client_cors_is_explicit_and_excludes_bot_credentials() {
             "https://ui.example.com",
             "POST",
             "content-type",
-            "/server/api/bot/v1/commands",
+            "/server/api/bot/future-command",
             false,
         ),
     ] {
@@ -308,7 +308,20 @@ async fn session_gets_require_trusted_origin_or_same_origin_fetch_metadata() {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        // Bearer credentials select v2 on shared paths and must name the version.
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = router(app.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::AUTHORIZATION, format!("Bearer {credential}"))
+                    .header("bot-api-version", "2")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 }
 

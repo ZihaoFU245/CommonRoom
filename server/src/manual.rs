@@ -677,7 +677,7 @@ const BOT: &str = r#"# /bot
 
 ## Credentials
 
-- `/bot token new` issues an issuer-only bot token, shown once. It can only call `POST /api/bot/v1/credentials` to obtain worker tokens.
+- `/bot token new` issues an issuer-only bot token, shown once. It can only call `POST /api/bot/credentials` to obtain worker tokens.
 - Worker requests must explicitly specify expiry, operations and conversation scope. Expiry must be in the next 24 hours.
 - Issuance rejects capabilities the bot account cannot currently perform in the requested scope. Account permissions are also rechecked during use.
 - Use conversation ID arrays for scoped workers. Explicit `conversations:null` delegates the account's live scope and is required for native commands or conversation creation.

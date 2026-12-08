@@ -21,8 +21,8 @@ before extending the application.
 - [Commands](commands.md): command syntax, permissions and behavior.
 - [Generated command reference](command-reference.md): catalogue-derived syntax and permissions; regenerate with `auto/command-reference.py`.
 - [Protocol](protocol.md): browser HTTP/WebSocket contracts and synchronization.
-- [Bots](bots.md): bot API v1, scoped credentials, limits and retry guarantees.
-- [Bot API JSON Schema](bot-v1.schema.json): machine-readable v1 request and response contracts.
+- [Bots](bots.md): bot API v2, shared browser paths, scoped credentials, limits and retry guarantees.
+- [Bot API JSON Schema](bot-v2.schema.json): machine-readable v2 request and response contracts.
 - [Agent development](agent-development.md): reference worker and checkpoint responsibilities.
 - [Media uploads](media-uploads.md): private S3 uploads, setup, limits and cleanup.
 - [Data](data.md): persistence, supported upgrades, backups and moving the service.

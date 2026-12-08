@@ -274,6 +274,12 @@ async function mediaList<T>(
 }
 
 export const api = {
+  interruptBot: (account: string, conversation: string, run: string) =>
+    request("bot-interrupt", isOk, {
+      account_id: account,
+      conversation_id: conversation,
+      run_id: run,
+    }),
   pushSettings: (signal: AbortSignal) =>
     request("notifications/push", isPushSettings, undefined, signal),
   installPush: (

@@ -88,9 +88,23 @@ test("Bot HTTP and both WebSocket directions have complete named contracts", () 
     snapshot,
     {
       kind: "conversation",
-      conversation_id: "conversation-id",
-      content_revision: 1,
+      view: "support",
+      id: "conversation-id",
+      messages: [message],
+      unread: { count: 1, first: 1, through: 1, oldest: 1, revision: 1 },
     },
+    {
+      kind: "conversation_delta",
+      view: "support",
+      id: "conversation-id",
+      base_revision: 1,
+      removed: [],
+      upsert: [message],
+      unread: { count: 1, first: 1, through: 1, oldest: 1, revision: 1 },
+    },
+    { kind: "resumed" },
+    { kind: "read", unread: {} },
+    { kind: "bot_commands", conversation_id: "conversation-id" },
     { kind: "config_ack", id: null },
     { kind: "config_ack", id: "request-id" },
     { kind: "error", id: null, error },
@@ -107,7 +121,7 @@ test("Bot HTTP and both WebSocket directions have complete named contracts", () 
     },
   ])
     validate("ClientFrame", frame);
-  assert.equal(schema.$id, "urn:commonroom:bot-api:v1");
+  assert.equal(schema.$id, "urn:commonroom:bot-api:v2");
 });
 
 test("the contract rejects browser payloads, ambiguous control responses and invalid bounds", () => {
@@ -162,7 +176,7 @@ test("the contract rejects browser payloads, ambiguous control responses and inv
     assert.throws(() => validate(name, value), /Invalid/);
 });
 
-test("v1 command discovery has bounded typed request and response contracts", () => {
+test("v2 command discovery has bounded typed request and response contracts", () => {
   validate("ServerFrame", {
     kind: "commands_request",
     id: "request-id",
@@ -203,7 +217,7 @@ test("v1 command discovery has bounded typed request and response contracts", ()
   ])
     assert.throws(() => validate("ClientFrame", frame), /Invalid/);
 });
-test("v1 subcommands use bare names with at most three command levels", () => {
+test("v2 subcommands use bare names with at most three command levels", () => {
   const command = {
     name: "/history",
     usage: "/history",
@@ -243,7 +257,7 @@ test("v1 subcommands use bare names with at most three command levels", () => {
   assert.throws(() => validate("ClientFrame", frame), /Invalid/);
 });
 
-test("native commands, source context and private bot catalogues have distinct v1 contracts", () => {
+test("native commands, source context and private bot catalogues have distinct v2 contracts", () => {
   validate("ServerCommandsQuery", { conversation_id: "room-id" });
   validate("ServerCommandRequest", {
     conversation_id: "room-id",
@@ -321,7 +335,7 @@ test("native commands, source context and private bot catalogues have distinct v
   );
 });
 
-test("v1 media and profile extension validates requests and responses", () => {
+test("v2 media and profile extension validates requests and responses", () => {
   const media = {
     media_id: "upload-id",
     path: "/api/media/upload-id/file",
@@ -399,11 +413,30 @@ test("worker credentials explicitly delegate media uploads and profile changes",
   );
 });
 
-test("v1 plugin command responses allow an omitted lifetime and validate explicit bounds", () => {
+test("v2 plugin command responses allow an omitted lifetime and validate explicit bounds", () => {
   const frame = { kind: "commands_response", id: "request", commands: [] };
   validate("ClientFrame", frame);
   for (const expires_in of [30, 120, 3600])
     validate("ClientFrame", { ...frame, expires_in });
   for (const expires_in of [0, 29, 3601, -1, 1.5, "120", null])
     assert.throws(() => validate("ClientFrame", { ...frame, expires_in }));
+});
+
+test("interruptible activity and the worker interrupt signal have v2 contracts", () => {
+  const activity = {
+    kind: "activity",
+    state: "working",
+    conversation_id: "room-id",
+    run_id: "run-2",
+  };
+  assert.deepEqual(validate("ClientFrame", activity), activity);
+  const signal = {
+    kind: "interrupt",
+    conversation_id: "room-id",
+    run_id: "run-2",
+    requester: { account_id: "author-id", username: "alice" },
+  };
+  assert.deepEqual(validate("ServerFrame", signal), signal);
+  assert.throws(() => validate("ClientFrame", signal));
+  assert.throws(() => validate("ServerFrame", { ...signal, run_id: "" }));
 });

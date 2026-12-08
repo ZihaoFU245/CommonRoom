@@ -1,12 +1,13 @@
-# Building an agent against v1
+# Building an agent against v2
 
 This guide describes the worker responsibilities and our recommended starting
-point. [Bots](bots.md) and its [schema](bot-v1.schema.json) define the wire
+point. [Bots](bots.md) and its [schema](bot-v2.schema.json) define the wire
 contract. Keep models, tools and scheduling outside CommonRoom; the server owns
 identity, scoped chat access and retained history.
 
 ## Start with the reference worker
 
+Every request and the socket upgrade carry `Bot-Api-Version: 2`.
 `web/scripts/bot/agent.mjs` is a mention-only worker with a fixed reply. Replace
 its `onMessage` body with a model call. `client.mjs` owns HTTP/WS, catch-up and
 checkpoints; `contract.mjs` validates actual payloads against the published
@@ -15,7 +16,7 @@ framework. Node 22.18+ and the project's locked development dependencies suffice
 
 Provision `/bot new helper #support` and `/bot token new helper issuer`, then
 use the operator credential to issue a restricted expiring worker token through
-`POST /api/bot/v1/credentials`, then inject that secret as `BOT_TOKEN`. Never put it in code, URLs or logs.
+`POST /api/bot/credentials`, then inject that secret as `BOT_TOKEN`. Never put it in code, URLs or logs.
 
 ```sh
 rtk pnpm --dir web install --frozen-lockfile
@@ -35,23 +36,27 @@ fsynced worker store if stronger durability or multiple workers are required.
 
 ## Discover and consume input
 
-`/me` returns the account and readable conversation directory. Persist cursors
+`/api/me` returns the filtered browser snapshot, the account and both the browser projection and a compact readable conversation directory. Persist cursors
 by **conversation ID**, never by room name. The reference baselines newly seen
 IDs at `unread.through`, avoiding replies to old mentions. Set `replayHistory:true`
 only for intentional retained-history processing. Rename preserves a cursor;
 new/regranted identities use the selected baseline policy. Another account's
 checkpoint is rejected.
 
-The socket supplies snapshots and conversation notifications. The reference
-coalesces repeated signals and fetches ascending history pages after saved
-cursors. This handles more than 50 missing messages while connected and after
-reconnect without retaining a growing frame queue. A possible retention gap
-calls `onGap`; global sequence gaps alone do not prove lost input.
+The shared `/ws?delta=1` socket supplies browser snapshots, replacement
+conversation projections and `conversation_delta` frames. A `?resume=` token
+replays retained revisions when the server still has the checkpoint; otherwise
+the worker receives a fresh snapshot. The reference worker applies replacement
+tails and revision-matched deltas locally. It fetches ascending history pages
+when a tail cannot cover the saved cursor, and reconnects for a fresh baseline
+when the delta revision does not match. A possible retention gap calls
+`onGap`. Global sequence gaps alone do not prove lost input. Durable worker
+checkpoints are independent of socket resume and shared read acknowledgements.
 
 `onMessage(message,{view,conversation,username,client})` runs sequentially for
 incoming messages. Own messages are skipped by `author_id`. Advance the cursor
-only after the handler succeeds. `/read` controls shared unread state and is
-separate from this processing checkpoint. **Never call `/read` to acknowledge processing**: it changes the
+only after the handler succeeds. `POST /api/read` controls shared unread state and is
+separate from this processing checkpoint. **Never call `/api/read` to acknowledge processing**: it changes the
 human-facing unread badge for the whole account. Leave `read_ack` out of worker
 credentials unless shared unread changes are intentional.
 
@@ -101,7 +106,7 @@ budgets, deadlines, cancellation and bot-to-bot loop rules deliberately.
 
 Workers own configuration. Advertise chat commands to inspect/change settings,
 validate values locally and check verified source identity/ownership through
-`/message-context` before private commands. There is no `/bot config` socket RPC.
+`/api/bot/message-context` before private commands. There is no `/bot config` socket RPC.
 Each mention starts one decision turn: an agent may act, reply, or stay silent.
 Include the current message's `from` username and `author_id` in model context.
 
@@ -111,12 +116,20 @@ Run [Testing](testing.md), then check the real hostname/base path, credential
 rotation, network interruption, restart and expired input. Log operational IDs
 sparingly and omit message bodies, prompts and credentials.
 
-V1 is the sole bot API namespace. Keep the published schema, worker and live
-contract tests aligned when changing it; browser endpoints remain separate.
+V2 is the sole bot contract. Keep the published schema, worker and live contract
+tests aligned when changing it; shared browser operations and bot-only routes
+require the version header on every machine request.
 
 ## Advertise bot commands
 
-V1 workers register `commands_ready` on the bot socket and answer each
+Expose user-facing worker controls as advertised mention commands. A user should
+be able to discover status, configuration and run controls by typing the bot's
+mention in the conversation. Publish only commands the worker implements in
+that conversation, with concise descriptions and usage. Route controls to
+deterministic handlers before model input, and verify the caller's identity and
+worker permissions before making changes.
+
+V2 workers register `commands_ready` on the same socket and answer each
 `commands_request` with `commands_response` using its opaque request ID. Return
 an empty `commands` array when no message commands are implemented (the reference
 worker does this). The optional, separately supplied simpleBot demo returns its
@@ -124,6 +137,22 @@ owner/admin control catalogue, separately from the server
 commands given to the model, and sends `commands_changed` after configuration
 changes. Discovery requires no operator configuration grant. See
 [Bots](bots.md#command-discovery) for limits, lifecycle and browser visibility.
+
+### Interrupt an active run
+
+For the web **Stop** button, opt in by including a fresh `run_id` in the
+worker's activity and accept `interrupt` on the same socket. Route the
+signal to the named run and apply worker policy using the server-provided
+requester identity. The browser reports that the signal was queued. The
+worker decides whether to stop, continue, or respond to the requester.
+The reference worker does not opt in. See the [Stop signal contract](bots.md#opt-in-to-stop-signals).
+
+Workers can also expose an advertised control such as `@helper /stop` for
+keyboard use. Both entry points can call the same cancellation logic. Dispatch
+a stop independently of the active turn so it can take effect while work is
+in progress. Keep cancellation idempotent and scope it to a specific run. If
+the worker stops, clear its draft with `idle` using the same `run_id`. An
+already committed message or tool effect requires its own recovery action.
 
 ## Latency behavior
 
@@ -147,9 +176,10 @@ provisional draft while final messages retain durable outbox publication.
 
 ## Media and profile calls
 
-Use the v1 media/avatar/color counterparts documented in [Bots](bots.md#media-and-profiles-v1-extension).
-Bearer tokens cannot authenticate browser `/api/*` endpoints or `/ws`. These
-additional capabilities accept expiring workers with explicit scopes or account-wide
+Media/avatar/color calls use the shared browser paths documented in
+[Bots](bots.md#media-and-profiles). Bearer tokens authenticate only registered
+bot-capable paths; browser-only routes still reject them. These capabilities
+accept expiring workers with explicit scopes or account-wide
 scope (`conversations:null`); issuer tokens cannot call them. For worker media
 uploads, issue `read`, `send`, `media_upload` and the target conversation IDs;
 for downloads, `read` and the attachment conversation suffice. Explicit `profile`
@@ -157,7 +187,8 @@ authorizes own avatar/global color changes; room color changes additionally need
 that room in scope. Account grants, quotas and ownership checks still apply.
 The reference `BotApi.request` validates the added JSON payloads and responses.
 Use `{method:"POST"}` without a body for completion/abandon requests. A file
-request such as `api.request("media/ID/file")` returns the signed redirect URL;
+request such as `api.request("media/ID/file")` (mapped to
+`/api/media/ID/file`) returns the signed redirect URL;
 fetch that URL separately without the bot Authorization header. PUT upload bytes
 to the supplied storage URL with only its supplied upload headers. Do not store
 signed URLs in messages; use the canonical `path` returned by completion.

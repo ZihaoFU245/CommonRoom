@@ -466,11 +466,12 @@ The JavaScript files in `web/tests/` and `web/scripts/` are runtime test harness
 Start with [Agent development](agent-development.md). The reference worker is
 `web/scripts/bot/agent.mjs`; its client and tests use the existing Node/`ws`
 development dependencies. It is independent of the browser UI. Extend its handler
-with model/tool calls while preserving its outbox and cursor ordering. Keep the published v1 schema, worker and contract tests aligned.
-Keep `/api/bot/v1/` as the sole bot API namespace; no alternative version is planned.
-Browser identity resolution must remain session-only. Expose machine capabilities
-through explicit v1 adapters and shared services, never by enabling bearer
-authentication in browser handlers.
+with model/tool calls while preserving its outbox and cursor ordering. Keep the published v2 schema, worker and contract tests aligned.
+Keep `Bot-Api-Version: 2` as the sole machine contract and negotiate it only on
+registered bot-capable routes. Shared paths may accept a bearer credential, but
+browser-only handlers must remain session-only. Expose machine capabilities
+through explicit scope checks and shared services, never by letting a browser
+cookie fall back when Authorization is present.
 
 The debug WebSocket proxy disconnects paired streams when either peer ends its
 TCP stream, avoiding late writes during navigation/logout. Transport failures

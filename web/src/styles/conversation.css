@@ -649,6 +649,22 @@ button:focus-visible {
   background: currentColor;
   opacity: 0.5;
 }
+.bot-activity-stop {
+  margin-inline-start: 4px;
+  min-block-size: 24px;
+  min-inline-size: 24px;
+  font-size: 0.78571rem;
+  color: var(--ink);
+  vertical-align: middle;
+}
+.bot-activity-stop[aria-disabled="true"] {
+  cursor: default;
+  color: var(--muted);
+}
+.bot-activity-stop-error {
+  margin-inline-start: 4px;
+  color: var(--danger);
+}
 .bot-activity-draft {
   margin-block-start: 4px;
   color: var(--muted);
@@ -715,7 +731,8 @@ button:focus-visible {
   font-size: 0.78571rem;
 }
 .message-actions > button,
-.message-actions summary {
+.message-actions summary,
+.bot-activity-stop {
   padding: 2px 7px;
   border-radius: 4px;
   cursor: pointer;
@@ -725,7 +742,10 @@ button:focus-visible {
   display: none;
 }
 :where(html:not([data-touch-input])) .message-actions > button:hover,
-:where(html:not([data-touch-input])) .message-actions summary:hover {
+:where(html:not([data-touch-input])) .message-actions summary:hover,
+:where(html:not([data-touch-input]))
+  .bot-activity-stop:not([aria-disabled="true"]):hover,
+.bot-activity-stop:focus-visible {
   background: var(--wash);
 }
 .message-actions details {

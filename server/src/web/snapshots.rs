@@ -81,29 +81,28 @@ impl SnapshotCache {
         }
         self.misses += 1;
         // Retain older browser checkpoints within the existing cache budget.
-        // Bot snapshots have no resume protocol.
+        // Machine checkpoints retain resume tokens per credential profile.
         self.order.retain(|old| {
-            let keep = old.0 != key.0
-                || old.1 != key.1
-                || (!key.1
-                    && old.2.metadata == key.2.metadata
-                    && old.2.viewer_metadata == key.2.viewer_metadata
-                    && old.2.elevated == key.2.elevated
-                    && old.6 == key.6);
+            let same_profile = old.0 == key.0 && old.1 == key.1;
+            let keep = !same_profile
+                || (key.1
+                    || (old.2.metadata == key.2.metadata
+                        && old.2.viewer_metadata == key.2.viewer_metadata
+                        && old.2.elevated == key.2.elevated
+                        && old.6 == key.6));
             if !keep && let Some((_, size)) = self.entries.remove(old) {
                 self.bytes = self.bytes.saturating_sub(size);
             }
             keep
         });
-        if !key.1
-            && let Some(index) = self
-                .order
-                .iter()
-                .enumerate()
-                .rev()
-                .filter(|(_, old)| old.0 == key.0 && !old.1)
-                .nth(BROWSER_CHECKPOINTS_PER_VIEWER - 1)
-                .map(|(index, _)| index)
+        if let Some(index) = self
+            .order
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, old)| old.0 == key.0 && old.1 == key.1)
+            .nth(BROWSER_CHECKPOINTS_PER_VIEWER - 1)
+            .map(|(index, _)| index)
             && let Some(old) = self.order.remove(index)
             && let Some((_, size)) = self.entries.remove(&old)
         {
@@ -123,7 +122,7 @@ impl SnapshotCache {
     ) -> Option<(crate::engine::SnapshotStamp, Baseline)> {
         self.entries.iter().find_map(|(previous, (entry, _))| {
             if previous.0 != key.0
-                || previous.1
+                || previous.1 != key.1
                 || previous.2.metadata != key.2.metadata
                 || previous.2.viewer_metadata != key.2.viewer_metadata
                 || previous.2.elevated != key.2.elevated
@@ -294,7 +293,12 @@ enum Viewer {
 }
 enum Plan {
     Browser(Box<crate::engine::snapshot::SnapshotPlan>),
-    Bot(crate::engine::snapshot::BotSnapshotPlan),
+    Bot(BotPlan),
+}
+struct BotPlan {
+    browser: Box<crate::engine::snapshot::SnapshotPlan>,
+    account: crate::bots::models::Account,
+    credential: serde_json::Value,
 }
 impl Viewer {
     fn authorized_user(&self, engine: &Engine, config: &Config) -> Result<String, SnapshotError> {
@@ -352,7 +356,11 @@ impl Viewer {
         } else {
             0
         };
-        let stamp = engine.snapshot_stamp(&user, bot)?;
+        let allowed = match self {
+            Self::Bot(context) => Some(context.readable_conversations(engine)?),
+            Self::Browser { .. } => None,
+        };
+        let stamp = engine.snapshot_stamp(&user, allowed.as_ref())?;
         let view = match self {
             Self::Browser {
                 view: Some(view),
@@ -396,7 +404,7 @@ impl Viewer {
         match self {
             Self::Browser { bot, .. } => {
                 if *bot {
-                    Ok(Plan::Bot(engine.bot_snapshot_plan(user)?))
+                    bot_plan(engine, user, None)
                 } else {
                     engine
                         .snapshot_plan_for(user, expected.4)
@@ -413,9 +421,53 @@ impl Viewer {
                         })
                 }
             }
-            Self::Bot(context) => Ok(Plan::Bot(context.snapshot_plan(engine)?)),
+            Self::Bot(context) => bot_plan(engine, user, Some(context)),
         }
     }
+}
+fn bot_plan(
+    engine: &Engine,
+    user: &str,
+    context: Option<&crate::bots::auth::Context>,
+) -> Result<Plan, SnapshotError> {
+    let (allowed, can_send, can_react, credential) = if let Some(context) = context {
+        (
+            context.readable_conversations(engine)?,
+            context.has_operation(engine, "send")?,
+            context.has_operation(engine, "react")?,
+            context.credential_json(engine)?,
+        )
+    } else {
+        let ids = engine
+            .bot_index
+            .conversations
+            .keys()
+            .filter(|id| {
+                engine
+                    .bot_target(user, id, crate::engine::authorization::Action::Read)
+                    .is_ok()
+            })
+            .cloned()
+            .collect();
+        (ids, true, true, serde_json::Value::Null)
+    };
+    let browser = engine
+        .snapshot_plan_for(user, false)
+        .map(|plan| plan.restrict_to(&allowed, can_send, can_react))
+        .ok_or_else(|| {
+            SnapshotError::Engine(EngineError::Unavailable("Snapshot unavailable.".into()))
+        })?;
+    Ok(Plan::Bot(BotPlan {
+        browser: Box::new(browser),
+        account: crate::bots::models::Account {
+            id: engine
+                .active_account_id(user)
+                .ok_or_else(|| EngineError::Forbidden("Account unavailable.".into()))?
+                .to_owned(),
+            username: user.to_owned(),
+        },
+        credential,
+    }))
 }
 impl Plan {
     async fn finish(self) -> Result<Baseline, EngineError> {
@@ -443,23 +495,32 @@ impl Plan {
                 .map_err(EngineError::unavailable)?
                 .map_err(EngineError::from)
             }
-            Self::Bot(plan) => {
-                let snapshot = plan.finish_async().await?;
-                let complete = snapshot
-                    .conversations
-                    .iter()
-                    .all(|conversation| conversation.unread.is_some());
-                tokio::task::spawn_blocking(move || {
-                    serde_json::to_string(&snapshot).map(|frame| Baseline {
+            Self::Bot(BotPlan {
+                browser,
+                account,
+                credential,
+            }) => {
+                let (mut snapshot, complete) = browser.finish_async().await?;
+                tokio::task::spawn_blocking(move || -> Result<Baseline, EngineError> {
+                    let resume = complete.then(|| uuid::Uuid::new_v4().to_string());
+                    snapshot.resume.clone_from(&resume);
+                    let conversations = crate::bots::models::conversation_summaries(&snapshot);
+                    let wire = crate::bots::models::SnapshotV2 {
+                        snapshot: &snapshot,
+                        account,
+                        credential,
+                        conversations,
+                        server_instance: snapshot.sync.instance.as_str(),
+                    };
+                    Ok(serde_json::to_string(&wire).map(|frame| Baseline {
                         frame: frame.into(),
                         etag: None,
                         complete,
-                        resume: None,
-                    })
+                        resume,
+                    })?)
                 })
                 .await
                 .map_err(EngineError::unavailable)?
-                .map_err(EngineError::from)
             }
         }
     }
@@ -504,6 +565,114 @@ pub(super) async fn resume_browser(
         frames.push(Utf8Bytes::from_static(r#"{"kind":"resumed"}"#));
         frames
     }))
+}
+
+/// Replay retained conversation revisions for a machine credential. The
+/// credential ID participates in the snapshot cache key, so one worker's resume
+/// token can never replay another credential's scope. A stale, widened or
+/// truncated baseline falls back to a fresh scoped snapshot at the socket.
+pub(crate) async fn resume_bot(
+    app: &App,
+    context: &crate::bots::auth::Context,
+    token: String,
+    interests: &mut super::transport::Interests,
+    tails: Option<&mut super::deltas::Tails>,
+) -> Result<Option<Vec<Utf8Bytes>>, EngineError> {
+    let viewer = Viewer::Bot(context.clone());
+    let (current, history, user, allowed, clock) = app
+        .inspect_engine({
+            let viewer = viewer.clone();
+            let context = context.clone();
+            move |engine, config| -> Result<_, SnapshotError> {
+                let (key, history, user) = viewer.capture(engine, config)?;
+                let allowed = context.readable_conversations(engine)?;
+                Ok((key, history, user, allowed, engine.metadata_clock()))
+            }
+        })
+        .await
+        .map_err(EngineError::from)?;
+    history.ensure_available_async().await?;
+    let previous = app
+        .snapshots
+        .lock()
+        .map_err(|_| EngineError::Unavailable("Snapshot cache unavailable.".into()))?
+        .resume_stamp(&current, &token);
+    let Some((previous, baseline)) = previous else {
+        return Ok(None);
+    };
+    if previous.metadata != current.2.metadata
+        || previous.viewer_metadata != current.2.viewer_metadata
+        || previous.elevated != current.2.elevated
+        || previous.read != current.2.read
+        || previous.history.len() != current.2.history.len()
+    {
+        return Ok(None);
+    }
+    let mut changed = Vec::new();
+    for ((old_id, old_revision), (id, revision)) in
+        previous.history.iter().zip(current.2.history.iter())
+    {
+        if old_id != id || old_revision > revision {
+            return Ok(None);
+        }
+        if old_revision != revision && allowed.contains(id) {
+            if changed.len() >= 4 {
+                return Ok(None);
+            }
+            changed.push(id.clone());
+        }
+    }
+    let mut frames = Vec::new();
+    for id in changed {
+        let plan = app
+            .inspect_engine({
+                let context = context.clone();
+                let id = id.clone();
+                move |engine, _| -> Result<_, crate::bots::error::Error> {
+                    let user = context.user(engine)?;
+                    context.permits(engine, "read", crate::bots::auth::Scope::Conversation(&id))?;
+                    Ok(engine.conversation_plan_for(&user, &id, false)?)
+                }
+            })
+            .await
+            .map_err(EngineError::from)?;
+        let Some(plan) = plan else {
+            continue;
+        };
+        let frame = plan.finish_async().await?;
+        frames.push(Utf8Bytes::from(serde_json::to_string(&frame)?));
+    }
+    let same = app
+        .inspect_engine({
+            let viewer = viewer.clone();
+            let current = current.clone();
+            let user = user.clone();
+            move |engine, config| -> Result<_, EngineError> {
+                let (latest, _, _) = viewer.capture(engine, config)?;
+                Ok(user == viewer.authorized_user(engine, config)?
+                    && latest.0 == current.0
+                    && latest.2 == current.2)
+            }
+        })
+        .await?;
+    if !same {
+        return Ok(None);
+    }
+    if let Some(tails) = tails {
+        let mut candidate = super::deltas::Tails::default();
+        candidate.encode(baseline.frame);
+        for frame in &mut frames {
+            *frame = candidate.encode(std::mem::take(frame));
+        }
+        *tails = candidate;
+    }
+    if frames.iter().map(|frame| frame.len()).sum::<usize>() > 512 * 1024 {
+        return Ok(None);
+    }
+    interests.bind(&context.account);
+    interests.refresh(allowed, clock);
+    frames.push(Utf8Bytes::from_static(r#"{"kind":"resumed"}"#));
+    Ok(Some(frames))
 }
 
 pub(super) async fn resume_background(
@@ -877,7 +1046,7 @@ mod tests {
         let stamp = app
             .engine_read()
             .unwrap()
-            .snapshot_stamp("alice", false)
+            .snapshot_stamp("alice", None)
             .unwrap();
         let mut cache = SnapshotCache::new(crate::config::SnapshotCacheConfig {
             max_bytes: 4096,
@@ -933,7 +1102,7 @@ mod tests {
         let stamp = app
             .engine_read()
             .unwrap()
-            .snapshot_stamp("alice", false)
+            .snapshot_stamp("alice", None)
             .unwrap();
         let mut cache = SnapshotCache::new(crate::config::SnapshotCacheConfig {
             max_bytes: 4096,
@@ -969,7 +1138,7 @@ mod tests {
             (
                 "cancelled-builder".into(),
                 false,
-                engine.snapshot_stamp("alice", false).unwrap(),
+                engine.snapshot_stamp("alice", None).unwrap(),
                 0,
                 false,
                 None,

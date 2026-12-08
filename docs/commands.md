@@ -365,7 +365,7 @@ following text. Command arguments suggest known users, rooms, scopes, permission
 retained message IDs/reactions, and bot subcommands. New names, passwords, bot
 token IDs remain free-form.
 
-Connected bots advertise their own message commands through Bot API v1. Type
+Connected bots advertise their own message commands through Bot API v2. Type
 `@BOT /` to see that bot's commands in the current conversation. Structured
 subcommands complete one level at a time: `@SimpleBot /config ` offers `get` and `set`; choosing a mode shows its arguments.
 These messages are delivered to the bot's handler. The browser uses cached
@@ -445,7 +445,7 @@ issuer/worker credential and retry receipt; `/room kick` removes only membership
 Tab completion offers registered bots for bot targets and accounts for a new owner.
 
 `token new` returns an issuer secret once. It can only obtain expiring worker
-tokens through `POST /api/bot/v1/credentials`. Issuance checks requested scopes and
+tokens through `POST /api/bot/credentials`. Issuance checks requested scopes and
 operations against current account permissions. `token ls` returns a JSON array with kind, ID, label,
 creation/expiry times and scopes; `token rm` revokes either kind. Token management
 requires `x:bot.credentials` and respects protected-su targets. Use `/man bot` or

@@ -7,6 +7,7 @@ use axum::{
 };
 
 pub(crate) async fn security(State(app): State<App>, request: Request, next: Next) -> Response {
+    let bot_allowed = crate::bots::version::access(&request).is_some();
     let rejection = {
         // Production ingress must be the configured trusted socket peer.
         // Bot endpoints additionally allow direct bearer-authenticated local/private HTTP.
@@ -24,24 +25,45 @@ pub(crate) async fn security(State(app): State<App>, request: Request, next: Nex
                     .into_response(),
             )
         } else if request.headers().contains_key(header::AUTHORIZATION)
-            && !request
-                .uri()
-                .path()
-                .starts_with(&format!("{}api/bot/", app.config.base_url))
+            && !bot_allowed
+            && request
+                .extensions()
+                .get::<axum::extract::MatchedPath>()
+                .is_some()
         {
-            Some(
-                super::error(
-                    StatusCode::UNAUTHORIZED,
-                    "Bearer credentials are accepted only under /api/bot/v1/.",
+            if let Some(methods) = crate::bots::version::allowed_methods(&request) {
+                let mut response = crate::bots::version::rejection(
+                    true,
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "Method is unavailable to bot credentials on this route.",
+                );
+                let allow = methods
+                    .iter()
+                    .map(|(method, _)| {
+                        if *method == axum::http::Method::GET {
+                            "GET, HEAD"
+                        } else {
+                            method.as_str()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if let Ok(value) = HeaderValue::try_from(allow) {
+                    response.headers_mut().insert(header::ALLOW, value);
+                }
+                Some(response)
+            } else {
+                Some(
+                    super::error(
+                        StatusCode::UNAUTHORIZED,
+                        "Bearer credentials are accepted only on bot API routes.",
+                    )
+                    .into_response(),
                 )
-                .into_response(),
-            )
+            }
         } else {
             let direct_bot = app.config.direct_bot_http
-                && request
-                    .uri()
-                    .path()
-                    .starts_with(&format!("{}api/bot/v1/", app.config.base_url))
+                && bot_allowed
                 && super::auth::bearer(request.headers()).is_some()
                 && !request.headers().contains_key("x-forwarded-proto");
             if app.config.production
@@ -120,6 +142,7 @@ pub(crate) async fn security(State(app): State<App>, request: Request, next: Nex
         }
         // Reject explicitly untrusted origins before dispatching browser API writes.
         None if browser_api
+            && !request.headers().contains_key(header::AUTHORIZATION)
             && request.method() != axum::http::Method::GET
             && request.method() != axum::http::Method::HEAD
             && request.headers().contains_key(header::ORIGIN)
@@ -243,6 +266,11 @@ pub(crate) fn trusted_proxy(config: &Config, peer: std::net::IpAddr) -> bool {
     peer.to_canonical() == config.trust.to_canonical()
 }
 pub(crate) fn check_origin(app: &App, headers: &HeaderMap) -> Result<(), ApiError> {
+    // Machine clients authenticate with a bearer credential selected by the
+    // Bot API version header; browsers prove authority with Origin.
+    if super::auth::machine(headers) {
+        return Ok(());
+    }
     let origin = headers
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
@@ -287,6 +315,9 @@ pub(crate) fn client_ip(
 // Browsers generally omit Origin on same-origin GET fetches. Fetch Metadata
 // supplies that proof without trusting same-site sibling origins.
 pub(crate) fn check_read_origin(app: &App, headers: &HeaderMap) -> Result<(), ApiError> {
+    if super::auth::machine(headers) {
+        return Ok(());
+    }
     if headers.contains_key(header::ORIGIN) {
         return check_origin(app, headers);
     }

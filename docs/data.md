@@ -202,9 +202,9 @@ and authenticated status semantics. These outcomes may include private text.
 
 ## External worker state
 
-CommonRoom 0.4 still exposes bot API v1. A SimpleBot installation from 0.3.2
-can remain a separately deployed worker. Keep its credentials, Deno KV data and
-workspace with that installation. The CommonRoom database upgrade does not
+This release exposes Bot API v2 on shared browser paths with the
+`Bot-Api-Version: 2` header. A separately deployed worker keeps its own
+credentials, Deno KV data and workspace with that installation. The CommonRoom database upgrade does not
 read or convert those files. Back them up with the worker stopped and maintain
 the worker independently of the bundled server and web release.
 

@@ -141,27 +141,33 @@ Domain modules extend that coordinator rather than creating separate copies of a
 | `helpers.rs` | Password hashing, names, timestamps, mention scanning, and private-pair keys |
 | `tests/` | Engine regression tests using isolated storage |
 
-`server/src/bots/` owns the machine profile, credential management and
-transient activity and command discovery. `bots/control.rs` owns the native command and verified source-context HTTP adapters.
-`bots/discovery.rs` owns
+`server/src/bots/` owns v2 negotiation, credential management, bot-only
+provisioning/native-command/source-context adapters, machine object inspection
+and transient activity/command discovery. `bots/version.rs` selects v2 only on
+registered bot-capable routes and formats typed negotiation errors; unmatched
+paths keep the ordinary fallback. `bots/discovery.rs` owns
 the bounded socket-lifetime catalogue registry and correlated requests; browser
 metadata reads recheck current engine permissions and publisher credentials.
 Bot-only account/credential/conversation indexes rebuild
 after metadata commits; new private chats add their index entry on commit.
-`bots/socket.rs` caches credential context and rechecks live expiry/revocation without
-rehashing credentials. Read/reaction preflight reads release the engine lock and
-recheck conversation revisions before committing. `bots/engine.rs` is an engine extension for typed chat
-operations using stable conversation IDs. Browser and bot adapters share message
-insertion, reply quotes, action authorization and reaction mutation in
+`bots/socket.rs` uses the shared browser snapshot/delta/resume transport while
+filtering every baseline and conversation frame through the credential’s live
+operations and conversation scope; expiry/revocation is rechecked without
+rehashing credentials. Shared HTTP handlers in `web/` branch on the bearer
+credential and apply the same scope checks before invoking the browser service.
+Read/reaction preflight reads release the engine lock and recheck conversation
+revisions before committing. `bots/engine.rs` is an engine extension for typed
+chat operations using stable conversation IDs. Browser and bot adapters share
+message insertion, reply quotes, action authorization and reaction mutation in
 `engine/messages.rs`. Owned write plans in `engine/command_write.rs` and typed
 backend operations coordinate durable message changes; read acknowledgements use
-owned cursor plans. The bot adapter owns v1-specific
-validation, retry receipts and error projection. SQL belongs to the independent backend modules under `engine/database/`.
-HTTP writes and compact notification/discovery sockets are separate from browser
-commands/snapshots. Workers configure their own settings through advertised chat
-commands and enforce their own owner/admin policy. Registrations and receipts use
-stable ordinary account IDs. `web/scripts/bot/` is a reference worker with its own
-checkpoint/outbox, not a server-side agent runtime.
+owned cursor plans. The machine adapter adds v2-specific scope validation, retry
+receipts and error projection. SQL belongs to the independent backend modules
+under `engine/database/`. HTTP writes use shared paths while activity and command
+discovery use the shared socket. Workers configure their own settings through
+advertised chat commands and enforce their own owner/admin policy. Registrations
+and receipts use stable ordinary account IDs. `web/scripts/bot/` is a reference
+worker with its own checkpoint/outbox, not a server-side agent runtime.
 
 `commands.rs` outside the engine owns help/completion metadata and the shared account-provisioning syntax used by stdin and web password jobs. `manual.rs` provides read-only command and grant-system manuals. The domain dispatcher executes commands; the registry does not authorize them.
 
@@ -277,7 +283,7 @@ This release is a single-process service. An OS lock enforces one local data-fol
 Socket baselines share serialized buffers per account and browser/bot profile.
 The cache is bounded to 128 entries/32 MiB and keyed by mutation revision,
 visible presence revision, and the account's read revision. Browser HTTP/socket
-baselines share buffers; bot v1 HTTP/socket keys also include the credential ID.
+baselines share buffers; v2 machine HTTP/socket keys also include the credential ID.
 Read-only commands and unrelated read cursors preserve baselines. Every caller
 rechecks its credential before reuse. Concurrent readers await one baseline build per key through an async cell. A cancelled builder releases waiters so another caller can fill the entry; partial baselines are not retained. History responses
 share immutable page slices and exact per-message wire sizes, so cache hits and
@@ -665,9 +671,11 @@ Browser and bot sockets render coalesced notifications in batches of at most eig
 per notification worker. Browser capture authenticates once and owns conversation,
 unread and avatar plans; database reads and serialization run after releasing the
 engine guard. Final delivery checks the live identity, metadata epoch, viewer read
-revision, relevant conversation revisions and presence when needed. Bot compact
-notifications share one credential/scope check and guard per batch; full baselines
-retain off-lock reads and final credential/stamp validation for every frame.
+revision, relevant conversation revisions and presence when needed. Bot
+conversation frames recheck the credential, conversation scope and current
+revision before delivery; deltas are diffed against the same browser message
+projection, and full baselines retain off-lock reads and final
+credential/stamp validation.
 
 Each socket keeps at most 4096 readable conversation IDs as negative routing hints.
 Unrelated conversation/discovery/activity events skip worker admission. Hints never

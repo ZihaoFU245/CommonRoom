@@ -4,7 +4,7 @@ use super::*;
 async fn system_catalogue_and_reports_follow_global_grants() {
     let (app, token) = fixture();
     let id = conversation(&app);
-    let endpoint = format!("/api/bot/v1/commands?conversation_id={id}");
+    let endpoint = format!("/api/bot/commands?conversation_id={id}");
     let execute = |command: &str| json!({"conversation_id":id,"command":command});
     app.engine()
         .unwrap()
@@ -27,7 +27,7 @@ async fn system_catalogue_and_reports_follow_global_grants() {
             &app,
             Some(&token),
             "POST",
-            "/api/bot/v1/commands",
+            "/api/bot/commands",
             execute("/system metrics")
         )
         .await
@@ -78,7 +78,7 @@ async fn system_catalogue_and_reports_follow_global_grants() {
                 &app,
                 Some(&token),
                 "GET",
-                &format!("/api/bot/v1/commands/receipts/{key}"),
+                &format!("/api/bot/commands/receipts/{key}"),
                 json!({})
             )
             .await
@@ -116,7 +116,7 @@ async fn system_catalogue_and_reports_follow_global_grants() {
             &app,
             Some(&token),
             "GET",
-            "/api/bot/v1/commands/receipts/sudo-system",
+            "/api/bot/commands/receipts/sudo-system",
             json!({})
         )
         .await
@@ -143,7 +143,7 @@ async fn system_catalogue_and_reports_follow_global_grants() {
             &app,
             Some(&token),
             "GET",
-            "/api/bot/v1/commands/receipts/sudo-system",
+            "/api/bot/commands/receipts/sudo-system",
             json!({})
         )
         .await
@@ -156,7 +156,7 @@ async fn system_catalogue_and_reports_follow_global_grants() {
             &app,
             Some(&token),
             "POST",
-            "/api/bot/v1/commands",
+            "/api/bot/commands",
             execute("/system metrics")
         )
         .await
@@ -169,7 +169,7 @@ async fn system_catalogue_and_reports_follow_global_grants() {
 async fn native_commands_follow_bot_grants_and_recheck_scope_and_revocation() {
     let (app, token) = fixture();
     let id = conversation(&app);
-    let endpoint = format!("/api/bot/v1/commands?conversation_id={id}");
+    let endpoint = format!("/api/bot/commands?conversation_id={id}");
     let (status, catalogue) = request(&app, Some(&token), "GET", &endpoint, json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
@@ -192,7 +192,7 @@ async fn native_commands_follow_bot_grants_and_recheck_scope_and_revocation() {
             &app,
             Some(&token),
             "POST",
-            "/api/bot/v1/commands",
+            "/api/bot/commands",
             execute("/new room denied")
         )
         .await
@@ -210,7 +210,7 @@ async fn native_commands_follow_bot_grants_and_recheck_scope_and_revocation() {
         &app,
         Some(&token),
         "POST",
-        "/api/bot/v1/commands",
+        "/api/bot/commands",
         execute("/whoami"),
     )
     .await;
@@ -221,7 +221,7 @@ async fn native_commands_follow_bot_grants_and_recheck_scope_and_revocation() {
             &app,
             Some(&token),
             "POST",
-            "/api/bot/v1/commands",
+            "/api/bot/commands",
             execute("/new room model-created")
         )
         .await
@@ -246,7 +246,7 @@ async fn native_commands_follow_bot_grants_and_recheck_scope_and_revocation() {
                 &app,
                 Some(&token),
                 "POST",
-                "/api/bot/v1/commands",
+                "/api/bot/commands",
                 execute(command)
             )
             .await
@@ -254,7 +254,7 @@ async fn native_commands_follow_bot_grants_and_recheck_scope_and_revocation() {
             .is_client_error()
         );
     }
-    let (status, _) = request(&app,Some(&issuer(&app)),"POST","/api/bot/v1/credentials",json!({"label":"scoped-commands","expires":crate::bots::now()+600,"conversations":[id],"operations":["read","commands"]})).await;
+    let (status, _) = request(&app,Some(&issuer(&app)),"POST","/api/bot/credentials",json!({"label":"scoped-commands","expires":crate::bots::now()+600,"conversations":[id],"operations":["read","commands"]})).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     app.engine()
         .unwrap()
@@ -265,7 +265,7 @@ async fn native_commands_follow_bot_grants_and_recheck_scope_and_revocation() {
             &app,
             Some(&token),
             "POST",
-            "/api/bot/v1/commands",
+            "/api/bot/commands",
             execute("/new room denied-again")
         )
         .await
@@ -297,14 +297,14 @@ async fn source_context_supplies_verified_roles_and_owner_without_leaking_policy
         &app,
         Some(&token),
         "GET",
-        &format!("/api/bot/v1/history?conversation_id={id}"),
+        &format!("/api/history?conversation_id={id}"),
         json!({}),
     )
     .await;
     let source = history["messages"].as_array().unwrap().last().unwrap()["id"]
         .as_str()
         .unwrap();
-    let endpoint = format!("/api/bot/v1/message-context?conversation_id={id}&message_id={source}");
+    let endpoint = format!("/api/bot/message-context?conversation_id={id}&message_id={source}");
     let (status, context) = request(&app, Some(&token), "GET", &endpoint, json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(context["author"]["username"], "bob");
@@ -364,9 +364,10 @@ async fn keyed_command(app: &App, token: &str, key: &str, value: Value) -> (Stat
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/api/bot/v1/commands")
+                .uri("/api/bot/commands")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("bot-api-version", "2")
                 .header("idempotency-key", key)
                 .body(Body::from(value.to_string()))
                 .unwrap(),
@@ -408,7 +409,7 @@ async fn command_receipts_resolve_lost_responses_conflicts_failures_and_access_c
         &app,
         Some(&token),
         "GET",
-        "/api/bot/v1/commands/receipts/once",
+        "/api/bot/commands/receipts/once",
         json!({}),
     )
     .await;
@@ -449,7 +450,7 @@ async fn command_receipts_resolve_lost_responses_conflicts_failures_and_access_c
             &app,
             Some(&token),
             "GET",
-            "/api/bot/v1/commands/receipts/failed",
+            "/api/bot/commands/receipts/failed",
             json!({})
         )
         .await
@@ -461,7 +462,7 @@ async fn command_receipts_resolve_lost_responses_conflicts_failures_and_access_c
             &app,
             Some(&token),
             "GET",
-            "/api/bot/v1/commands/receipts/never",
+            "/api/bot/commands/receipts/never",
             json!({})
         )
         .await
@@ -477,7 +478,7 @@ async fn command_receipts_resolve_lost_responses_conflicts_failures_and_access_c
             &app,
             Some(&token),
             "GET",
-            "/api/bot/v1/commands/receipts/once",
+            "/api/bot/commands/receipts/once",
             json!({})
         )
         .await
@@ -534,7 +535,7 @@ async fn history_loads_a_referenced_message_page_without_cross_conversation_disc
         &app,
         Some(&token),
         "GET",
-        &format!("/api/bot/v1/history?conversation_id={id}&message_id={source}&limit=3"),
+        &format!("/api/history?conversation_id={id}&message_id={source}&limit=3"),
         json!({}),
     )
     .await;
@@ -551,7 +552,7 @@ async fn history_loads_a_referenced_message_page_without_cross_conversation_disc
             &app,
             Some(&token),
             "GET",
-            &format!("/api/bot/v1/history?conversation_id={id}&message_id={foreign_source}"),
+            &format!("/api/history?conversation_id={id}&message_id={foreign_source}"),
             json!({})
         )
         .await
@@ -563,7 +564,7 @@ async fn history_loads_a_referenced_message_page_without_cross_conversation_disc
             &app,
             Some(&token),
             "GET",
-            &format!("/api/bot/v1/history?conversation_id={id}&message_id={source}&after=1"),
+            &format!("/api/history?conversation_id={id}&message_id={source}&after=1"),
             json!({})
         )
         .await
@@ -581,7 +582,7 @@ async fn native_command_failures_preserve_domain_classes_and_hide_storage_detail
         &app,
         Some(&token),
         "POST",
-        "/api/bot/v1/commands",
+        "/api/bot/commands",
         execute("/room new denied"),
     )
     .await;
@@ -596,7 +597,7 @@ async fn native_command_failures_preserve_domain_classes_and_hide_storage_detail
         &app,
         Some(&token),
         "POST",
-        "/api/bot/v1/commands",
+        "/api/bot/commands",
         execute("/room new"),
     )
     .await;
@@ -606,7 +607,7 @@ async fn native_command_failures_preserve_domain_classes_and_hide_storage_detail
         &app,
         Some(&token),
         "POST",
-        "/api/bot/v1/commands",
+        "/api/bot/commands",
         execute("/room new support"),
     )
     .await;
@@ -621,7 +622,7 @@ async fn native_command_failures_preserve_domain_classes_and_hide_storage_detail
         &app,
         Some(&token),
         "POST",
-        "/api/bot/v1/commands",
+        "/api/bot/commands",
         execute("/room new failed-write"),
     )
     .await;
@@ -653,7 +654,7 @@ async fn native_command_failures_preserve_domain_classes_and_hide_storage_detail
             &app,
             Some(&token),
             "POST",
-            "/api/bot/v1/commands",
+            "/api/bot/commands",
             execute("/room new recovered")
         )
         .await

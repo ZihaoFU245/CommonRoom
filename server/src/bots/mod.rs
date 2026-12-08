@@ -4,12 +4,13 @@ mod control;
 pub(crate) use control::supported_command;
 pub(crate) mod discovery;
 pub(crate) mod error;
-mod media;
-mod mutations;
-pub(crate) mod socket;
-pub(crate) use api::contract;
+pub(crate) mod interrupt;
 pub mod models;
+mod mutations;
 pub(crate) mod runtime;
+pub(crate) mod shared;
+pub(crate) mod socket;
+pub(crate) mod version;
 
 use blake2::{Blake2s256, Digest};
 

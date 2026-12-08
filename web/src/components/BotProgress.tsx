@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { api } from "../api/client.ts";
+import { errorMessage } from "../api/protocol.ts";
 import type { BotActivity } from "../api/protocol.ts";
 import { DisplayName } from "./DisplayName.tsx";
 import { useNameColor } from "./NameColorContext.ts";
@@ -8,7 +10,13 @@ import { useNameColor } from "./NameColorContext.ts";
  * state or Markdown, and stays out of the live region so streaming does not
  * interrupt screen readers; the durable message is announced when it arrives.
  */
-export function BotProgress({ activities }: { activities: BotActivity[] }) {
+export function BotProgress({
+  activities,
+  canInterrupt,
+}: {
+  activities: BotActivity[];
+  canInterrupt: boolean;
+}) {
   const [now, setNow] = useState(() => Date.now() / 1000);
   const panel = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -54,14 +62,41 @@ export function BotProgress({ activities }: { activities: BotActivity[] }) {
     >
       <div ref={content}>
         {live.map((item) => (
-          <BotActivityRow key={item.account_id} activity={item} />
+          <BotActivityRow
+            key={JSON.stringify([
+              item.conversation_id,
+              item.account_id,
+              item.run_id,
+            ])}
+            activity={item}
+            canInterrupt={canInterrupt}
+          />
         ))}
       </div>
     </div>
   );
 }
 
-function BotActivityRow({ activity }: { activity: BotActivity }) {
+function BotActivityRow({
+  activity,
+  canInterrupt,
+}: {
+  activity: BotActivity;
+  canInterrupt: boolean;
+}) {
+  const [stop, setStop] = useState<"ready" | "pending" | "sent">("ready");
+  const [failure, setFailure] = useState("");
+  async function interrupt() {
+    if (!activity.run_id || stop !== "ready") return;
+    setStop("pending");
+    setFailure("");
+    await api.interruptBot(
+      activity.account_id,
+      activity.conversation_id,
+      activity.run_id,
+    );
+    setStop("sent");
+  }
   const name = activity.username?.trim() || "Bot";
   const color = useNameColor(name);
   const draft = activity.draft?.trim();
@@ -79,6 +114,27 @@ function BotActivityRow({ activity }: { activity: BotActivity }) {
           <i />
           <i />
         </span>
+        {canInterrupt && activity.run_id && (
+          <button
+            type="button"
+            class="bot-activity-stop"
+            aria-label={`${stop === "ready" ? "Stop" : stop === "pending" ? "Sending stop request to" : "Stop requested for"} ${name}`}
+            aria-disabled={stop !== "ready"}
+            onClick={() => {
+              interrupt().catch((error: unknown) => {
+                setFailure(errorMessage(error));
+                setStop("ready");
+              });
+            }}
+          >
+            {stop === "ready"
+              ? "Stop"
+              : stop === "pending"
+                ? "Sending…"
+                : "Stop requested"}
+          </button>
+        )}
+        {failure && <span class="bot-activity-stop-error">{failure}</span>}
       </div>
       {draft && (
         <p class="bot-activity-draft" dir="auto" aria-hidden="true">

@@ -3,7 +3,7 @@ import Ajv from "ajv";
 
 export const schema = JSON.parse(
   readFileSync(
-    new URL("../../../docs/bot-v1.schema.json", import.meta.url),
+    new URL("../../../docs/bot-v2.schema.json", import.meta.url),
     "utf8",
   ),
 );

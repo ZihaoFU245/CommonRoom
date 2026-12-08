@@ -125,6 +125,12 @@ pub(crate) async fn authenticated_identity(
     .map(|(identity, ())| identity)
 }
 
+/// Any Authorization header selects the machine contract on bot-capable routes,
+/// even when the credential itself is malformed.
+pub(crate) fn machine(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::AUTHORIZATION)
+}
+
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let value = values.next()?.to_str().ok()?;
@@ -135,7 +141,10 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 pub(crate) fn identity(engine: &Engine, config: &Config, headers: &HeaderMap) -> Option<String> {
     if headers.contains_key(header::AUTHORIZATION) {
-        None // Machine credentials are accepted only by explicit Bot API handlers.
+        // Machine credentials are accepted only on registered bot-capable
+        // routes; the security middleware rejects them everywhere else.
+        let context = crate::bots::auth::Context::from_headers(engine, headers).ok()?;
+        context.user(engine).ok()
     } else {
         engine.session(token(config, headers)?)
     }
@@ -448,6 +457,9 @@ pub(crate) async fn me(
     mut headers: HeaderMap,
     Query(query): Query<SnapshotQuery>,
 ) -> Result<Response, ApiError> {
+    if machine(&headers) {
+        return Ok(crate::bots::shared::me(app, headers).await.into_response());
+    }
     check_read_origin(&app, &headers)?;
     let request_headers = headers.clone();
     if query

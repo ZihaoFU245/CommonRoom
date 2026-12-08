@@ -1,4 +1,5 @@
 //! Bounded operational counters; no client identifiers, raw URLs or message bodies.
+use axum::{http::StatusCode, response::IntoResponse};
 use serde_json::{Value, json};
 use std::sync::{
     Arc, OnceLock,
@@ -142,12 +143,14 @@ impl Route {
 pub(crate) struct Registry {
     base: String,
     routes: std::collections::BTreeMap<String, Arc<Route>>,
+    pub(crate) bot_routes: crate::bots::version::Routes,
 }
 impl Registry {
     pub fn new(base: &str) -> Self {
         Self {
             base: base.trim_end_matches('/').to_owned(),
             routes: Default::default(),
+            bot_routes: Default::default(),
         }
     }
     pub fn register(&mut self, prefix: &str, path: &'static str) -> &'static str {
@@ -155,6 +158,18 @@ impl Registry {
             .entry(format!("{}{prefix}{path}", self.base))
             .or_default();
         path
+    }
+    pub(crate) fn register_bot(
+        &mut self,
+        path: &'static str,
+        methods: &[axum::http::Method],
+        access: crate::bots::version::Access,
+    ) -> &'static str {
+        self.bot_routes
+            .entry(format!("{}{path}", self.base))
+            .or_default()
+            .extend(methods.iter().cloned().map(|method| (method, access)));
+        self.register("", path)
     }
 }
 pub(crate) const DURATION_LIMITS_US: [u64; 8] = [
@@ -340,7 +355,6 @@ pub(crate) async fn http(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    use axum::{http::StatusCode, response::IntoResponse};
     use std::time::Duration;
     let metrics = &app.admission.metrics;
     let drop = super::client_metrics::is_drop(&app, request.method(), request.uri().path());
@@ -372,20 +386,22 @@ pub(crate) async fn http(
     } else {
         None
     };
-    let bot_base = format!("{}api/bot/v1", app.config.base_url);
-    let bot_path = request
+    let access = crate::bots::version::access(&request);
+    let machine = access == Some(crate::bots::version::Access::BotOnly)
+        || (access.is_some() && super::auth::machine(request.headers()));
+    let relative = request
         .uri()
         .path()
-        .strip_prefix(&bot_base)
-        .filter(|path| path.is_empty() || path.starts_with('/'));
-    let bot = bot_path.is_some();
+        .strip_prefix(app.config.base_url.trim_end_matches('/'))
+        .unwrap_or(request.uri().path());
     let body_limit = if drop {
         super::client_metrics::BODY_BYTES
-    } else if request.method() == axum::http::Method::POST
-        && matches!(bot_path, Some("/messages" | "/commands"))
+    } else if machine
+        && request.method() == axum::http::Method::POST
+        && matches!(relative, "/api/messages" | "/api/bot/commands")
     {
         crate::limits::BOT_TEXT_BODY_BYTES
-    } else if bot {
+    } else if machine {
         crate::limits::BOT_BODY_BYTES
     } else {
         crate::limits::BROWSER_BODY_BYTES
@@ -406,11 +422,11 @@ pub(crate) async fn http(
             {
                 Err(_) => {
                     increment(&metrics.body_timeouts);
-                    let mut response = super::error(
+                    let mut response = crate::bots::version::rejection(
+                        machine,
                         StatusCode::REQUEST_TIMEOUT,
                         "Request body deadline exceeded.",
-                    )
-                    .into_response();
+                    );
                     response.headers_mut().insert(
                         axum::http::header::CONNECTION,
                         axum::http::HeaderValue::from_static("close"),
@@ -429,7 +445,7 @@ pub(crate) async fn http(
                         StatusCode::BAD_REQUEST
                     };
                     let mut response =
-                        super::error(status, "Request body rejected.").into_response();
+                        crate::bots::version::rejection(machine, status, "Request body rejected.");
                     response.headers_mut().insert(
                         axum::http::header::CONNECTION,
                         axum::http::HeaderValue::from_static("close"),

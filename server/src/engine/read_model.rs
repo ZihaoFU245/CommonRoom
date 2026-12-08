@@ -1,7 +1,7 @@
 //! Bounded immutable metadata projections, independent of message revisions.
 use super::*;
 use display_names::DisplayNameProjection;
-use snapshot::{BotSnapshotPlan, SnapshotPlan};
+use snapshot::SnapshotPlan;
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicU64, Ordering},
@@ -9,26 +9,20 @@ use std::sync::{
 
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PROFILES: usize = 128;
-type Key = (String, bool);
-#[derive(Clone)]
-enum Template {
-    Browser(Box<SnapshotPlan>),
-    Bot(BotSnapshotPlan),
-}
 #[derive(Default)]
 struct Cache {
-    entries: BTreeMap<Key, (Arc<Template>, usize)>,
-    order: VecDeque<Key>,
+    entries: BTreeMap<String, (Arc<SnapshotPlan>, usize)>,
+    order: VecDeque<String>,
     bytes: usize,
 }
 impl Cache {
-    fn get(&mut self, key: &Key) -> Option<Arc<Template>> {
+    fn get(&mut self, key: &str) -> Option<Arc<SnapshotPlan>> {
         let value = self.entries.get(key)?.0.clone();
         self.order.retain(|old| old != key);
-        self.order.push_back(key.clone());
+        self.order.push_back(key.to_owned());
         Some(value)
     }
-    fn insert(&mut self, key: Key, value: Template, bytes: usize) {
+    fn insert(&mut self, key: String, value: SnapshotPlan, bytes: usize) {
         if bytes > MAX_BYTES {
             return;
         }
@@ -135,8 +129,8 @@ impl ReadModel {
             .cache
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.entries.retain(|(id, _), _| !notice.targets(id));
-        cache.order.retain(|(id, _)| !notice.targets(id));
+        cache.entries.retain(|id, _| !notice.targets(id));
+        cache.order.retain(|id| !notice.targets(id));
         cache.bytes = cache.entries.values().map(|(_, bytes)| bytes).sum();
     }
 
@@ -154,7 +148,8 @@ impl ReadModel {
             return;
         };
         for (template, bytes) in cache.entries.values_mut() {
-            if let Template::Browser(plan) = Arc::make_mut(template) {
+            {
+                let plan = Arc::make_mut(template);
                 for (name, value) in profiles {
                     if let Some(previous) = plan.avatars.remove(name) {
                         *bytes = bytes.saturating_sub((name.len() + previous.len()) * 2 + 128);
@@ -177,40 +172,23 @@ impl ReadModel {
             }
         }
     }
-    pub(super) fn conversations(&self, id: &str, bot: bool) -> Option<Vec<String>> {
+    pub(super) fn conversations(&self, id: &str) -> Option<Vec<String>> {
         if self.suspended > 0 {
             return None;
         }
-        let template = self.cache.lock().ok()?.get(&(id.into(), bot))?;
-        Some(match template.as_ref() {
-            Template::Browser(plan) => plan.jobs.iter().map(|job| job.id.clone()).collect(),
-            Template::Bot(plan) => plan
-                .snapshot
-                .conversations
-                .iter()
-                .map(|conversation| conversation.id.clone())
-                .collect(),
-        })
+        let plan = self.cache.lock().ok()?.get(id)?;
+        Some(plan.jobs.iter().map(|job| job.id.clone()).collect())
     }
+
     pub(super) fn browser(&self, id: &str) -> Option<SnapshotPlan> {
         if self.suspended > 0 {
             return None;
         }
-        let template = self.cache.lock().ok()?.get(&(id.into(), false))?;
-        match template.as_ref() {
-            Template::Browser(plan) => Some(plan.as_ref().clone()),
-            _ => None,
-        }
-    }
-    pub(super) fn bot(&self, id: &str) -> Option<BotSnapshotPlan> {
-        if self.suspended > 0 {
-            return None;
-        }
-        let template = self.cache.lock().ok()?.get(&(id.into(), true))?;
-        match template.as_ref() {
-            Template::Bot(plan) => Some(plan.clone()),
-            _ => None,
-        }
+        self.cache
+            .lock()
+            .ok()?
+            .get(id)
+            .map(|plan| plan.as_ref().clone())
     }
     pub(super) fn remember_browser(&self, id: String, plan: &SnapshotPlan) {
         if self.suspended > 0 {
@@ -231,25 +209,7 @@ impl ReadModel {
                     .sum::<usize>(),
             );
         if let Ok(mut cache) = self.cache.lock() {
-            cache.insert(
-                (id, false),
-                Template::Browser(Box::new(plan.clone())),
-                bytes,
-            );
-        }
-    }
-    pub(super) fn remember_bot(&self, id: String, plan: &BotSnapshotPlan) {
-        if self.suspended > 0 {
-            return;
-        }
-        self.builds.fetch_add(1, Ordering::Relaxed);
-        let Ok(metadata) = serde_json::to_value(&plan.snapshot) else {
-            return;
-        };
-        let bytes =
-            metadata_bytes(&metadata).saturating_add(plan.cursors.len().saturating_mul(512));
-        if let Ok(mut cache) = self.cache.lock() {
-            cache.insert((id, true), Template::Bot(plan.clone()), bytes);
+            cache.insert(id, plan.clone(), bytes);
         }
     }
 }
@@ -324,7 +284,7 @@ impl Engine {
     pub(crate) fn snapshot_stamp(
         &self,
         user: &str,
-        bot: bool,
+        allowed: Option<&BTreeSet<String>>,
     ) -> Result<SnapshotStamp, EngineError> {
         let account = self
             .data
@@ -332,16 +292,8 @@ impl Engine {
             .get(user)
             .filter(|account| !account.disabled)
             .ok_or_else(|| EngineError::Forbidden("Account unavailable.".into()))?;
-        let ids = if let Some(ids) = self.read_model.conversations(&account.id, bot) {
+        let ids = if let Some(ids) = self.read_model.conversations(&account.id) {
             ids
-        } else if bot {
-            self.bot_snapshot_plan(user)
-                .map_err(EngineError::unavailable)?
-                .snapshot
-                .conversations
-                .into_iter()
-                .map(|conversation| conversation.id)
-                .collect()
         } else {
             self.snapshot_plan_for(user, false)
                 .ok_or("Snapshot unavailable.")?
@@ -352,6 +304,7 @@ impl Engine {
         };
         let history = ids
             .into_iter()
+            .filter(|id| allowed.is_none_or(|ids| ids.contains(id)))
             .map(|id| {
                 let revision = self
                     .conversation_revision(&id)

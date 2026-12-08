@@ -1098,7 +1098,7 @@ async fn postgres_async_sends_release_engine_and_order_metadata_after_cancelled_
             &app,
             Some(&token),
             "PUT",
-            "/api/bot/v1/reactions",
+            "/api/reactions",
             json!({"conversation_id":second,"message_id":message_id,"reaction":"👍","active":true}),
         ),
     )
@@ -1130,7 +1130,7 @@ async fn postgres_async_sends_release_engine_and_order_metadata_after_cancelled_
             .unwrap();
         }
         let acknowledged = tokio::time::timeout(std::time::Duration::from_millis(500), request(
-        &app, Some(&token), "POST", "/api/bot/v1/read",
+        &app, Some(&token), "POST", "/api/read",
         json!({"conversation_id":second,"through":seed.1["message"]["sequence"],"acknowledge_shared_unread":true}),
     )).await.unwrap();
         assert_eq!(acknowledged.0, StatusCode::OK);

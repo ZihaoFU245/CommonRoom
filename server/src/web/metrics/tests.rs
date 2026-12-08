@@ -3,7 +3,7 @@ use axum::{
     Router,
     body::{Body, Bytes, to_bytes},
     extract::Request,
-    http::StatusCode,
+    http::{StatusCode, header},
     middleware,
     routing::post,
 };
@@ -140,26 +140,40 @@ async fn bot_body_budget_preserves_unicode_under_a_base_path() {
     let mut config = (*app.config).clone();
     config.base_url = "/chat/".into();
     app.config = Arc::new(config);
+    let mut registry = Registry::new("/chat/");
+    registry.register_bot(
+        "/api/bot/body",
+        &[axum::http::Method::POST],
+        crate::bots::version::Access::BotOnly,
+    );
+    registry.register_bot(
+        "/api/messages",
+        &[axum::http::Method::POST],
+        crate::bots::version::Access::Shared,
+    );
     let router = Router::new()
         .route(
-            "/chat/api/bot/v1/body",
+            "/chat/api/bot/body",
             post(|body: Bytes| async move { body }),
         )
-        .route(
-            "/chat/api/bot/v1/messages",
-            post(|| async { StatusCode::OK }),
-        )
-        .layer(middleware::from_fn_with_state(app, http));
-    for (path, size, status) in [
-        ("body", 32768, StatusCode::OK),
-        ("body", 32769, StatusCode::PAYLOAD_TOO_LARGE),
-        ("messages", 65536, StatusCode::OK),
-        ("messages", 65537, StatusCode::PAYLOAD_TOO_LARGE),
+        .route("/chat/api/messages", post(|| async { StatusCode::OK }))
+        .layer(middleware::from_fn_with_state(app, http))
+        .layer(axum::Extension(Arc::new(registry.bot_routes)));
+    for (prefix, path, size, status) in [
+        ("bot/", "body", 32768, StatusCode::OK),
+        ("bot/", "body", 32769, StatusCode::PAYLOAD_TOO_LARGE),
+        ("", "messages", 65536, StatusCode::OK),
+        ("", "messages", 65537, StatusCode::PAYLOAD_TOO_LARGE),
     ] {
         let response = router
             .clone()
             .oneshot(
-                Request::post(format!("/chat/api/bot/v1/{path}"))
+                Request::post(format!("/chat/api/{prefix}{path}"))
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer bot_{}", "x".repeat(64)),
+                    )
+                    .header("bot-api-version", "2")
                     .body(Body::from(vec![b'x'; size]))
                     .unwrap(),
             )

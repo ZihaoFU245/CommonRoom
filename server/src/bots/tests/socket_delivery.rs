@@ -24,7 +24,7 @@ async fn unhealthy_unread_metadata_does_not_hide_healthy_bot_conversations() {
             .map_err(crate::engine::EngineError::from)
         })
         .unwrap();
-    let (status, snapshot) = request(&app, Some(&token), "GET", "/api/bot/v1/me", json!({})).await;
+    let (status, snapshot) = request(&app, Some(&token), "GET", "/api/me", json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(snapshot["conversations"].as_array().unwrap().len(), 2);
     let broken = snapshot["conversations"]
@@ -136,7 +136,7 @@ fn socket_batches_preserve_live_credential_scopes_and_skip_unrelated_events() {
     let (_, frames) = crate::bots::socket::render_changes(&app, &context, &changes).unwrap();
     assert_eq!(frames.len(), 2);
     assert_eq!(
-        serde_json::from_str::<Value>(&frames[0]).unwrap()["conversation_id"],
+        serde_json::from_str::<Value>(&frames[0]).unwrap()["id"],
         visible
     );
     assert_eq!(

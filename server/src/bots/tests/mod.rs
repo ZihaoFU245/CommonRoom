@@ -23,6 +23,8 @@ mod media_tests;
 mod messages;
 mod native_control;
 mod socket_delivery;
+mod socket_v2;
+mod versioning;
 
 static ISSUERS: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<String, String>>> =
     std::sync::OnceLock::new();
@@ -126,7 +128,7 @@ async fn scoped_worker(app: &App, label: &str, ids: &[&str], operations: &[&str]
         app,
         Some(&issuer(app)),
         "POST",
-        "/api/bot/v1/credentials",
+        "/api/bot/credentials",
         json!({
             "label":label, "expires":crate::bots::now()+3600,
             "conversations":ids, "operations":operations,
@@ -148,11 +150,13 @@ async fn request(
         .method(method)
         .uri(path)
         .header(header::CONTENT_TYPE, "application/json");
-    if method == "POST" && path == "/api/bot/v1/commands" {
+    if method == "POST" && path == "/api/bot/commands" {
         builder = builder.header("idempotency-key", uuid::Uuid::new_v4().to_string());
     }
     if let Some(secret) = secret {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {secret}"));
+        builder = builder
+            .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+            .header("bot-api-version", "2");
     }
     let response = web::router(app.clone())
         .oneshot(builder.body(Body::from(value.to_string())).unwrap())
@@ -216,23 +220,28 @@ async fn send(
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/api/bot/v1/messages")
+                .uri("/api/messages")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("bot-api-version", "2")
                 .header("idempotency-key", key)
                 .body(Body::from(input.to_string()))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(response.headers()["bot-api-version"], "1");
+    assert_eq!(response.headers()["bot-api-version"], "2");
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
-async fn history_request(app: &App, token: &str, path: &str) -> (StatusCode, serde_json::Value) {
-    if path.contains("/bot/") {
+async fn history_request(
+    app: &App,
+    token: Option<&str>,
+    path: &str,
+) -> (StatusCode, serde_json::Value) {
+    if let Some(token) = token {
         return request(app, Some(token), "GET", path, json!({})).await;
     }
     let response = web::router(app.clone())

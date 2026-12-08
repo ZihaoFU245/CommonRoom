@@ -431,7 +431,7 @@ async fn advertised_bot_command_directory_honors_worker_scope() {
     let room = publish(&app, &context(&app, &token), &mut runtime);
     let reader = scoped_worker(&app, "catalogue-reader", &[&room], &["read"]).await;
     let excluded = scoped_worker(&app, "catalogue-excluded", &[], &["read"]).await;
-    let path = "/api/bot/v1/bot-commands";
+    let path = "/api/bot-commands";
     let (status, page) = request(&app, Some(&reader), "GET", path, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["conversations"].as_array().unwrap().len(), 1);
@@ -456,7 +456,7 @@ async fn advertised_bot_command_directory_honors_worker_scope() {
     );
     assert_eq!(
         request(&app, None, "GET", path, json!({})).await.0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::FORBIDDEN
     );
 }
 

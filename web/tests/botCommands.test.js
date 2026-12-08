@@ -216,6 +216,10 @@ test("provisional bot progress validates bounds, identity and never becomes a ch
     draft: "Hello",
   };
   assert.deepEqual(parseFrame(JSON.stringify(frame)), frame);
+  const interruptible = { ...frame, run_id: "run-2" };
+  assert.deepEqual(parseFrame(JSON.stringify(interruptible)), interruptible);
+  for (const run_id of [null, "", "with spaces", "x".repeat(129)])
+    assert.equal(parseFrame(JSON.stringify({ ...frame, run_id })), null);
   const { username: _username, ...legacy } = frame;
   assert.deepEqual(
     parseFrame(JSON.stringify(legacy)),

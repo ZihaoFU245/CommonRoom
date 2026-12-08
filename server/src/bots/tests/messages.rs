@@ -97,19 +97,19 @@ async fn keyed_plain_sends_and_replies_are_atomic_literal_and_uniform() {
         &app,
         Some(&token),
         "GET",
-        &format!("/api/bot/v1/history?conversation_id={id}"),
+        &format!("/api/history?conversation_id={id}"),
         json!({}),
     )
     .await;
     assert_eq!(page["messages"].as_array().unwrap().len(), 2);
-    assert!(page.get("view").is_none());
+    assert_eq!(page["view"], "support");
     let seq = result["message"]["sequence"].as_u64().unwrap();
     assert_eq!(
         request(
             &app,
             Some(&token),
             "POST",
-            "/api/bot/v1/read",
+            "/api/read",
             json!({"conversation_id":id,"through":seq,"acknowledge_shared_unread":true})
         )
         .await
@@ -123,7 +123,7 @@ async fn keyed_plain_sends_and_replies_are_atomic_literal_and_uniform() {
                 &app,
                 Some(&token),
                 "PUT",
-                "/api/bot/v1/reactions",
+                "/api/reactions",
                 reaction.clone()
             )
             .await
@@ -135,7 +135,7 @@ async fn keyed_plain_sends_and_replies_are_atomic_literal_and_uniform() {
         &app,
         Some(&token),
         "GET",
-        &format!("/api/bot/v1/history?conversation_id={id}"),
+        &format!("/api/history?conversation_id={id}"),
         json!({}),
     )
     .await;
@@ -168,7 +168,7 @@ async fn read_cursor_inputs_share_the_budget_across_credentials_and_mutations() 
                 &app,
                 Some(&token),
                 "POST",
-                "/api/bot/v1/read",
+                "/api/read",
                 json!({"conversation_id":id,"through":sequence,"acknowledge_shared_unread":true})
             )
             .await
@@ -182,7 +182,7 @@ async fn read_cursor_inputs_share_the_budget_across_credentials_and_mutations() 
             &app,
             Some(credential),
             "POST",
-            "/api/bot/v1/read",
+            "/api/read",
             json!({"conversation_id":id,"through":sequence,"acknowledge_shared_unread":true}),
         )
         .await;
@@ -230,15 +230,22 @@ async fn browser_and_bot_history_distinguish_revision_conflicts_from_storage_fai
                 .map_err(crate::engine::EngineError::from)
         })
         .unwrap();
-    for path in [
-        format!("/api/bot/v1/history?conversation_id={id}"),
-        "/api/history?view=support".into(),
+    for (credential, path) in [
+        (
+            Some(token.as_str()),
+            format!("/api/history?conversation_id={id}"),
+        ),
+        (Some(token.as_str()), "/api/history?view=support".into()),
+        (None, "/api/history?view=support".into()),
     ] {
-        let response = history_request(&app, &token, &path).await;
+        let response = history_request(&app, credential, &path).await;
         assert_eq!(response.0, StatusCode::CONFLICT);
-        if path.contains("/bot/") {
-            assert_eq!(response.1["error"]["code"], "conflict");
-        }
+        let code = if credential.is_some() {
+            &response.1["error"]["code"]
+        } else {
+            &response.1["code"]
+        };
+        assert_eq!(code, "conflict");
     }
     store
         .read(|db| {
@@ -258,15 +265,22 @@ async fn browser_and_bot_history_distinguish_revision_conflicts_from_storage_fai
                 .map_err(crate::engine::EngineError::from)
         })
         .unwrap();
-    for path in [
-        format!("/api/bot/v1/history?conversation_id={id}"),
-        "/api/history?view=support".into(),
+    for (credential, path) in [
+        (
+            Some(token.as_str()),
+            format!("/api/history?conversation_id={id}"),
+        ),
+        (Some(token.as_str()), "/api/history?view=support".into()),
+        (None, "/api/history?view=support".into()),
     ] {
-        let response = history_request(&app, &token, &path).await;
+        let response = history_request(&app, credential, &path).await;
         assert_eq!(response.0, StatusCode::SERVICE_UNAVAILABLE);
-        if path.contains("/bot/") {
-            assert_eq!(response.1["error"]["code"], "unavailable");
-        }
+        let code = if credential.is_some() {
+            &response.1["error"]["code"]
+        } else {
+            &response.1["code"]
+        };
+        assert_eq!(code, "unavailable");
     }
 }
 
@@ -282,7 +296,7 @@ async fn revisions_detect_edits_and_retractions_without_advancing_sequence() {
     )
     .await
     .1;
-    let path = format!("/api/bot/v1/history?conversation_id={id}");
+    let path = format!("/api/history?conversation_id={id}");
     let first = request(&app, Some(&token), "GET", &path, json!({})).await.1;
     let revision = first["content_revision"].as_u64().unwrap();
     let message = sent["message"]["id"].as_str().unwrap();
@@ -333,7 +347,7 @@ async fn conversation_creation_uses_existing_grants_and_shared_read_requires_con
             &app,
             Some(&token),
             "POST",
-            "/api/bot/v1/conversations",
+            "/api/bot/conversations",
             room.clone()
         )
         .await
@@ -345,15 +359,9 @@ async fn conversation_creation_uses_existing_grants_and_shared_read_requires_con
         .execute(None, None, "/grant helper @global /new")
         .unwrap();
     assert_eq!(
-        request(
-            &app,
-            Some(&token),
-            "POST",
-            "/api/bot/v1/conversations",
-            room
-        )
-        .await
-        .0,
+        request(&app, Some(&token), "POST", "/api/bot/conversations", room)
+            .await
+            .0,
         StatusCode::OK
     );
     let direct = json!({"kind":"direct","username":"admin"});
@@ -366,7 +374,7 @@ async fn conversation_creation_uses_existing_grants_and_shared_read_requires_con
             &app,
             Some(&token),
             "POST",
-            "/api/bot/v1/conversations",
+            "/api/bot/conversations",
             direct.clone()
         )
         .await
@@ -385,19 +393,12 @@ async fn conversation_creation_uses_existing_grants_and_shared_read_requires_con
         &app,
         Some(&token),
         "POST",
-        "/api/bot/v1/conversations",
+        "/api/bot/conversations",
         direct.clone(),
     )
     .await;
     assert_eq!(created.0, StatusCode::OK);
-    let repeated = request(
-        &app,
-        Some(&token),
-        "POST",
-        "/api/bot/v1/conversations",
-        direct,
-    )
-    .await;
+    let repeated = request(&app, Some(&token), "POST", "/api/bot/conversations", direct).await;
     assert_eq!(created.1, repeated.1);
     let id = conversation(&app);
     for consent in [
@@ -405,7 +406,7 @@ async fn conversation_creation_uses_existing_grants_and_shared_read_requires_con
         json!({"conversation_id":id,"through":0,"acknowledge_shared_unread":false}),
     ] {
         assert!(
-            request(&app, Some(&token), "POST", "/api/bot/v1/read", consent)
+            request(&app, Some(&token), "POST", "/api/read", consent)
                 .await
                 .0
                 .is_client_error()

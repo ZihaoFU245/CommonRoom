@@ -45,11 +45,11 @@ async fn contract(engine: Engine, db: crate::engine::database_test::Connection, 
     }).unwrap();
     for (path, input) in [
         (
-            "/api/bot/v1/credentials",
+            "/api/bot/credentials",
             json!({"label":"native","expires":crate::bots::now()+300,"conversations":[id],"operations":["read"]}),
         ),
         (
-            "/api/bot/v1/conversations",
+            "/api/bot/conversations",
             json!({"kind":"direct","username":"admin"}),
         ),
     ] {
@@ -71,11 +71,11 @@ async fn contract(engine: Engine, db: crate::engine::database_test::Connection, 
         "DROP TRIGGER reject_native_control; DROP TRIGGER reject_native_control_insert;"
     })
     .unwrap();
-    let issued = request(&app, Some(&issuer(&app)), "POST", "/api/bot/v1/credentials", json!({"label":"native","expires":crate::bots::now()+300,"conversations":[id],"operations":["read"]})).await;
+    let issued = request(&app, Some(&issuer(&app)), "POST", "/api/bot/credentials", json!({"label":"native","expires":crate::bots::now()+300,"conversations":[id],"operations":["read"]})).await;
     assert_eq!(issued.0, StatusCode::OK, "{issued:?}");
     let restricted = issued.1["token"].as_str().unwrap();
     assert_eq!(
-        request(&app, Some(restricted), "GET", "/api/bot/v1/me", json!({}))
+        request(&app, Some(restricted), "GET", "/api/me", json!({}))
             .await
             .0,
         StatusCode::OK
@@ -84,7 +84,7 @@ async fn contract(engine: Engine, db: crate::engine::database_test::Connection, 
         &app,
         Some(&token),
         "POST",
-        "/api/bot/v1/conversations",
+        "/api/bot/conversations",
         json!({"kind":"direct","username":"admin"}),
     )
     .await;
@@ -93,7 +93,7 @@ async fn contract(engine: Engine, db: crate::engine::database_test::Connection, 
         &app,
         Some(&token),
         "POST",
-        "/api/bot/v1/conversations",
+        "/api/bot/conversations",
         json!({"kind":"direct","username":"admin"}),
     )
     .await;
@@ -148,7 +148,7 @@ async fn postgres_bot_source_read_releases_engine_and_rechecks_revocation() {
     .await;
     assert_eq!(sent.0, StatusCode::OK);
     let source = sent.1["message"]["id"].as_str().unwrap();
-    let path = format!("/api/bot/v1/message-context?conversation_id={id}&message_id={source}");
+    let path = format!("/api/message-context?conversation_id={id}&message_id={source}");
     let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.execute_batch("LOCK TABLE messages IN ACCESS EXCLUSIVE MODE")
@@ -210,7 +210,7 @@ async fn postgres_cancelled_bot_credential_commits_before_queued_disable() {
     let changing = tokio::spawn({
         let app = app.clone();
         async move {
-            request(&app, Some(&issuer(&app)), "POST", "/api/bot/v1/credentials", json!({"label":"cancelled","expires":crate::bots::now()+300,"conversations":[id],"operations":["read"]})).await
+            request(&app, Some(&issuer(&app)), "POST", "/api/bot/credentials", json!({"label":"cancelled","expires":crate::bots::now()+300,"conversations":[id],"operations":["read"]})).await
         }
     });
     let inspect = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();

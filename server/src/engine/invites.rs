@@ -217,10 +217,10 @@ mod tests {
     #[test]
     fn invite_completion_updates_only_authorized_viewers() {
         let mut engine = super::super::tests::engine();
-        let before = engine.snapshot_stamp("alice", false).unwrap();
+        let before = engine.snapshot_stamp("alice", None).unwrap();
         let reply = engine.execute(None, None, "/invite new").unwrap();
         let id = reply.lines().nth(1).unwrap().strip_prefix("ID: ").unwrap();
-        assert!(engine.snapshot_stamp("alice", false).unwrap() != before);
+        assert!(engine.snapshot_stamp("alice", None).unwrap() != before);
         assert!(
             engine
                 .snapshot("alice")

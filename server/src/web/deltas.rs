@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 #[derive(Clone, Default)]
-pub(super) struct Tails(HashMap<String, Arc<Tail>>);
+pub(crate) struct Tails(HashMap<String, Arc<Tail>>);
 
 #[derive(Default)]
 struct Tail {
@@ -89,7 +89,7 @@ impl Tails {
             .sum()
     }
 
-    pub(super) fn encode(&mut self, frame: Utf8Bytes) -> Utf8Bytes {
+    pub(crate) fn encode(&mut self, frame: Utf8Bytes) -> Utf8Bytes {
         #[derive(Deserialize)]
         struct Kind<'a> {
             kind: &'a str,
@@ -136,7 +136,7 @@ impl Tails {
         }
         for room in snapshot.rooms {
             if let Some(unread) = snapshot.unread.get(room.name) {
-                let messages = room
+                let messages: BTreeMap<u64, [u8; 32]> = room
                     .messages
                     .into_iter()
                     .filter_map(|message| {
@@ -177,7 +177,7 @@ impl Tails {
         let delta = previous
             .filter(|previous| previous.revision < revision)
             .and_then(|previous| {
-                let removed = previous
+                let removed: Vec<u64> = previous
                     .messages
                     .keys()
                     .filter(|sequence| !next.messages.contains_key(sequence))

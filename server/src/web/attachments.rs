@@ -119,6 +119,11 @@ fn authorize(
     headers: &HeaderMap,
     view: &str,
 ) -> Result<(String, String, u64), ApiError> {
+    if auth::machine(headers) {
+        let context = crate::bots::auth::Context::from_headers(engine, headers)?;
+        let target = crate::bots::shared::target(engine, &context, Some(view), None)?;
+        return Ok((context.user(engine)?, target.id, target.revision));
+    }
     let user = auth::identity(engine, config, headers)
         .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "Invalid or expired credential."))?;
     let (_, id, revision) = engine.conversation(&user, view)?;

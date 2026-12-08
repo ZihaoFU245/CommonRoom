@@ -25,6 +25,14 @@ pub(crate) async fn upgrade(
     mut headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
+    let resume = options
+        .resume
+        .filter(|token| uuid::Uuid::parse_str(token).is_ok());
+    if super::auth::machine(&headers) {
+        return crate::bots::socket::upgrade(app, headers, resume, options.delta == Some(1), ws)
+            .await
+            .map_err(|error| ApiError::from(crate::engine::EngineError::from(error)));
+    }
     check_origin(&app, &headers)?;
     if options.colors.is_some_and(|value| value > 1) {
         return Err(error(StatusCode::BAD_REQUEST, "Invalid color preference."));
@@ -38,9 +46,6 @@ pub(crate) async fn upgrade(
     }
     let identity = super::auth::authenticated_identity(&app, &headers).await?;
     let username = identity.user;
-    let resume = options
-        .resume
-        .filter(|token| uuid::Uuid::parse_str(token).is_ok());
     let account = identity.account;
     let lease = app
         .admission

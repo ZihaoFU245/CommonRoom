@@ -340,7 +340,7 @@ pointing only at the socket peer Nginx actually sees.
 
 Set `trust` to Nginx's address (loopback when Nginx is local), bind the Rust listener to
 a private interface, and never expose it directly; it does not terminate TLS. A trusted
-same-machine bot may call `/api/bot/v1/` over plain HTTP only with
+same-machine bot may call registered bot-capable paths over plain HTTP only with
 `direct_bot_http` enabled. Browsers always need the forwarded HTTPS signal.
 
 ### Headers and previews
@@ -900,13 +900,16 @@ until they reload.
 
 ## External agent workers
 
-Browser `/api/*` routes and `/ws` require sessions and reject bearer headers.
-Workers use the media, avatar and color APIs under `/api/bot/v1/`
-listed in [Bots](bots.md#media-and-profiles-v1-extension). Message Markdown keeps
-canonical browser media paths; machine retrieval uses the bot file endpoint.
+Browser-only routes reject bearer headers; registered shared paths accept either a
+browser session or a v2 worker selected by `Bot-Api-Version: 2`. Workers use the
+shared media, avatar and color paths listed in
+[Bots](bots.md#media-and-profiles). Message Markdown keeps canonical browser media
+paths; machine retrieval uses the shared file endpoint or bot-only object
+inspection route.
 
-Agents use the bot HTTP/WebSocket API under `/api/bot/v1/`, which the existing `/api/`
-location already proxies. Keep `Authorization` and `Idempotency-Key` headers intact, and
+Agents use shared browser HTTP paths and `/ws`, which the existing `/api/` and
+WebSocket locations already proxy. Keep `Authorization`, `Bot-Api-Version` and
+`Idempotency-Key` headers intact, and
 give each worker its own runtime directory, supervisor, secrets, and checkpoint store;
 run one worker per checkpoint. Use a distinct bot account when its permissions differ
 from other workers. The minimal worker and checkpoint contract are in
@@ -977,8 +980,8 @@ budget; see [PostgreSQL](postgresql.md#runtime-and-backups) for limits and an ex
 Production requires forwarded HTTPS for bot requests by default. For intentional
 same-host/private bot access, set `direct_bot_http` to true or start with
 `CHAT_DIRECT_BOT_HTTP=1` (`0` disables it). This requires a loopback/private `trust`
-address and applies only to bearer requests under `/api/bot/v1/` when the protocol
-header is absent. Explicit `X-Forwarded-Proto: http` is always rejected. Keep the
+address and applies only to bearer requests on registered bot-capable paths
+when the protocol header is absent. Explicit `X-Forwarded-Proto: http` is always rejected. Keep the
 listener private and make the proxy overwrite `X-Forwarded-Proto` on every
 request; enabling this mode is unsafe with a proxy that omits that header.
 
@@ -1041,8 +1044,7 @@ Login uses its own password budget. The oldest socket for an account/profile is
 replaced when that account's socket limit is reached.
 
 Each HTTP/1 header block has an absolute header deadline. Browser request bodies
-are bounded to 4 KiB. Bot v1 allows 64 KiB for message and command POST requests
-and 32 KiB for other requests. Bodies are read under an absolute body
+are bounded to 4 KiB. Bot v2 allows 64 KiB for `/api/messages` and native command POST requests and 32 KiB for other machine requests. Bodies are read under an absolute body
 deadline, including bytes sent slowly but continuously. Rejected/incomplete bodies close the HTTP connection.
 The request deadline covers body reading, admission and handler work through
 response creation; body/header/request deadline failures return 408 when a response

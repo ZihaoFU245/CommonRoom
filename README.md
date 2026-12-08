@@ -112,7 +112,8 @@ Use `/user ls` to list the current room’s members (`/user ls @global` lists ac
 
 Bots are ordinary accounts with machine credentials. Create one with `/bot new`
 and issue a credential with `/bot token new`, then point an external worker at
-`/api/bot/v1/`. The server owns identity, grants and history; the worker owns
+the shared browser API paths with `Bot-Api-Version: 2`. The server owns identity,
+grants and history; the worker owns
 models, tools and scheduling, so the API stays independent of any agent framework.
 
 The included reference worker lives in `web/scripts/bot/`; see

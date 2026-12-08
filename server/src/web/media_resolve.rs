@@ -32,8 +32,8 @@ pub(super) async fn resolve(
     headers: HeaderMap,
     Json(input): Json<Input>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    security::check_origin(&app, &headers)?;
-    resolve_as(State(app), media::Access::Browser(headers), Json(input)).await
+    let access = media::request_access(&app, &headers, "read", false).await?;
+    resolve_as(State(app), access, Json(input)).await
 }
 
 pub(crate) async fn resolve_as(

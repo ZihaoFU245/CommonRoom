@@ -69,8 +69,9 @@ test("keyed sends and desired-state operations retry safely with retry-after", a
     token: "secret",
     sleep: async (ms) => waits.push(ms),
     fetchImpl: async (url, options) => {
-      assert.equal(url.pathname, "/commonroom/api/bot/v1/messages");
+      assert.equal(url.pathname, "/commonroom/api/messages");
       assert.equal(options.headers["Idempotency-Key"], "stable");
+      assert.equal(options.headers["Bot-Api-Version"], "2");
       bodies.push(options.body);
       calls++;
       if (calls === 1) throw new TypeError("lost response");
@@ -368,14 +369,14 @@ test("long output recovery retains the entire original batch when the model chan
     );
   }));
 
-test("media/profile calls validate v1 payloads and return redirects without forwarding credentials", async () => {
+test("media/profile calls validate v2 payloads and return redirects without forwarding credentials", async () => {
   const calls = [];
   const api = new BotApi({
     url: "https://chat.example.com/chat/",
     token: "secret",
     fetchImpl: async (url, options) => {
       calls.push({ url, options });
-      assert.ok(url.pathname.startsWith("/chat/api/bot/v1/"));
+      assert.match(url.pathname, /^\/chat\/api\/(bot\/)?(media|avatars|color)/);
       assert.equal(options.redirect, "manual");
       if (url.pathname.endsWith("/file"))
         return new Response(null, {
@@ -404,7 +405,7 @@ test("media/profile calls validate v1 payloads and return redirects without forw
     "https://storage.example/file",
     "../../../../api/media/id/file",
   ])
-    await assert.rejects(api.request(path), /Bot requests must stay/);
+    await assert.rejects(api.request(path), /Unknown bot operation/);
   await assert.rejects(
     api.request("color", { body: { color: "invalid" } }),
     /Invalid ColorRequest/,
@@ -412,7 +413,7 @@ test("media/profile calls validate v1 payloads and return redirects without forw
   assert.equal(calls.length, 4);
 });
 
-test("library, batch media, signed links, and advertised commands use their v1 contracts", async () => {
+test("library, batch media, signed links, and advertised commands use their v2 contracts", async () => {
   const id = "54388f09-70a5-4977-afda-4f4c0057d723";
   const link = { url: "https://storage.example/signed" };
   const result = {
@@ -420,17 +421,16 @@ test("library, batch media, signed links, and advertised commands use their v1 c
   };
   const directory = { conversations: [], next: null };
   const responses = new Map([
-    [`library/${id}`, { ok: true }],
-    ["media/resolve", result],
-    [`media/${id}/link`, link],
-    [`avatars/${id}/link`, link],
-    ["bot-commands", directory],
+    [`/api/library/${id}`, { ok: true }],
+    ["/api/media/resolve", result],
+    [`/api/media/${id}/link`, link],
+    [`/api/avatars/${id}/link`, link],
+    ["/api/bot-commands", directory],
   ]);
   const api = new BotApi({
     url: "https://chat.example.com/",
     token: "secret",
-    fetchImpl: async (url) =>
-      Response.json(responses.get(url.pathname.replace("/api/bot/v1/", ""))),
+    fetchImpl: async (url) => Response.json(responses.get(url.pathname)),
   });
 
   assert.deepEqual(
@@ -448,9 +448,57 @@ test("library, batch media, signed links, and advertised commands use their v1 c
   assert.deepEqual(await api.request(`media/${id}/link?download=true`), link);
   assert.deepEqual(await api.request(`avatars/${id}/link`), link);
   assert.deepEqual(await api.request("bot-commands"), directory);
-  responses.set("bot-commands", { commands: [] });
+  responses.set("/api/bot-commands", { commands: [] });
   await assert.rejects(
     api.request("bot-commands"),
     /Invalid BotCommandDirectoryResponse/,
   );
 });
+
+test("applies socket deltas locally and uses history for a truncated replacement", async () =>
+  fixture(async (statePath) => {
+    const received = [];
+    let requests = 0;
+    const client = new AgentClient({
+      statePath,
+      api: {
+        request: async () => {
+          requests++;
+          return page([message(3), message(4)]);
+        },
+      },
+      onMessage: async (item) => received.push(item.sequence),
+    });
+    const baseline = snapshot(1);
+    baseline.rooms = [{ id: "room-id", messages: [message(1)] }];
+    await client.sync(baseline);
+    const delta = {
+      kind: "conversation_delta",
+      id: "room-id",
+      view: "support",
+      base_revision: 1,
+      removed: [],
+      upsert: [message(2)],
+      unread: { ...snapshot(2).conversations[0].unread, revision: 2 },
+    };
+    await client.applySocketFrame(delta);
+    await client.applySocketFrame(delta);
+    assert.deepEqual(received, [2]);
+    assert.equal(requests, 0);
+    await assert.rejects(
+      client.applySocketFrame({
+        ...delta,
+        unread: { ...delta.unread, revision: 3 },
+      }),
+      /matching revision/,
+    );
+    await client.applySocketFrame({
+      kind: "conversation",
+      id: "room-id",
+      view: "support",
+      messages: [message(4)],
+      unread: snapshot(4).conversations[0].unread,
+    });
+    assert.deepEqual(received, [2, 3, 4]);
+    assert.equal(requests, 1);
+  }));

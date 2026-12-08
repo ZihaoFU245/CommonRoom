@@ -173,7 +173,7 @@ if an invalidation is absent or missed. Already downloaded copies cannot be
 revoked.
 
 Authorized readers can retrieve expired presentation metadata from the resolver.
-Bot v1 also supports `/media/{id}/info?include_expired=true`. Direct file routes
+Bot v2 also supports `/api/media/{id}/info?include_expired=true`. Direct file routes
 reject expired assets.
 The cache never serves bytes beyond media expiry. The UI replaces expired
 images, players, previews and file links with an “Attachment expired” card and
@@ -675,8 +675,9 @@ cleanup writes also invalidate the stamp. No global API permit spans S3 I/O.
 
 ## Bot transport
 
-Machine uploads/downloads and avatar changes use explicit `/api/bot/v1/`
-counterparts. The browser `/api/media/*` and `/api/avatars/*` routes reject bearer
-headers. Bot handlers share the same storage, quotas, grants, ownership and
-finalization services. See [Bot media and profiles](bots.md#media-and-profiles-v1-extension)
-for the endpoint mapping, worker operation/conversation scopes and redirect rules.
+Machine uploads/downloads and avatar changes use the shared `/api/media/*`,
+`/api/library` and `/api/avatars/*` routes with a v2 bearer credential. Browser-only
+routes reject bearer headers, and machine scopes are checked before the same
+storage, quota, grant, ownership and finalization services run. See
+[Bot media and profiles](bots.md#media-and-profiles) for the endpoint mapping,
+worker operation/conversation scopes and redirect rules.

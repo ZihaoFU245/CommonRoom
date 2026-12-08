@@ -26,6 +26,115 @@ impl SnapshotPlan {
             self.jobs[..=index].rotate_right(1);
         }
     }
+
+    /// Restrict an owned browser template to a worker credential's live read
+    /// scope. Browser projections remain the canonical shape; unrelated
+    /// directories, commands and account-wide authority are removed before
+    /// history is loaded.
+    pub(crate) fn restrict_to(
+        mut self,
+        allowed: &BTreeSet<String>,
+        can_send: bool,
+        can_react: bool,
+    ) -> Self {
+        self.jobs
+            .retain(|conversation| allowed.contains(&conversation.id));
+        self.snapshot
+            .rooms
+            .retain(|room| allowed.contains(&room.id));
+        self.snapshot
+            .private_access
+            .retain(|_, access| allowed.contains(&access.id));
+        self.snapshot
+            .direct
+            .retain(|message| allowed.contains(&message.private_id));
+        let views: BTreeSet<String> = self
+            .snapshot
+            .rooms
+            .iter()
+            .map(|room| room.name.clone())
+            .chain(self.snapshot.private_access.keys().cloned())
+            .collect();
+        self.snapshot.unread.retain(|view, _| views.contains(view));
+        self.snapshot.private_peers.retain(|peer| {
+            self.snapshot
+                .private_access
+                .contains_key(&format!("@direct:{peer}"))
+        });
+        let mut visible: BTreeSet<String> = std::iter::once(self.snapshot.username.clone())
+            .chain(self.snapshot.private_peers.iter().cloned())
+            .collect();
+        for room in &mut self.snapshot.rooms {
+            visible.extend(room.members.iter().cloned());
+            visible.extend(room.messages.iter().map(|message| message.from.clone()));
+            room.commands
+                .retain(|command| matches!(command.name, "/reply" | "/react"));
+            room.permissions.retain(|permission| {
+                (can_send
+                    || !permission.starts_with("w:message.create")
+                        && !permission.starts_with("w:message.edit")
+                        && !permission.starts_with("w:message.retract")
+                        && !permission.starts_with("w:private.create"))
+                    && (can_react || permission != "w:message.react")
+            });
+            if !can_send {
+                room.can_mention_all = false;
+                room.can_add_members = false;
+                room.can_kick_members = false;
+                room.can_rename_room = false;
+                room.can_delete_room = false;
+                room.can_clean_history = false;
+            }
+        }
+        for message in &self.snapshot.direct {
+            visible.insert(message.from.clone());
+            if let Some(to) = &message.to {
+                visible.insert(to.clone());
+            }
+        }
+        for access in self.snapshot.private_access.values_mut() {
+            access
+                .commands
+                .retain(|command| matches!(command.name, "/reply" | "/react"));
+            access.permissions.retain(|permission| {
+                (can_send
+                    || !permission.starts_with("w:message.create")
+                        && !permission.starts_with("w:message.edit")
+                        && !permission.starts_with("w:message.retract")
+                        && !permission.starts_with("w:private.create"))
+                    && (can_react || permission != "w:message.react")
+            });
+        }
+        self.snapshot.users.retain(|name| visible.contains(name));
+        self.snapshot.online.retain(|name| visible.contains(name));
+        self.snapshot
+            .avatars
+            .retain(|name, _| visible.contains(name));
+        self.snapshot
+            .display_names
+            .retain(|name, _| visible.contains(name));
+        self.snapshot
+            .colors
+            .retain(|name, _| visible.contains(name));
+        self.snapshot
+            .user_groups
+            .retain(|name, _| visible.contains(name));
+        self.snapshot.commands.clear();
+        self.snapshot.available_rooms.clear();
+        self.snapshot.private_commands.clear();
+        self.snapshot.private_permissions.clear();
+        self.snapshot.preferences.clear();
+        self.snapshot.invite_hints.clear();
+        self.snapshot.bots.clear();
+        self.snapshot.bot_credentials.clear();
+        self.snapshot.groups.clear();
+        self.snapshot.permissions.clear();
+        self.snapshot.admin = false;
+        self.snapshot.account_access.permissions.clear();
+        self.snapshot.account_access.commands.clear();
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn finish(self) -> Result<(Snapshot, bool), EngineError> {
         database::block_on_storage(self.finish_async())?
@@ -189,52 +298,6 @@ impl SnapshotPlan {
                 .collect();
         }
         Ok((self.snapshot, complete))
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct BotSnapshotPlan {
-    pub(crate) snapshot: crate::bots::models::Snapshot,
-    pub(super) cursors: BTreeMap<String, u64>,
-    pub(super) history: Arc<HistoryStore>,
-}
-impl BotSnapshotPlan {
-    #[cfg(test)]
-    pub(crate) fn finish(self) -> Result<crate::bots::models::Snapshot, crate::bots::error::Error> {
-        database::block_on_storage(self.finish_async())
-            .map_err(crate::bots::error::Error::storage)?
-    }
-    pub(crate) async fn finish_async(
-        mut self,
-    ) -> Result<crate::bots::models::Snapshot, crate::bots::error::Error> {
-        use crate::bots::error::Error;
-        let requests: Vec<_> = self
-            .snapshot
-            .conversations
-            .iter()
-            .map(|c| {
-                (
-                    c.id.as_str(),
-                    self.cursors.get(&c.id).copied().unwrap_or(0),
-                    c.content_revision,
-                )
-            })
-            .collect();
-        let unreads = self
-            .history
-            .unread_batch_async(&self.snapshot.account.username, &requests)
-            .await
-            .map_err(Error::storage)?;
-        for (conversation, unread) in self.snapshot.conversations.iter_mut().zip(unreads) {
-            conversation.unread = unread.map_err(|_| {
-                tracing::warn!(conversation_id=%conversation.id,"Bot conversation unread metadata unavailable");
-            }).ok();
-        }
-        self.history
-            .ensure_available_async()
-            .await
-            .map_err(Error::storage)?;
-        Ok(self.snapshot)
     }
 }
 

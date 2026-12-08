@@ -2,13 +2,12 @@ use super::*;
 fn builds(engine: &Engine) -> u64 {
     engine.read_model.builds.load(Ordering::Relaxed)
 }
-fn projections(engine: &Engine, user: &str) -> (serde_json::Value, serde_json::Value) {
+fn projections(engine: &Engine, user: &str) -> serde_json::Value {
     let browser = engine.snapshot_plan(user).unwrap().finish().unwrap().0;
-    let bot = engine.bot_snapshot_plan(user).unwrap().finish().unwrap();
     let mut browser = serde_json::to_value(browser).unwrap();
     // An explicit cold-cache rebuild advances this opaque synchronization stamp.
     browser.as_object_mut().unwrap().remove("color_version");
-    (browser, serde_json::to_value(bot).unwrap())
+    browser
 }
 #[test]
 fn temporary_sudo_projections_never_reuse_or_publish_persisted_authority_templates() {
@@ -19,19 +18,19 @@ fn temporary_sudo_projections_never_reuse_or_publish_persisted_authority_templat
             .unwrap();
     }
     let original = projections(&engine, "bob");
-    let stamp = engine.snapshot_stamp("bob", false).unwrap();
+    let stamp = engine.snapshot_stamp("bob", None).unwrap();
     let built = builds(&engine);
     for reject in [false, true] {
         let result = engine.with_command_authority(Some("bob"), None, true, |engine| {
             let elevated = projections(engine, "bob");
             assert!(
-                elevated.0["groups"]
+                elevated["groups"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .any(|group| group == "su")
             );
-            assert!(engine.snapshot_stamp("bob", false).unwrap() != stamp);
+            assert!(engine.snapshot_stamp("bob", None).unwrap() != stamp);
             if reject {
                 Err("injected rejection".into())
             } else {
@@ -40,7 +39,7 @@ fn temporary_sudo_projections_never_reuse_or_publish_persisted_authority_templat
         });
         assert_eq!(result.is_err(), reject);
         assert_eq!(projections(&engine, "bob"), original);
-        assert!(engine.snapshot_stamp("bob", false).unwrap() == stamp);
+        assert!(engine.snapshot_stamp("bob", None).unwrap() == stamp);
         assert_eq!(builds(&engine), built);
     }
 }
@@ -48,7 +47,7 @@ fn temporary_sudo_projections_never_reuse_or_publish_persisted_authority_templat
 fn messages_sessions_presence_and_reads_reuse_metadata_and_refresh_exact_content() {
     let mut engine = super::super::tests::engine();
     let before = projections(&engine, "bob");
-    assert_eq!(builds(&engine), 2);
+    assert_eq!(builds(&engine), 1);
     let metadata = engine.read_model.revision;
     engine
         .execute(Some("alice"), Some("lobby"), "new content")
@@ -58,22 +57,20 @@ fn messages_sessions_presence_and_reads_reuse_metadata_and_refresh_exact_content
         .unwrap();
     engine.connect("alice");
     let latest = projections(&engine, "bob");
-    assert_eq!(builds(&engine), 2);
+    assert_eq!(builds(&engine), 1);
     assert_eq!(engine.read_model.revision, metadata);
     assert_ne!(before, latest);
-    assert_eq!(latest.0["rooms"][0]["messages"][0]["text"], "new content");
-    assert_eq!(latest.0["unread"]["lobby"]["count"], 1);
-    assert_eq!(latest.1["conversations"][0]["unread"]["count"], 1);
+    assert_eq!(latest["rooms"][0]["messages"][0]["text"], "new content");
+    assert_eq!(latest["unread"]["lobby"]["count"], 1);
     let through = engine.data.next_sequence;
     engine.mark_read("bob", "lobby", through).unwrap();
     let read = projections(&engine, "bob");
-    assert_eq!(read.0["unread"]["lobby"]["count"], 0);
-    assert_eq!(read.1["conversations"][0]["unread"]["count"], 0);
-    assert_eq!(builds(&engine), 2);
+    assert_eq!(read["unread"]["lobby"]["count"], 0);
+    assert_eq!(builds(&engine), 1);
     // Compare reused projections with a completely cold authorized build.
     engine.read_model.advance();
     assert_eq!(projections(&engine, "bob"), read);
-    assert_eq!(builds(&engine), 4);
+    assert_eq!(builds(&engine), 2);
 }
 #[test]
 fn browser_snapshots_skip_history_reads_for_empty_conversations() {
@@ -116,9 +113,8 @@ fn policy_renames_profiles_private_creation_and_recovery_invalidate_templates() 
         .execute(None, None, "/revoke bob user #lobby")
         .unwrap();
     let denied = projections(&engine, "bob");
-    assert!(denied.0["rooms"].as_array().unwrap().is_empty());
-    assert!(denied.1["conversations"].as_array().unwrap().is_empty());
-    assert_eq!(builds(&engine), 4);
+    assert!(denied["rooms"].as_array().unwrap().is_empty());
+    assert_eq!(builds(&engine), 2);
     engine
         .execute(None, None, "/grant bob user #lobby")
         .unwrap();
@@ -129,36 +125,33 @@ fn policy_renames_profiles_private_creation_and_recovery_invalidate_templates() 
         .execute(None, None, "/rename user bob robert")
         .unwrap();
     let renamed = projections(&engine, "robert");
-    assert_eq!(renamed.0["username"], "robert");
-    assert_eq!(renamed.0["rooms"][0]["name"], "renamed");
-    assert_eq!(renamed.1["conversations"][0]["view"], "renamed");
+    assert_eq!(renamed["username"], "robert");
+    assert_eq!(renamed["rooms"][0]["name"], "renamed");
     engine
         .execute(Some("alice"), None, "/tell robert direct")
         .unwrap();
     let direct = projections(&engine, "robert");
-    assert_eq!(direct.0["direct"][0]["text"], "direct");
-    assert_eq!(direct.1["conversations"].as_array().unwrap().len(), 2);
+    assert_eq!(direct["direct"][0]["text"], "direct");
     engine.set_avatar_hosts(["example.com".into()].into());
     engine
         .set_avatar("alice", Some("https://example.com/a".into()), false)
         .unwrap();
     assert_eq!(
-        projections(&engine, "robert").0["avatars"]["alice"],
+        projections(&engine, "robert")["avatars"]["alice"],
         "https://example.com/a"
     );
     engine.set_avatar_hosts(BTreeSet::new());
     assert!(
-        projections(&engine, "robert").0["avatars"]
+        projections(&engine, "robert")["avatars"]
             .get("alice")
             .is_none()
     );
     let built = builds(&engine);
     engine.restore_command_state(engine.revision, None).unwrap();
     projections(&engine, "robert");
-    assert_eq!(builds(&engine), built + 2);
+    assert_eq!(builds(&engine), built + 1);
     engine.execute(None, None, "/disable robert").unwrap();
     assert!(engine.snapshot_plan("robert").is_none());
-    assert!(engine.bot_snapshot_plan("robert").is_err());
 }
 #[test]
 fn metadata_cache_bounds_profiles_bytes_and_replacement_without_retained_history() {
@@ -173,32 +166,16 @@ fn metadata_cache_bounds_profiles_bytes_and_replacement_without_retained_history
     assert!(plan.snapshot.unread.is_empty());
     let mut cache = Cache::default();
     for index in 0..MAX_PROFILES + 1 {
-        cache.insert(
-            (index.to_string(), false),
-            Template::Browser(Box::new(plan.clone())),
-            1024,
-        );
+        cache.insert(index.to_string(), plan.clone(), 1024);
     }
     assert_eq!(cache.entries.len(), MAX_PROFILES);
-    assert!(cache.get(&("0".into(), false)).is_none());
-    cache.insert(
-        ("large".into(), false),
-        Template::Browser(Box::new(plan.clone())),
-        MAX_BYTES,
-    );
+    assert!(cache.get("0").is_none());
+    cache.insert("large".into(), plan.clone(), MAX_BYTES);
     assert_eq!(cache.entries.len(), 1);
     assert_eq!(cache.bytes, MAX_BYTES);
-    cache.insert(
-        ("large".into(), false),
-        Template::Browser(Box::new(plan.clone())),
-        1024,
-    );
+    cache.insert("large".into(), plan.clone(), 1024);
     assert_eq!(cache.bytes, 1024);
-    cache.insert(
-        ("oversize".into(), false),
-        Template::Browser(Box::new(plan)),
-        MAX_BYTES + 1,
-    );
+    cache.insert("oversize".into(), plan, MAX_BYTES + 1);
     assert_eq!(cache.entries.len(), 1);
 }
 #[test]
@@ -211,7 +188,7 @@ fn profile_edits_reuse_authorized_templates_and_match_cold_snapshots() {
         .set_avatar("alice", Some("https://example.com/first".into()), false)
         .unwrap();
     let updated = projections(&engine, "bob");
-    assert_eq!(updated.0["avatars"]["alice"], "https://example.com/first");
+    assert_eq!(updated["avatars"]["alice"], "https://example.com/first");
     assert_eq!(
         builds(&engine),
         built,
@@ -225,13 +202,13 @@ fn profile_edits_reuse_authorized_templates_and_match_cold_snapshots() {
         )
         .unwrap();
     let bulk = projections(&engine, "bob");
-    assert_eq!(bulk.0["avatars"]["alice"], "https://example.com/bulk");
+    assert_eq!(bulk["avatars"]["alice"], "https://example.com/bulk");
     assert_eq!(builds(&engine), built);
     engine.read_model.advance();
     assert_eq!(projections(&engine, "bob"), bulk);
     engine.execute(None, None, "/room kick bob #lobby").unwrap();
     assert!(
-        projections(&engine, "bob").0["rooms"]
+        projections(&engine, "bob")["rooms"]
             .as_array()
             .unwrap()
             .is_empty()

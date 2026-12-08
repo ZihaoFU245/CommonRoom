@@ -4,6 +4,35 @@ import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
 import { validate } from "./contract.mjs";
 
+// Logical client operations map onto the shared browser paths; only
+// provisioning, native commands and the schema stay under
+// /api/bot/.
+function route(path) {
+  if (path === "me") return "api/me";
+  if (path === "history") return "api/history";
+  if (path === "messages") return "api/messages";
+  if (path === "read") return "api/read";
+  if (path === "reactions") return "api/reactions";
+  if (path === "schema") return "api/bot/schema";
+  if (path === "credentials") return "api/bot/credentials";
+  if (path === "conversations") return "api/bot/conversations";
+  if (path === "commands" || path.startsWith("commands/"))
+    return `api/bot/${path}`;
+  if (path === "bot-commands") return "api/bot-commands";
+  if (path === "library" || path.startsWith("library/")) return `api/${path}`;
+  if (path === "media/config" || path === "media/resolve") return `api/${path}`;
+  if (path.startsWith("media/uploads/")) return `api/${path}`;
+  if (path === "media/uploads") return "api/media/uploads";
+  if (/^media\/[^/]+\/(file|info|link)$/.test(path)) return `api/${path}`;
+  if (path.startsWith("avatars/uploads")) return `api/${path}`;
+  if (path === "avatars") return "api/avatars";
+  if (/^avatars\/[^/]+\/(file|info|link)$/.test(path)) return `api/${path}`;
+  if (path === "color" || path === "displayname") return `api/${path}`;
+  throw new Error(`Unknown bot operation: ${path}`);
+}
+
+class SocketBaselineError extends Error {}
+
 export class BotApiError extends Error {
   constructor(status, detail, retryAfter = 0) {
     super(detail.message);
@@ -21,7 +50,7 @@ export class BotApi {
       this.base.password
     )
       throw new Error("Use an HTTP(S) server URL including its base path.");
-    this.base.pathname = `${this.base.pathname.replace(/\/$/, "")}/api/bot/v1/`;
+    this.base.pathname = `${this.base.pathname.replace(/\/$/, "")}/`;
     Object.assign(this, { token, fetch: fetchImpl, sleep });
   }
   async request(
@@ -37,14 +66,14 @@ export class BotApi {
       signal,
     } = {},
   ) {
-    const target = new URL(path, this.base);
-    if (
-      target.origin !== this.base.origin ||
-      !target.pathname.startsWith(this.base.pathname)
-    )
-      throw new Error("Bot requests must stay under /api/bot/v1/.");
-    const endpoint = path
-      .split("?")[0]
+    const [logical, query] = path.split("?");
+    const target = new URL(
+      `${route(logical)}${query === undefined ? "" : `?${query}`}`,
+      this.base,
+    );
+    if (target.origin !== this.base.origin)
+      throw new Error("Bot requests must stay on the configured server.");
+    const endpoint = logical
       .replace(
         /^(media|avatars)\/uploads\/[^/]+\/(complete|abandon)$/,
         "$1/uploads/:id/$2",
@@ -63,6 +92,7 @@ export class BotApi {
       "avatars/uploads": "AvatarUploadRequest",
       avatars: "AvatarRequest",
       color: "ColorRequest",
+      displayname: "DisplayNameRequest",
     };
     const responses = {
       me: "Snapshot",
@@ -88,6 +118,7 @@ export class BotApi {
       "avatars/:id/info": "AvatarInfo",
       avatars: "Ok",
       color: "Ok",
+      displayname: "DisplayNameResponse",
     };
     if (body !== undefined) validate(requests[endpoint], body);
     if (endpoint === "messages") validate("IdempotencyKey", key);
@@ -104,6 +135,7 @@ export class BotApi {
           redirect: "manual",
           headers: {
             Authorization: `Bearer ${this.token}`,
+            "Bot-Api-Version": "2",
             ...(body ? { "Content-Type": "application/json" } : {}),
             ...(key ? { "Idempotency-Key": key } : {}),
           },
@@ -167,11 +199,15 @@ export class BotApi {
       }
     }
   }
-  socket() {
-    const url = new URL("ws", this.base);
+  socket({ resume } = {}) {
+    const url = new URL("ws?delta=1", this.base);
+    if (resume) url.searchParams.set("resume", resume);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     return new WebSocket(url, {
-      headers: { Authorization: `Bearer ${this.token}` },
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        "Bot-Api-Version": "2",
+      },
       handshakeTimeout: 15000,
       maxPayload: 8 * 1024 * 1024,
     });
@@ -338,8 +374,66 @@ export class AgentClient {
     }
     return sent;
   }
+  async applySocketFrame(frame) {
+    if (frame.kind === "snapshot") {
+      await this.sync(frame);
+      return;
+    }
+    const current = this.snapshot?.conversations.find(
+      ({ id }) => id === frame.id,
+    );
+    if (!current)
+      throw new SocketBaselineError(
+        "Conversation frame has no snapshot baseline.",
+      );
+    if (
+      frame.unread.revision <= current.content_revision &&
+      current.unread !== null
+    )
+      return;
+
+    let messages = frame.messages;
+    if (frame.kind === "conversation_delta") {
+      const previous = this.tails.get(frame.id);
+      if (!previous || frame.base_revision !== current.content_revision)
+        throw new SocketBaselineError(
+          "Conversation delta has no matching revision.",
+        );
+      const bySequence = new Map(
+        previous.map((message) => [message.sequence, message]),
+      );
+      for (const sequence of frame.removed) bySequence.delete(sequence);
+      for (const message of frame.upsert)
+        bySequence.set(message.sequence, message);
+      messages = [...bySequence.values()].sort(
+        (a, b) => a.sequence - b.sequence,
+      );
+    }
+    this.resume = undefined;
+    this.tails.set(frame.id, messages);
+    const updated = {
+      ...current,
+      view: frame.view,
+      unread: frame.unread,
+      content_revision: frame.unread.revision,
+    };
+    this.snapshot.conversations = this.snapshot.conversations.map(
+      (conversation) => (conversation.id === frame.id ? updated : conversation),
+    );
+    await this.syncConversation(updated, messages);
+  }
   async sync(snapshot) {
     this.snapshot = validate("Snapshot", snapshot);
+    this.resume = snapshot.resume;
+    this.tails = new Map();
+    for (const room of snapshot.rooms ?? [])
+      this.tails.set(room.id, room.messages);
+    const direct = new Map(
+      Object.values(snapshot.private_access ?? {}).map(({ id }) => [id, []]),
+    );
+    for (const message of snapshot.direct ?? [])
+      direct.get(message.private_id)?.push(message);
+    for (const [id, messages] of direct) this.tails.set(id, messages);
     const account = snapshot.account.id;
     if (this.state.account && this.state.account !== account)
       throw new Error("Checkpoint belongs to another account.");
@@ -350,91 +444,105 @@ export class AgentClient {
         throw new Error(
           "Pending send target is inaccessible; inspect the outbox.",
         );
-    for (const {
-      id,
-      view,
-      unread,
-      content_revision: revision,
-    } of snapshot.conversations) {
-      if (unread === null) continue;
-      const previousRevision = this.state.revisions[id];
-      if (previousRevision !== undefined && previousRevision !== revision) {
-        await this.onRevision({
-          conversation: id,
-          view,
-          previous: previousRevision,
-          revision,
-          client: this,
-        });
-      }
-      if (this.state.cursors[id] === undefined) {
-        this.state.cursors[id] = this.replayHistory ? 0 : unread.through;
-        await this.save();
-      }
-      if (this.state.cursors[id] > 0 && this.state.cursors[id] < unread.oldest)
-        await this.onGap({
-          view,
-          conversation: id,
-          after: this.state.cursors[id],
-          oldest: unread.oldest,
-        });
-      for (;;) {
-        const after = this.state.cursors[id];
-        const page = validate(
-          "HistoryResponse",
-          await this.api.request(
-            `history?${new URLSearchParams({ conversation_id: id, after: String(after), limit: "100" })}`,
-            { signal: this.signal },
-          ),
-        );
-        if (page.conversation_id !== id)
-          throw new Error("History identity mismatch.");
-        for (const message of page.messages) {
-          for (const entry of Object.values(this.state.outbox))
-            if (
-              entry.input.conversation_id === id &&
-              entry.sequence < message.sequence
-            )
-              throw new Error("Pending input was removed; inspect the outbox.");
-          if (message.sequence <= this.state.cursors[id]) continue;
-          this.active = { conversation: id, message };
-          try {
-            if (message.author_id !== account)
-              await this.onMessage(message, {
-                view,
-                conversation: id,
-                username: snapshot.account.username,
-                client: this,
-              });
-          } finally {
-            this.active = null;
-          }
-          this.state.cursors[id] = message.sequence;
-          for (const [operation, entry] of Object.entries(this.state.outbox))
-            if (entry.source === `${id}:${message.id}`)
-              delete this.state.outbox[operation];
-          await this.save();
-        }
-        if (!page.has_after) {
-          if (
-            Object.values(this.state.outbox).some(
-              (entry) => entry.input.conversation_id === id,
-            )
-          )
-            throw new Error("Pending input was removed; inspect the outbox.");
-          break;
-        }
-        if (after === this.state.cursors[id])
-          throw new Error("History pagination made no progress.");
-      }
-      this.state.revisions[id] = revision;
-      await this.save();
-    }
+    for (const conversation of snapshot.conversations)
+      await this.syncConversation(
+        conversation,
+        this.tails.get(conversation.id),
+      );
     for (const id of Object.keys(this.state.cursors))
       if (!live.has(id)) {
         delete this.state.cursors[id];
         delete this.state.revisions[id];
       }
+    await this.save();
+  }
+  async syncConversation(
+    { id, view, unread, content_revision: revision },
+    tail,
+  ) {
+    const { account } = this.snapshot;
+    if (unread === null) return;
+    const previousRevision = this.state.revisions[id];
+    if (previousRevision !== undefined && previousRevision !== revision) {
+      await this.onRevision({
+        conversation: id,
+        view,
+        previous: previousRevision,
+        revision,
+        client: this,
+      });
+    }
+    if (this.state.cursors[id] === undefined) {
+      this.state.cursors[id] = this.replayHistory ? 0 : unread.through;
+      await this.save();
+    }
+    if (this.state.cursors[id] > 0 && this.state.cursors[id] < unread.oldest)
+      await this.onGap({
+        view,
+        conversation: id,
+        after: this.state.cursors[id],
+        oldest: unread.oldest,
+      });
+    const cursor = this.state.cursors[id];
+    // The visible tail covers the checkpoint only if we can locate it or
+    // the tail starts at the oldest retained message.
+    const tailAvailable =
+      tail !== undefined &&
+      (cursor >= unread.through ||
+        tail.some((message) => message.sequence === cursor) ||
+        tail[0]?.sequence === unread.oldest);
+    for (;;) {
+      const after = this.state.cursors[id];
+      const page = tailAvailable
+        ? { conversation_id: id, messages: tail, has_after: false }
+        : validate(
+            "HistoryResponse",
+            await this.api.request(
+              `history?${new URLSearchParams({ conversation_id: id, after: String(after), limit: "100" })}`,
+              { signal: this.signal },
+            ),
+          );
+      if (page.conversation_id !== id)
+        throw new Error("History identity mismatch.");
+      for (const message of page.messages) {
+        for (const entry of Object.values(this.state.outbox))
+          if (
+            entry.input.conversation_id === id &&
+            entry.sequence < message.sequence
+          )
+            throw new Error("Pending input was removed; inspect the outbox.");
+        if (message.sequence <= this.state.cursors[id]) continue;
+        this.active = { conversation: id, message };
+        try {
+          if (message.author_id !== account.id)
+            await this.onMessage(message, {
+              view,
+              conversation: id,
+              username: account.username,
+              client: this,
+            });
+        } finally {
+          this.active = null;
+        }
+        this.state.cursors[id] = message.sequence;
+        for (const [operation, entry] of Object.entries(this.state.outbox))
+          if (entry.source === `${id}:${message.id}`)
+            delete this.state.outbox[operation];
+        await this.save();
+      }
+      if (!page.has_after) {
+        if (
+          Object.values(this.state.outbox).some(
+            (entry) => entry.input.conversation_id === id,
+          )
+        )
+          throw new Error("Pending input was removed; inspect the outbox.");
+        break;
+      }
+      if (after === this.state.cursors[id])
+        throw new Error("History pagination made no progress.");
+    }
+    this.state.revisions[id] = revision;
     await this.save();
   }
   async run({ signal } = {}) {
@@ -443,31 +551,34 @@ export class AgentClient {
     let backoff = 1000;
     while (!signal?.aborted) {
       let failure, socket;
-      let dirty = false,
-        running = false,
-        work = Promise.resolve();
-      const schedule = () => {
-        dirty = true;
-        if (running) return;
-        running = true;
+      const pending = [];
+      let work;
+      const schedule = (frame) => {
+        if (pending.length >= 32) {
+          this.resume = undefined;
+          socket.close();
+          return;
+        }
+        pending.push(frame);
+        if (work) return;
         work = (async () => {
-          while (dirty && !signal?.aborted) {
-            dirty = false;
-            await this.sync(await this.api.request("me", { signal }));
+          while (pending.length && !signal?.aborted) {
+            await this.applySocketFrame(pending.shift());
           }
         })()
           .catch((error) => {
+            this.resume = undefined;
             failure = error;
-            socket?.close();
+            socket.close();
           })
           .finally(() => {
-            running = false;
+            work = undefined;
           });
       };
       try {
         await this.sync(await this.api.request("me", { signal }));
         if (signal?.aborted) return;
-        socket = this.api.socket();
+        socket = this.api.socket({ resume: this.resume });
         const abort = () => socket.close();
         signal?.addEventListener("abort", abort, { once: true });
         try {
@@ -478,8 +589,12 @@ export class AgentClient {
                   "ServerFrame",
                   JSON.parse(raw.toString()),
                 );
-                if (frame.kind === "snapshot" || frame.kind === "conversation")
-                  schedule();
+                if (
+                  ["snapshot", "conversation", "conversation_delta"].includes(
+                    frame.kind,
+                  )
+                )
+                  schedule(frame);
                 if (frame.kind === "commands_request")
                   socket.send(
                     JSON.stringify(
@@ -521,7 +636,10 @@ export class AgentClient {
             ? !error.retryable &&
               error.code !== "not_found" &&
               error.code !== "forbidden"
-            : !(error instanceof TypeError) && error.name !== "TimeoutError"
+            : !(
+                error instanceof TypeError ||
+                error instanceof SocketBaselineError
+              ) && error.name !== "TimeoutError"
         )
           throw error;
         // Reconcile after concurrent permission removal/deletion; writes with

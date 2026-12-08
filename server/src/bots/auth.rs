@@ -156,27 +156,46 @@ impl Context {
         }
         Ok(())
     }
-    pub fn snapshot_plan(
+
+    pub(crate) fn credential_json(&self, engine: &Engine) -> Result<serde_json::Value, Error> {
+        self.user(engine)?;
+        let c = self.metadata(engine)?;
+        Ok(
+            serde_json::json!({"kind":c.kind,"id":self.credential,"expires":c.expires,"conversations":c.conversations,"operations":c.operations}),
+        )
+    }
+
+    pub(crate) fn has_operation(&self, engine: &Engine, operation: &str) -> Result<bool, Error> {
+        self.user(engine)?;
+        Ok(self
+            .metadata(engine)?
+            .operations
+            .as_ref()
+            .is_none_or(|ops| ops.contains(operation)))
+    }
+
+    /// Stable IDs this credential may read, intersected with live account grants.
+    pub(crate) fn readable_conversations(
         &self,
         engine: &Engine,
-    ) -> Result<crate::engine::snapshot::BotSnapshotPlan, Error> {
+    ) -> Result<std::collections::BTreeSet<String>, Error> {
         let user = self.user(engine)?;
-        let c = self.metadata(engine)?;
-        let mut plan = engine.bot_snapshot_plan(&user)?;
-        let snapshot = &mut plan.snapshot;
-        let permits = |operation: &str, id: &str| {
-            c.operations
-                .as_ref()
-                .is_none_or(|ops| ops.contains(operation))
-                && c.conversations.as_ref().is_none_or(|ids| ids.contains(id))
-        };
-        snapshot.conversations.retain(|v| permits("read", &v.id));
-        for v in &mut snapshot.conversations {
-            v.permissions.send &= permits("send", &v.id);
-            v.permissions.reply &= v.permissions.send;
-            v.permissions.react &= permits("react", &v.id);
+        if !self.has_operation(engine, "read")? {
+            return Ok(Default::default());
         }
-        snapshot.credential = serde_json::json!({"kind":c.kind,"id":self.credential,"expires":c.expires,"conversations":c.conversations,"operations":c.operations});
-        Ok(plan)
+        let c = self.metadata(engine)?;
+        let ids = match &c.conversations {
+            Some(ids) => ids.iter().cloned().collect::<Vec<_>>(),
+            None => engine.bot_index.conversations.keys().cloned().collect(),
+        };
+        Ok(ids
+            .into_iter()
+            .filter(|id| {
+                c.conversations.as_ref().is_none_or(|ids| ids.contains(id))
+                    && engine
+                        .bot_target(&user, id, crate::engine::authorization::Action::Read)
+                        .is_ok()
+            })
+            .collect())
     }
 }
