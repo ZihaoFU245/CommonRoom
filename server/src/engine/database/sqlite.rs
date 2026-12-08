@@ -37,8 +37,9 @@ pub(super) async fn open(path: &Path, readonly: bool) -> Result<SqliteConnection
 fn query<'a>(
     sql: &'a str,
     values: Vec<Value>,
-) -> sqlx::query::Query<'a, Sqlite, sqlx::sqlite::SqliteArguments<'a>> {
-    let mut query = sqlx::query(sql);
+) -> sqlx::query::Query<'a, Sqlite, sqlx::sqlite::SqliteArguments> {
+    // Internal callers supply SQL templates. Values are bound below.
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for value in values {
         query = match value {
             Value::Null => query.bind(None::<String>),

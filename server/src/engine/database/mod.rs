@@ -51,9 +51,8 @@ pub(crate) mod tests;
 mod value;
 use futures_util::TryStreamExt;
 pub(crate) use projection::{entity_projection, message_projection};
-use sqlx::Executor as _;
 #[cfg(test)]
-use sqlx::Statement as _;
+use sqlx::{Executor as _, Statement as _};
 use std::{
     cell::{Cell, RefCell},
     path::Path,
@@ -275,7 +274,9 @@ impl Connection {
             let parameters = match &mut *backend {
                 Backend::Sqlite(db) => runtime::run(async {
                     Ok(db
-                        .prepare(&query)
+                        .prepare(sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(
+                            query.as_str(),
+                        )))
                         .await?
                         .parameters()
                         .map(|p| p.map_left(|p| p.len()).into_inner())
@@ -283,7 +284,9 @@ impl Connection {
                 }),
                 Backend::Postgres(db) => runtime::run(async {
                     Ok(db
-                        .prepare(&query)
+                        .prepare(sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(
+                            query.as_str(),
+                        )))
                         .await?
                         .parameters()
                         .map(|p| p.map_left(|p| p.len()).into_inner())
@@ -321,7 +324,10 @@ impl Connection {
         let mut backend = self.backend.borrow_mut();
         let result = match &mut *backend {
             Backend::Sqlite(db) => runtime::run(async {
-                (&mut **db).execute(query).await?;
+                // Batch SQL is built by internal schema and transaction callers.
+                sqlx::raw_sql(sqlx::AssertSqlSafe(query))
+                    .execute(&mut **db)
+                    .await?;
                 let count: i64 = sqlx::query_scalar("SELECT total_changes()")
                     .fetch_one(&mut **db)
                     .await?;
@@ -330,7 +336,10 @@ impl Connection {
                 })?))
             }),
             Backend::Postgres(db) => runtime::run(async {
-                (&mut **db).execute(query).await?;
+                // Batch SQL is built by internal schema and transaction callers.
+                sqlx::raw_sql(sqlx::AssertSqlSafe(query))
+                    .execute(&mut **db)
+                    .await?;
                 Ok(None)
             }),
             Backend::Closed => Err(Error::Conversion("Database closed")),
@@ -354,6 +363,7 @@ impl Connection {
         }
         self.execute_batch(&format!("PRAGMA busy_timeout={}", timeout.as_millis()))
     }
+    // Callers supply fixed SQL or a projection constructed from the static transfer schema.
     pub(crate) fn visit_rows(
         &self,
         query: &str,
@@ -363,7 +373,7 @@ impl Connection {
         let mut backend = self.backend.borrow_mut();
         match &mut *backend {
             Backend::Sqlite(db) => {
-                let mut rows = sqlx::query(query).fetch(&mut **db);
+                let mut rows = sqlx::query(sqlx::AssertSqlSafe(query)).fetch(&mut **db);
                 while let Some(row) =
                     self.checked(runtime::run(async { Ok(rows.try_next().await?) }))?
                 {
@@ -373,7 +383,7 @@ impl Connection {
                 }
             }
             Backend::Postgres(db) => {
-                let mut rows = sqlx::query(query).fetch(&mut **db);
+                let mut rows = sqlx::query(sqlx::AssertSqlSafe(query)).fetch(&mut **db);
                 while let Some(row) =
                     self.checked(runtime::run(async { Ok(rows.try_next().await?) }))?
                 {

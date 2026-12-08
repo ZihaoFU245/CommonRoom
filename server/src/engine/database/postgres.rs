@@ -37,7 +37,9 @@ async fn query<'a>(
     sql: &'a str,
     values: Vec<Value>,
 ) -> Result<sqlx::query::Query<'a, Postgres, PgArguments>> {
-    let statement = db.prepare(sql).await?;
+    // Internal callers supply SQL templates. Values are bound below.
+    let sql = sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(sql));
+    let statement = db.prepare(sql.clone()).await?;
     let types = match statement.parameters() {
         Some(sqlx::Either::Left(types)) => types,
         _ => return Err(Error::Conversion("Missing PostgreSQL parameter types")),
@@ -156,7 +158,10 @@ pub(super) fn copy_from(
         .join(",");
     let types = runtime::run(async {
         let insert = format!("INSERT INTO {table}({names}) VALUES({placeholders})");
-        let statement = db.prepare(&insert).await?;
+        // The offline transfer supplies table and column names from its static schema.
+        let statement = db
+            .prepare(sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(insert)))
+            .await?;
         match statement.parameters() {
             Some(sqlx::Either::Left(types)) => Ok(types.to_vec()),
             _ => Err(Error::Conversion("Missing COPY parameter types")),

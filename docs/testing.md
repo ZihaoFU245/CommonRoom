@@ -138,10 +138,10 @@ The script fetches a fresh RustSec database and audits
 the locked workspace graph with all workspace features and target platforms.
 Use `--db PATH` for an already-fetched advisory database. It creates a temporary
 lockfile projection without modifying `Cargo.lock` or ignoring advisory IDs.
-Cargo's lockfile also records inactive optional SQLx MySQL/RSA dependencies:
-the unused RSA entry has RUSTSEC-2023-0071, with no fixed version. These entries
-are excluded only while absent from the resolved graph; enabling them makes the
-audit include them automatically. Do not claim the entire raw lockfile is clean.
+Cargo's lockfile can record inactive dependencies such as optional SQLx MySQL
+support. The audit includes these entries only when they are part of the
+resolved graph. The raw lockfile and the resolved-graph audit cover different
+sets of packages.
 
 Storage lifecycle regressions cover an HTTP future aborted inside COMMIT, one forced owner
 probe per append, configurable PostgreSQL pool limits, batched media acknowledgement

@@ -19,9 +19,11 @@ async fn is_owned(db: &mut PgConnection, request: &LibraryWrite<'_>) -> Result<b
 
 async fn remove_entries(db: &mut PgConnection, request: &LibraryWrite<'_>) -> Result<u64> {
     let mut changed = 0;
-    for table in ["library_entries", "library_recents"] {
-        let query = format!("DELETE FROM {table} WHERE account_id=$1 AND media_id=$2");
-        changed += sqlx::query(&query)
+    for query in [
+        "DELETE FROM library_entries WHERE account_id=$1 AND media_id=$2",
+        "DELETE FROM library_recents WHERE account_id=$1 AND media_id=$2",
+    ] {
+        changed += sqlx::query(query)
             .bind(request.account)
             .bind(request.id)
             .execute(&mut *db)
@@ -275,7 +277,8 @@ pub(in crate::engine::database) async fn page_items(
             LIMIT $3
             "#
     );
-    let rows: Vec<super::super::library::LibraryRow> = sqlx::query_as(&sql)
+    // Interpolation selects fixed fragments above. All input values are bound.
+    let rows: Vec<super::super::library::LibraryRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(account)
         .bind(after)
         .bind(number(limit + 1)?)
@@ -362,12 +365,12 @@ pub(super) async fn remove_account(db: &mut PgConnection, account: &str) -> Resu
             changed += sqlx::query("UPDATE media SET expires=COALESCE(expires,$2) WHERE id=$1 AND ready=1 AND deleted=0 AND deleting=0 AND NOT EXISTS(SELECT 1 FROM library_owners WHERE media_id=$1)").bind(&id).bind(number(crate::engine::media::library_release_deadline(crate::engine::media::timestamp()))?).execute(&mut *db).await?.rows_affected();
         }
     }
-    for table in ["library_entries", "library_recents"] {
+    for query in [
+        "DELETE FROM library_entries WHERE account_id=$1 AND media_id IN (SELECT media_id FROM library_entries WHERE account_id=$1 ORDER BY media_id LIMIT 100)",
+        "DELETE FROM library_recents WHERE account_id=$1 AND media_id IN (SELECT media_id FROM library_recents WHERE account_id=$1 ORDER BY media_id LIMIT 100)",
+    ] {
         loop {
-            let query = format!(
-                "DELETE FROM {table} WHERE account_id=$1 AND media_id IN (SELECT media_id FROM {table} WHERE account_id=$1 ORDER BY media_id LIMIT 100)"
-            );
-            let removed = sqlx::query(&query)
+            let removed = sqlx::query(query)
                 .bind(account)
                 .execute(&mut *db)
                 .await?

@@ -217,7 +217,7 @@ async fn prune(db: &mut SqliteConnection, id: &str, limit: usize) -> Result<u64>
 async fn delete_batch<'a>(
     db: &mut SqliteConnection,
     id: &str,
-    deletion: sqlx::query::Query<'a, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'a>>,
+    deletion: sqlx::query::Query<'a, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
 ) -> Result<u64> {
     // All callers run inside the write transaction, so readers never see the
     // guard or a retention row out of sync with messages.

@@ -74,18 +74,19 @@ pub(in crate::engine::database) async fn page(
         Option<i64>,
         i64,
     );
-    let (stored, rows, reactions, oldest, newest, anchor): Row = sqlx::query_as(&sql)
-        .bind(request.conversation)
-        .bind(number(lower)?)
-        .bind(number(upper)?)
-        .bind(limit)
-        .bind(request.range.around.map(number).transpose()?)
-        .bind(
-            i64::try_from(request.max_bytes)
-                .map_err(|_| Error::Conversion("Invalid history byte budget"))?,
-        )
-        .fetch_one(db)
-        .await?;
+    let (stored, rows, reactions, oldest, newest, anchor): Row =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(request.conversation)
+            .bind(number(lower)?)
+            .bind(number(upper)?)
+            .bind(limit)
+            .bind(request.range.around.map(number).transpose()?)
+            .bind(
+                i64::try_from(request.max_bytes)
+                    .map_err(|_| Error::Conversion("Invalid history byte budget"))?,
+            )
+            .fetch_one(db)
+            .await?;
     if stored != Some(number(request.revision)?) {
         return Err(Error::RevisionConflict);
     }

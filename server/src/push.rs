@@ -602,7 +602,7 @@ async fn delivery_target(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use web_push_native::p256::{SecretKey, elliptic_curve::sec1::ToEncodedPoint};
+    use web_push_native::p256::{SecretKey, elliptic_curve::sec1::ToSec1Point};
 
     #[tokio::test]
     async fn web_push_metrics_report_provider_outcomes_in_both_formats() {
@@ -715,7 +715,7 @@ mod tests {
             endpoint: "https://web.push.apple.com/test".into(),
             scope: None,
             keys: Keys {
-                p256dh: URL_SAFE_NO_PAD.encode(private.public_key().to_encoded_point(false)),
+                p256dh: URL_SAFE_NO_PAD.encode(private.public_key().to_sec1_point(false)),
                 auth: URL_SAFE_NO_PAD.encode(ua_auth),
             },
         };

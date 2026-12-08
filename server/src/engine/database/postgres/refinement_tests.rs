@@ -26,7 +26,7 @@ fn postgres_history_bounds_driver_payload_before_decoding_reactions() {
             let sql = format!("WITH result(revision,payloads,reactions,oldest,newest,anchor) AS ({}) SELECT cardinality(payloads)::bigint,(octet_length(reactions::text)+coalesce((SELECT sum(octet_length(raw)) FROM unnest(payloads) raw),0))::bigint FROM result", history::PAGE_SQL.replace("DIRECTION", if ascending { "ASC" } else { "DESC" }));
             let mut reader = engine.store.db.acquire_reader().await?;
             let super::super::Backend::Postgres(native) = reader.backend.get_mut() else { panic!("PostgreSQL reader required") };
-            let (rows, bytes): (i64, i64) = sqlx::query_as(&sql).bind(id).bind(1i64).bind(100i64).bind(100i64).bind(None::<i64>).bind(budget).fetch_one(&mut **native).await?;
+            let (rows, bytes): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(id).bind(1i64).bind(100i64).bind(100i64).bind(None::<i64>).bind(budget).fetch_one(&mut **native).await?;
             assert!(rows > 1 && rows < 100);
             assert!(bytes <= budget, "driver fetched {bytes} bytes for a {budget} byte budget");
             let range = if ascending { HistoryRange { after: Some(0), ..Default::default() } } else { HistoryRange::default() };

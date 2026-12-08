@@ -148,7 +148,7 @@ async fn postgres_bot_source_read_releases_engine_and_rechecks_revocation() {
     .await;
     assert_eq!(sent.0, StatusCode::OK);
     let source = sent.1["message"]["id"].as_str().unwrap();
-    let path = format!("/api/message-context?conversation_id={id}&message_id={source}");
+    let path = format!("/api/bot/message-context?conversation_id={id}&message_id={source}");
     let blocker = crate::engine::database_test::Connection::postgres(&fixture.url, false).unwrap();
     let hold = blocker.unchecked_transaction().unwrap();
     hold.execute_batch("LOCK TABLE messages IN ACCESS EXCLUSIVE MODE")
