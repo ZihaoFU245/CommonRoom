@@ -171,8 +171,8 @@ modify it. A separately deployed agent keeps its own local data folder.
 
 Bot credential JSON requires `kind` (`issuer` or `worker`). Operator-issued
 issuer credentials have null conversation/operation scopes and can only issue
-workers. Workers require explicit operations and expiry; conversation scope is
-an array or null for account-wide delegation. SQLite v22 and PostgreSQL v1 use
+or clear workers. Workers require explicit operations and expiry. Their
+conversation scope is an array or null for account-wide delegation. SQLite v22 and PostgreSQL v1 use
 this credential format. SQLite
 v22-to-PostgreSQL v1 transfer preserves both kinds and their metadata unchanged.
 The operation set includes `media_upload`, `profile` and `create`; older binaries

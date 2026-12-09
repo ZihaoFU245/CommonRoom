@@ -352,7 +352,8 @@ before invoking the same browser handler/service; a browser cookie is never a
 fallback when Authorization is present. New browser-only routes do not inherit
 machine authentication. Media/avatar/color services use an explicit caller type
 so shared routes cannot blur the boundary. Only worker tokens are accepted for
-shared reads/writes and sockets; issuer tokens can only obtain workers. Media
+shared reads/writes and sockets; issuer tokens can only issue or clear workers for
+their bot account. Media
 reads require token `read` in the object's conversation; media writes require
 `media_upload`, `read` and `send` there, in addition to existing account grants.
 Avatar reads restrict visibility to the worker's allowed conversations; account

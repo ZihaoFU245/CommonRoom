@@ -146,6 +146,16 @@ async fn request(
     path: &str,
     value: serde_json::Value,
 ) -> (StatusCode, serde_json::Value) {
+    request_body(app, secret, method, path, Body::from(value.to_string())).await
+}
+
+async fn request_body(
+    app: &App,
+    secret: Option<&str>,
+    method: &str,
+    path: &str,
+    body: Body,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder()
         .method(method)
         .uri(path)
@@ -159,7 +169,7 @@ async fn request(
             .header("bot-api-version", "2");
     }
     let response = web::router(app.clone())
-        .oneshot(builder.body(Body::from(value.to_string())).unwrap())
+        .oneshot(builder.body(body).unwrap())
         .await
         .unwrap();
     let status = response.status();

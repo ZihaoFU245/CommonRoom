@@ -157,6 +157,20 @@ impl Registration {
                 || credential.expires.is_none_or(|expires| expires > now)
         });
     }
+
+    /// Revokes every worker credential, including expired ones, and returns
+    /// their IDs. Issuer credentials manage the account and are retained.
+    pub(crate) fn remove_workers(&mut self) -> Vec<String> {
+        let mut revoked = Vec::new();
+        self.tokens.retain(|id, credential| {
+            let worker = credential.kind == CredentialKind::Worker;
+            if worker {
+                revoked.push(id.clone());
+            }
+            !worker
+        });
+        revoked
+    }
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

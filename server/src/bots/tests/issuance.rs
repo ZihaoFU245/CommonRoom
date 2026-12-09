@@ -163,3 +163,172 @@ async fn issuer_only_mints_workers_and_checks_live_account_permissions() {
         assert_eq!(request(&app, Some(secret), "POST", "/api/bot/credentials", json!({"label":"deleted","expires":expires,"conversations":null,"operations":["read"]})).await.0, StatusCode::UNAUTHORIZED);
     }
 }
+
+#[tokio::test]
+async fn issuer_clear_revokes_only_its_workers_and_persists_the_result() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("chat.sqlite3");
+    let (app, worker) = fixture_with_engine(Engine::open(&path).unwrap());
+    let issuer = issuer(&app);
+    let id = conversation(&app);
+    let account = app.engine_read().unwrap().data.users["helper"].id.clone();
+    let second = scoped_worker(&app, "second", &[&id], &["read"]).await;
+    scoped_worker(&app, "expired", &[&id], &["read"]).await;
+    let (backup_issuer, other_worker, revoked) = {
+        let mut engine = app.engine().unwrap();
+        let backup = engine
+            .execute(None, None, "/bot token new helper backup-issuer")
+            .unwrap();
+        engine
+            .execute(None, None, "/bot new other #support")
+            .unwrap();
+        let (_, other_worker) = test_credentials(&mut engine, "other", "other");
+        let tokens = &mut engine.data.bots.get_mut(&account).unwrap().tokens;
+        tokens
+            .values_mut()
+            .find(|token| token.label == "expired")
+            .unwrap()
+            .expires = Some(crate::bots::now());
+        let revoked: Vec<_> = tokens
+            .iter()
+            .filter(|(_, token)| token.kind == models::CredentialKind::Worker)
+            .map(|(id, _)| id.clone())
+            .collect();
+        (
+            backup.lines().last().unwrap().to_owned(),
+            other_worker,
+            revoked,
+        )
+    };
+
+    let clear = |secret| {
+        request_body(
+            &app,
+            secret,
+            "DELETE",
+            "/api/bot/credentials",
+            Body::empty(),
+        )
+    };
+    let missing_version = clear(None).await;
+    assert_eq!(missing_version.0, StatusCode::BAD_REQUEST);
+    assert_eq!(missing_version.1["error"]["code"], "missing_version");
+    assert_eq!(clear(Some("invalid")).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(clear(Some(&worker)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        request_body(
+            &app,
+            Some(&issuer),
+            "DELETE",
+            "/api/bot/credentials",
+            Body::from(r#"{"id":"one"}"#)
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request(&app, Some(&worker), "GET", "/api/me", json!({}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    assert_eq!(
+        clear(Some(&issuer)).await,
+        (StatusCode::OK, json!({"revoked":revoked}))
+    );
+    for secret in [&worker, &second] {
+        assert_eq!(
+            request(&app, Some(secret), "GET", "/api/me", json!({}))
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        request(&app, Some(&other_worker), "GET", "/api/me", json!({}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    let (status, issued) = request(
+        &app,
+        Some(&backup_issuer),
+        "POST",
+        "/api/bot/credentials",
+        json!({
+            "label": "replacement", "expires": crate::bots::now() + 600,
+            "conversations": [&id], "operations": ["read"],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{issued}");
+    let replacement = issued["id"].as_str().unwrap();
+    assert_eq!(
+        clear(Some(&issuer)).await,
+        (StatusCode::OK, json!({"revoked":[replacement]}))
+    );
+    let revision = app.engine_read().unwrap().metadata_clock().current();
+    assert_eq!(
+        clear(Some(&issuer)).await,
+        (StatusCode::OK, json!({"revoked":[]}))
+    );
+    assert_eq!(
+        app.engine_read().unwrap().metadata_clock().current(),
+        revision
+    );
+
+    drop(app);
+    let reopened = Engine::open(&path).unwrap();
+    let tokens = &reopened.data.bots[&account].tokens;
+    assert_eq!(tokens.len(), 2);
+    assert!(
+        tokens
+            .values()
+            .all(|credential| credential.kind == models::CredentialKind::Issuer)
+    );
+}
+
+#[tokio::test]
+async fn issuer_clear_serializes_with_worker_issuance() {
+    let (app, worker) = fixture();
+    let issuer = issuer(&app);
+    let existing = context(&app, &worker).credential;
+    let (cleared, issued) = tokio::join!(
+        request_body(
+            &app,
+            Some(&issuer),
+            "DELETE",
+            "/api/bot/credentials",
+            Body::empty()
+        ),
+        request(
+            &app,
+            Some(&issuer),
+            "POST",
+            "/api/bot/credentials",
+            json!({
+                "label": "concurrent", "expires": crate::bots::now() + 600,
+                "conversations": [conversation(&app)], "operations": ["read"],
+            })
+        ),
+    );
+    assert_eq!(cleared.0, StatusCode::OK, "{cleared:?}");
+    assert_eq!(issued.0, StatusCode::OK, "{issued:?}");
+    let revoked = cleared.1["revoked"].as_array().unwrap();
+    assert!(revoked.contains(&json!(existing)));
+    let new_was_revoked = revoked.contains(&issued.1["id"]);
+    let replacement = issued.1["token"].as_str().unwrap();
+    assert_eq!(
+        request(&app, Some(replacement), "GET", "/api/me", json!({}))
+            .await
+            .0,
+        if new_was_revoked {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::OK
+        },
+    );
+}

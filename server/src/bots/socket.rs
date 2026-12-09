@@ -421,7 +421,16 @@ async fn connection(
                 if changes.is_empty() {
                     continue;
                 }
-                let baseline = matches!(baseline_needed(&app, &context, &changes).await, Ok(true));
+                let baseline = match baseline_needed(&app, &context, &changes).await {
+                    Ok(baseline) => baseline,
+                    Err(error) if matches!(error.code, Code::Unauthorized | Code::Forbidden) => {
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Bot socket baseline check deferred");
+                        continue;
+                    }
+                };
                 if baseline {
                     match snapshot(&app, &context, tails.as_mut()).await {
                         Ok(frame) => {

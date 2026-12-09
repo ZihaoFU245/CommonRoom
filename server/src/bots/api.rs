@@ -8,6 +8,7 @@ use super::{
 use crate::web::{App, Change};
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::State,
     http::{HeaderMap, Method, StatusCode},
     routing::{get, post},
@@ -20,8 +21,8 @@ pub(super) fn routes(registry: &mut crate::web::metrics::Registry) -> Router<App
     };
     Router::new()
         .route(
-            route("/api/bot/credentials", &[Method::POST]),
-            post(credential),
+            route("/api/bot/credentials", &[Method::POST, Method::DELETE]),
+            post(credential).delete(clear_credentials),
         )
         .route(
             route("/api/bot/conversations", &[Method::POST]),
@@ -87,10 +88,37 @@ pub(super) fn idempotency_key(headers: &HeaderMap) -> Result<String, Error> {
     }
 }
 
+enum CredentialUpdate {
+    Issue(models::CredentialInput),
+    Clear,
+}
+
 async fn credential(
     State(app): State<App>,
     headers: HeaderMap,
     Json(input): Json<models::CredentialInput>,
+) -> Result<Json<Value>, Error> {
+    update_credentials(app, headers, CredentialUpdate::Issue(input)).await
+}
+
+async fn clear_credentials(
+    State(app): State<App>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, Error> {
+    if !body.is_empty() {
+        return Err(Error::new(
+            Code::InvalidRequest,
+            "Clearing worker credentials requires an empty request body.",
+        ));
+    }
+    update_credentials(app, headers, CredentialUpdate::Clear).await
+}
+
+async fn update_credentials(
+    app: App,
+    headers: HeaderMap,
+    update: CredentialUpdate,
 ) -> Result<Json<Value>, Error> {
     let permit = app.io_permit()?;
     tokio::spawn(async move {
@@ -105,10 +133,18 @@ async fn credential(
                     engine
                         .admit_bot_account(&context.account)
                         .map_err(|cause| Error::new(Code::RateLimited, cause))?;
-                    engine.prepare_bot_credential(&context, input)
+                    match update {
+                        CredentialUpdate::Issue(input) => engine
+                            .prepare_bot_credential(&context, input)
+                            .map(|(result, pending)| (result, Some(pending))),
+                        CredentialUpdate::Clear => engine.prepare_bot_clear(&context),
+                    }
                 }
             })
             .await?;
+        let Some(pending) = pending else {
+            return Ok(Json(result));
+        };
         let pending = pending.save().await?;
         let changes = app.changes.clone();
         app.with_metadata(&ordering, move |engine| -> Result<_, Error> {

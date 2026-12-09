@@ -444,8 +444,9 @@ set without settings/retraction privileges. Deletion removes the account, every
 issuer/worker credential and retry receipt; `/room kick` removes only membership.
 Tab completion offers registered bots for bot targets and accounts for a new owner.
 
-`token new` returns an issuer secret once. It can only obtain expiring worker
-tokens through `POST /api/bot/credentials`. Issuance checks requested scopes and
+`token new` returns an issuer secret once. It can obtain expiring worker
+tokens through `POST /api/bot/credentials` and clear all of them with
+`DELETE /api/bot/credentials`. Issuance checks requested scopes and
 operations against current account permissions. `token ls` returns a JSON array with kind, ID, label,
 creation/expiry times and scopes; `token rm` revokes either kind. Token management
 requires `x:bot.credentials` and respects protected-su targets. Use `/man bot` or

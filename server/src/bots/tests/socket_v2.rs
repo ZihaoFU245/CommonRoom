@@ -32,6 +32,60 @@ async fn serve(
 }
 
 #[tokio::test]
+async fn issuer_clear_disconnects_a_live_worker() {
+    let (app, worker) = fixture();
+    let (address, server, stop) = serve(&app).await;
+    let mut upgrade = format!("ws://{address}/ws").into_client_request().unwrap();
+    upgrade.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {worker}").parse().unwrap(),
+    );
+    upgrade
+        .headers_mut()
+        .insert("bot-api-version", "2".parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async(upgrade).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(3), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(first.to_text().unwrap()).unwrap()["kind"],
+        "snapshot"
+    );
+
+    assert_eq!(
+        request_body(
+            &app,
+            Some(&issuer(&app)),
+            "DELETE",
+            "/api/bot/credentials",
+            Body::empty()
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(frame)) = socket.next().await {
+            if frame.is_close() {
+                break;
+            }
+            if let ClientMessage::Text(text) = frame {
+                assert_eq!(
+                    serde_json::from_str::<Value>(&text).unwrap()["kind"],
+                    "error"
+                );
+            }
+        }
+    })
+    .await
+    .unwrap();
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn bot_socket_requires_version_and_streams_scoped_deltas_and_controls() {
     let (app, _) = fixture();
     let id = conversation(&app);

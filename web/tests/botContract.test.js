@@ -81,6 +81,8 @@ test("Bot HTTP and both WebSocket directions have complete named contracts", () 
       },
     ],
     ["Ok", { ok: true }],
+    ["CredentialClearResponse", { revoked: ["credential-id"] }],
+    ["CredentialClearResponse", { revoked: [] }],
     ["ErrorResponse", { error }],
   ])
     assert.equal(validate(name, value), value);

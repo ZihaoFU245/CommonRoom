@@ -1276,8 +1276,11 @@ account-directory grants. Account-wide and browser-session coverage is retained.
 
 Issuer/worker regressions cover issuer-only exchange, mandatory worker expiry,
 issuance-time account permission checks, worker delegation denial and deletion of
-all bot credentials. PostgreSQL transfer fixtures include both credential kinds. Browser command-cache
-tests require one logical directory load across 200 conversations, 120-second refresh, immediate
+all bot credentials. Bulk worker revocation covers empty request enforcement,
+issuer and account isolation, concurrent issuance, live socket closure,
+persistence, and repeated clears without a metadata change. PostgreSQL transfer
+fixtures include both credential kinds. Browser command-cache tests require one
+logical directory load across 200 conversations, 120-second refresh, immediate
 invalidation and stale-response rejection. Server discovery tests cover catalogue
 expiry, refresh scheduling, per-runtime byte/count limits and aggregate response
 privacy after membership revocation.

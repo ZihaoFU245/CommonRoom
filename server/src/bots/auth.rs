@@ -109,8 +109,12 @@ impl Context {
             return Err(Error::new(
                 Code::Forbidden,
                 match kind {
-                    CredentialKind::Worker => "Bot issuer tokens may only issue worker tokens.",
-                    CredentialKind::Issuer => "Only a bot issuer token may issue worker tokens.",
+                    CredentialKind::Worker => {
+                        "Bot issuer tokens may only issue or clear worker tokens."
+                    }
+                    CredentialKind::Issuer => {
+                        "Only a bot issuer token may issue or clear worker tokens."
+                    }
                 },
             ));
         }

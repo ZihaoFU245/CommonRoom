@@ -113,6 +113,34 @@ impl Engine {
         }
         Ok(result)
     }
+    pub(crate) fn prepare_bot_clear(
+        &mut self,
+        context: &crate::bots::auth::Context,
+    ) -> Result<(serde_json::Value, Option<metadata_write::PendingMetadata>), Error> {
+        context.issuer(self)?;
+        let before = MetadataChange::keyed(
+            &self.data,
+            changes::DirtyKeys {
+                bots: [context.account.clone()].into(),
+                ..Default::default()
+            },
+        );
+        let registration = self
+            .data
+            .bots
+            .get_mut(&context.account)
+            .ok_or_else(|| Error::new(Code::Unauthorized, "Registration gone."))?;
+        let revoked = registration.remove_workers();
+        if revoked.is_empty() {
+            return Ok((serde_json::json!({"revoked":revoked}), None));
+        }
+        let pending = self.capture_metadata(&before, vec![]);
+        before.restore(&mut self.data);
+        Ok((
+            serde_json::json!({"revoked":revoked}),
+            Some(pending.map_err(Error::storage)?),
+        ))
+    }
     pub(crate) fn prepare_bot_credential(
         &mut self,
         context: &crate::bots::auth::Context,

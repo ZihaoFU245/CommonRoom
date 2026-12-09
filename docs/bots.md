@@ -43,9 +43,10 @@ deletion removes tokens and retry receipts. Name reuse restores no old authority
 
 Tokens are shown once, hashed at rest and individually revocable, with at most
 eight unique labels per account across both credential kinds. `/bot token new`
-creates an **issuer** token. It can only call `POST /api/bot/credentials`;
-it cannot read chat, change profiles, upload media or open a socket. Keep it
-with a trusted plugin supervisor. The supervisor requests a **worker** token:
+creates an **issuer** token. It can call `POST /api/bot/credentials` to issue
+worker tokens and `DELETE /api/bot/credentials` to clear them; it cannot read
+chat, change profiles, upload media or open a socket. Keep it with a trusted
+plugin supervisor. The supervisor requests a **worker** token:
 
 ```http
 POST /api/bot/credentials
@@ -87,13 +88,28 @@ self-service through explicit `profile` delegation. Personal library management
 is self-service through explicit `library` delegation, subject to the library
 service’s normal ownership, quota, source and administrator checks.
 
+A supervisor that owns all of a bot's worker sessions can clear them at startup
+by sending an empty `DELETE /api/bot/credentials` request with the issuer
+credential and `Bot-Api-Version: 2`. The response lists the revoked worker IDs:
+
+```json
+{"revoked":["CREDENTIAL_ID"]}
+```
+
+This includes expired workers and preserves all issuer credentials. Current
+worker sessions lose access. A repeat call with no intervening issuance returns
+`{"revoked":[]}`. Clearing and issuing a replacement are separate requests, so
+supervisors that share a bot must coordinate before clearing its workers.
+Issuance already prunes expired workers automatically.
+
 `/api/me` exposes the worker's credential kind, ID, expiry, scope and operations.
 Issuer tokens cannot authenticate shared reads or sockets; worker tokens remain
 subject to their scopes on every shared path. Revocation and expiry are checked
 on requests and sockets; a heartbeat closes an idle expired
 socket within 25 seconds. Issuing a credential automatically removes expired
 workers for that account, freeing their labels and slots. To rotate before
-expiry, use a different label or revoke the old worker with `/bot token rm`.
+expiry, use a different label, revoke the old worker with `/bot token rm`, or
+clear every worker with `DELETE /api/bot/credentials`.
 `/bot token ls` returns metadata, never secrets.
 Browser output formats creation and expiry timestamps in local time; the JSON
 metadata retains epoch seconds. `/bot token rm ID` locates the authorized bot
@@ -129,6 +145,7 @@ unnecessary. See [Deployment](deployment.md#explicit-direct-bot-http).
 | --- | --- |
 | `GET /api/me` | Filtered browser `Snapshot` plus `account`, `credential` and a compact `conversations` summary |
 | `POST /api/bot/credentials` | `{label,expires,conversations,operations}`; `{id,token,expires}` (secret shown once) |
+| `DELETE /api/bot/credentials` | No body; revokes every worker credential, including expired ones; `{revoked:[id]}` (issuer credentials are retained) |
 | `POST /api/bot/conversations` | `{kind:"room",name}` or `{kind:"direct",username}`; `{conversation_id}` |
 | `GET /api/bot/commands?conversation_id=ID` | Current native server command catalogue under the bot account’s grants |
 | `POST /api/bot/commands` | `{conversation_id,command}` plus required `Idempotency-Key`; `{result,replayed,expires}`; executes as the bot account |
