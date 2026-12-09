@@ -2021,16 +2021,16 @@
           "$ref": "#/definitions/IdempotencyKey"
         }
       },
-      "required": [
-        "conversation_id"
-      ],
       "additionalProperties": false
     },
     "ServerCommandsResponse": {
       "type": "object",
       "properties": {
         "conversation_id": {
-          "$ref": "#/definitions/IdempotencyKey"
+          "anyOf": [
+            {"$ref": "#/definitions/IdempotencyKey"},
+            {"type": "null"}
+          ]
         },
         "commands": {
           "type": "array",
@@ -2050,7 +2050,10 @@
       "type": "object",
       "properties": {
         "conversation_id": {
-          "$ref": "#/definitions/IdempotencyKey"
+          "anyOf": [
+            {"$ref": "#/definitions/IdempotencyKey"},
+            {"type": "null"}
+          ]
         },
         "command": {
           "type": "string",
@@ -2059,7 +2062,6 @@
         }
       },
       "required": [
-        "conversation_id",
         "command"
       ],
       "additionalProperties": false

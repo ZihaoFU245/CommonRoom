@@ -1,0 +1,103 @@
+# ChatFS architecture
+
+`chatfsd mount` starts the authenticated client, local sockets, and FUSE
+session. `chatfsd invoke` handles mounted launchers. It finds the mount and
+uses its private control socket. The daemon resolves the conversation and
+message, checks the action against the mounted account's grants, and calls
+the server.
+
+| Module | Responsibility |
+| --- | --- |
+| `src/api/auth.rs` | Select explicit issuer or worker credentials. Optionally revoke workers with the issuer before exchanging it, then build session headers. |
+| `src/api/client.rs`, `types.rs` | Shared HTTP and WebSocket transport, response types, and bot-only provisioning and native command calls. The same session headers apply to HTTP and the WebSocket upgrade. |
+| `src/backend/` | FUSE session lifecycle, WebSocket events and reconnects, and local command and event sockets. |
+| `src/fs/` | Inodes, paths, access modes, conversation and attachment caches, and file operations. |
+| `src/config.rs`, `src/cli.rs` | Mount configuration and command-line entry points. |
+
+A future `chatfsd login` can construct an authenticated client with browser
+session headers and adapt the browser snapshot to the account and
+conversation directory ChatFS consumes. Shared endpoints such as
+`/api/history`, `/api/messages`, `/api/reactions`, and `/ws` already accept
+browser and worker sessions. Provisioning and the native command catalogue
+use bot-specific routes.
+
+## Mounted tree
+
+```text
+/
+├── README.md
+├── chatctl*
+├── events.sock -> <runtime>/events.sock
+├── accounts/
+│   ├── online
+│   └── <account>/{profile,presence}
+├── direct/<peer>/                    existing direct conversation
+├── settings/
+│   ├── color/{options,value}
+│   └── display-name/{options,value}
+├── server/
+│   ├── status
+│   └── commands/<command>*
+└── <room>/
+    ├── info
+    ├── members
+    ├── recent
+    ├── mentions
+    ├── read*
+    ├── send*
+    ├── reply*
+    ├── commands/<command>*
+    ├── settings/                     member rooms only
+    │   ├── color/{options,value}
+    │   └── display-name/{options,value}
+    ├── attachments/<filename>
+    └── messages/<author>/
+        ├── .author-id -> accounts/<account>
+        └── <message-id>/
+            ├── body
+            ├── info
+            ├── reactions
+            ├── attachments/<filename>
+            ├── reply*
+            ├── react*
+            ├── edit*
+            └── delete*
+```
+
+Direct conversations expose the conversation files, history, attachments,
+and applicable actions, including a scoped `commands` directory.
+`*` marks a launcher script. Transcript references use the mounted
+`<author>/<message-id>` path. Message IDs are stable server IDs and history
+paging uses sequences. Message attachment entries link to conversation
+attachments when available and can otherwise serve the authorized download.
+
+The catalogue under `server/commands` uses global grants. Each conversation
+catalogue uses its stable conversation ID. The launcher path selects the
+scope, which can be overridden with `--in`. Each directory shares a catalogue
+refresh across concurrent lookups. A fresh snapshot invalidates the directory
+cache, which also expires after the metadata TTL. If a refresh temporarily
+fails, the directory serves its last listing and retries after one second.
+Help and execution contact the server in the selected scope.
+
+| Entry | Mode and behavior |
+| --- | --- |
+| Directories | `0555`. Ordinary creation, removal, and rename fail. |
+| Readable files | `0444`. Text reads use a per-open buffer. Attachments support byte offsets. |
+| Message `body` | `0444` for readers and `0644` when the account can edit. Exposes stored text. Authorized writes stage a replacement and commit on flush or `fsync`. |
+| Launchers | `0555`. The server and daemon recheck mutations when invoked. The tree exposes conversation and message actions according to their projected grants. |
+| Settings | `options` is `0444`. An authorized `value` is `0644`. Values are buffered and submitted at filesystem flush. Invalid values fail without replacing the server value. |
+| Symlinks | `0777`. Access to the target is subject to its own permissions. |
+| Runtime sockets | `0600` in a `0700` directory under `XDG_RUNTIME_DIR` or the system temporary directory. `control.sock` handles commands and `events.sock` streams notifications. |
+
+The default FUSE access policy admits the mount owner. `allow_root` and
+`allow_other` change the kernel policy. The daemon's private sockets still
+require access as the local mount owner. The `ro` option preserves action
+discovery and rejects writes and mutating actions with a read-only error.
+
+The daemon keeps the room index from authenticated snapshots and loads
+history and attachments on demand. WebSocket frames update the projection
+and notify event clients. `server/status` exposes the connection state and
+checkpoint. `chatctl status` also reports pending operations. Conversation
+file handles recheck the active account view on reads. Pending send and command
+records and attachment caches live outside the mount. See
+[README.md](README.md#daemon-state) for their locations.

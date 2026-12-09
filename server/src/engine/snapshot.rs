@@ -36,6 +36,7 @@ impl SnapshotPlan {
         allowed: &BTreeSet<String>,
         can_send: bool,
         can_react: bool,
+        can_commands: bool,
     ) -> Self {
         self.jobs
             .retain(|conversation| allowed.contains(&conversation.id));
@@ -64,19 +65,22 @@ impl SnapshotPlan {
         let mut visible: BTreeSet<String> = std::iter::once(self.snapshot.username.clone())
             .chain(self.snapshot.private_peers.iter().cloned())
             .collect();
+        let allow_command = |command: &crate::commands::Command| {
+            matches!(command.name, "/reply" | "/react")
+                || (can_commands && matches!(command.name, "/edit" | "/retract"))
+        };
+        let allow_permission = |permission: &String| {
+            (can_send || !matches!(permission.as_str(), "w:message.create" | "w:private.create"))
+                && (can_commands
+                    || !permission.starts_with("w:message.edit")
+                        && !permission.starts_with("w:message.retract"))
+                && (can_react || permission != "w:message.react")
+        };
         for room in &mut self.snapshot.rooms {
             visible.extend(room.members.iter().cloned());
             visible.extend(room.messages.iter().map(|message| message.from.clone()));
-            room.commands
-                .retain(|command| matches!(command.name, "/reply" | "/react"));
-            room.permissions.retain(|permission| {
-                (can_send
-                    || !permission.starts_with("w:message.create")
-                        && !permission.starts_with("w:message.edit")
-                        && !permission.starts_with("w:message.retract")
-                        && !permission.starts_with("w:private.create"))
-                    && (can_react || permission != "w:message.react")
-            });
+            room.commands.retain(allow_command);
+            room.permissions.retain(allow_permission);
             if !can_send {
                 room.can_mention_all = false;
                 room.can_add_members = false;
@@ -93,17 +97,8 @@ impl SnapshotPlan {
             }
         }
         for access in self.snapshot.private_access.values_mut() {
-            access
-                .commands
-                .retain(|command| matches!(command.name, "/reply" | "/react"));
-            access.permissions.retain(|permission| {
-                (can_send
-                    || !permission.starts_with("w:message.create")
-                        && !permission.starts_with("w:message.edit")
-                        && !permission.starts_with("w:message.retract")
-                        && !permission.starts_with("w:private.create"))
-                    && (can_react || permission != "w:message.react")
-            });
+            access.commands.retain(allow_command);
+            access.permissions.retain(allow_permission);
         }
         self.snapshot.users.retain(|name| visible.contains(name));
         self.snapshot.online.retain(|name| visible.contains(name));

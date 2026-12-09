@@ -56,18 +56,17 @@ fn model_commands(
     engine
         .commands_for(Some(user), Some(view))
         .into_iter()
-        .filter(|command| supported_command(command.name))
-        .map(|mut command| {
-            if command.name == "/user" {
-                command.usage = "/user ls [scope] | get who [key] [scope] | set who key value [scope] | rename [who] name | delete who | enable who | disable who";
-            }
-            command
+        .filter(|command| {
+            supported_command(command.name)
+                && (command.name != "/sudo" || !command.subcommands.is_empty())
         })
+        .map(describe_command)
         .collect()
 }
-fn server_command_json(command: &crate::commands::Command) -> Value {
-    let mut value =
-        json!({"name":command.name,"usage":command.usage,"description":command.description});
+fn describe_command(mut command: crate::commands::Command) -> crate::commands::Command {
+    if command.name == "/user" {
+        command.usage = "/user ls [scope] | get who [key] [scope] | set who key value [scope] | rename [who] name | delete who | enable who | disable who";
+    }
     let children: &[(&str, &str, &str)] = match command.name {
         "/system" => &[
             (
@@ -115,40 +114,64 @@ fn server_command_json(command: &crate::commands::Command) -> Value {
         ],
         _ => &[],
     };
-    if !children.is_empty() {
-        value["subcommands"] = json!(children.iter().map(|(name,usage,description)| json!({"name":name,"usage":usage,"description":description})).collect::<Vec<_>>());
+    if command.name == "/sudo" {
+        command
+            .subcommands
+            .retain(|child| supported_command(child.name));
+        command.subcommands = command
+            .subcommands
+            .into_iter()
+            .map(describe_command)
+            .collect();
+    } else {
+        command.subcommands = children
+            .iter()
+            .map(|&(name, usage, description)| crate::commands::Command {
+                name,
+                usage,
+                description,
+                section: command.section,
+                requirements: command.requirements,
+                admin: command.admin,
+                subcommands: Vec::new(),
+            })
+            .collect();
+    }
+    command
+}
+fn server_command_json(command: &crate::commands::Command, name: &str) -> Value {
+    let mut value = json!({"name":name,"usage":command.usage,"description":command.description});
+    if !command.subcommands.is_empty() {
+        value["subcommands"] = json!(
+            command
+                .subcommands
+                .iter()
+                .map(|child| server_command_json(child, child.name.trim_start_matches('/')))
+                .collect::<Vec<_>>()
+        );
     }
     value
 }
+// Use the engine's server-only command view. A missing engine view also
+// admits commands granted only on some other target (as in the console).
+pub(crate) const GLOBAL_COMMAND_VIEW: &str = "@command";
+
 fn command_view(
     engine: &crate::engine::Engine,
     context: &Context,
-    id: &str,
+    id: Option<&str>,
 ) -> Result<(String, String), Error> {
-    let user = context.user(engine)?;
-    context.permits(
-        engine,
-        "commands",
-        crate::bots::auth::Scope::Conversation(id),
-    )?;
-    context.permits(engine, "read", crate::bots::auth::Scope::Conversation(id))?;
-    // Text commands can name additional targets. A conversation-scoped token
-    // cannot be routed through that grammar without escaping its token scope.
-    if context.metadata(engine)?.conversations.is_some() {
-        return Err(Error::new(
-            Code::Forbidden,
-            "Server commands require an account-wide conversation scope.",
-        ));
-    }
-    Ok((
-        user.clone(),
-        engine.bot_target(&user, id, Action::Read)?.view,
-    ))
+    let user = command_account(engine, context)?;
+    let view = match id {
+        Some(id) => engine.bot_target(&user, id, Action::Read)?.view,
+        None => GLOBAL_COMMAND_VIEW.to_owned(),
+    };
+    Ok((user, view))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CommandsQuery {
-    conversation_id: String,
+    conversation_id: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -205,10 +228,10 @@ pub(super) async fn commands(
         let _permit = permit;
         let context = Context::authenticate_async(&app, &headers).await?;
         app.inspect_engine(move |engine, _| -> Result<_, Error> {
-            let (user, view) = command_view(engine, &context, &input.conversation_id)?;
+            let (user, view) = command_view(engine, &context, input.conversation_id.as_deref())?;
             let commands = model_commands(engine, &user, &view)
                 .iter()
-                .map(server_command_json)
+                .map(|command| server_command_json(command, command.name))
                 .collect::<Vec<_>>();
             Ok(Json(
                 json!({"conversation_id":input.conversation_id,"commands":commands}),
@@ -222,7 +245,7 @@ pub(super) async fn commands(
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CommandInput {
-    conversation_id: String,
+    conversation_id: Option<String>,
     command: String,
 }
 #[path = "command_write.rs"]
@@ -244,17 +267,18 @@ pub(super) async fn command(
     .map_err(Error::storage)?
 }
 
-fn command_account(engine: &crate::engine::Engine, context: &Context) -> Result<(), Error> {
-    context.user(engine)?;
+fn command_account(engine: &crate::engine::Engine, context: &Context) -> Result<String, Error> {
+    let user = context.user(engine)?;
     context.permits(engine, "commands", crate::bots::auth::Scope::Global)?;
     context.permits(engine, "read", crate::bots::auth::Scope::Global)?;
+    // Text commands can name targets other than the current conversation.
     if context.metadata(engine)?.conversations.is_some() {
         return Err(Error::new(
             Code::Forbidden,
-            "Command receipts require account-wide conversation scope.",
+            "Server commands require an account-wide conversation scope.",
         ));
     }
-    Ok(())
+    Ok(user)
 }
 pub(super) async fn command_receipt(
     State(app): State<App>,
@@ -299,7 +323,7 @@ fn phase<T>(
         &str,
     ) -> Result<T, crate::engine::EngineError>,
 ) -> Result<T, Error> {
-    let (user, view) = command_view(engine, context, &input.conversation_id)?;
+    let (user, view) = command_view(engine, context, input.conversation_id.as_deref())?;
     crate::limits::validate_input(&input.command)
         .map_err(|error| Error::new(Code::InvalidRequest, error))?;
     let parts: Vec<_> = input.command.split_whitespace().collect();

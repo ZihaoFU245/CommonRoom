@@ -892,6 +892,13 @@ async fn worker_profile_is_explicit_and_room_colors_remain_scoped() {
         .0,
         StatusCode::OK
     );
+    let (status, snapshot) = request(&app, Some(&reader), "GET", "/api/me", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(snapshot["colors"]["helper"], "blue");
+    let rooms = snapshot["rooms"].as_array().unwrap();
+    assert_eq!(rooms.len(), 1);
+    assert_eq!(rooms[0]["id"], a);
+    assert_eq!(rooms[0]["colors"]["helper"], "blue");
     let (status, allocated) = request(
         &app,
         Some(&profile),

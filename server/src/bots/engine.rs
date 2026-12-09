@@ -199,7 +199,15 @@ impl Engine {
                 .filter_map(|id| self.bot_target(user, id, Action::Read).ok())
                 .collect(),
         };
+        let global_commands = input.operations.contains("commands")
+            && self
+                .commands_for(Some(user), Some(crate::bots::GLOBAL_COMMAND_VIEW))
+                .iter()
+                .any(|command| crate::bots::supported_command(command.name));
         for operation in &input.operations {
+            if global_commands && matches!(operation.as_str(), "commands" | "read") {
+                continue;
+            }
             if matches!(operation.as_str(), "profile" | "library") {
                 continue;
             } // Own appearance is self-service.

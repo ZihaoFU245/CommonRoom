@@ -1,6 +1,146 @@
 use super::*;
 
 #[tokio::test]
+async fn omitted_command_scope_is_global_and_sudo_discovers_wrapped_commands() {
+    let (app, token) = fixture();
+    let id = conversation(&app);
+    app.engine()
+        .unwrap()
+        .execute(None, None, "/grant helper @global /whoami")
+        .unwrap();
+    let global = "/api/bot/commands";
+    let room = format!("{global}?conversation_id={id}");
+    for (path, scope, has_history) in [(global, Value::Null, false), (&room, json!(id), true)] {
+        let (status, catalogue) = request(&app, Some(&token), "GET", path, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{catalogue}");
+        assert_eq!(catalogue["conversation_id"], scope);
+        let entries = catalogue["commands"].as_array().unwrap();
+        assert!(entries.iter().any(|entry| entry["name"] == "/whoami"));
+        assert_eq!(
+            entries.iter().any(|entry| entry["name"] == "/history"),
+            has_history
+        );
+        assert!(!entries.iter().any(|entry| entry["name"] == "/sudo"));
+    }
+    let (status, result) =
+        keyed_command(&app, &token, "global-whoami", json!({"command":"/whoami"})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert!(result["result"].as_str().unwrap().contains("helper"));
+    let (status, replay) = keyed_command(
+        &app,
+        &token,
+        "global-whoami",
+        json!({"conversation_id":null,"command":"/whoami"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(
+        keyed_command(
+            &app,
+            &token,
+            "global-whoami",
+            json!({"conversation_id":id,"command":"/whoami"})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT,
+    );
+    assert_eq!(
+        keyed_command(
+            &app,
+            &token,
+            "global-history",
+            json!({"command":"/history"})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN,
+    );
+    assert_eq!(
+        keyed_command(
+            &app,
+            &token,
+            "room-history",
+            json!({"conversation_id":id,"command":"/history"})
+        )
+        .await
+        .0,
+        StatusCode::OK,
+    );
+    let restricted = scoped_worker(&app, "scoped-reader", &[&id], &["read"]).await;
+    assert_eq!(
+        request(&app, Some(&restricted), "GET", global, json!({}))
+            .await
+            .0,
+        StatusCode::FORBIDDEN,
+    );
+    for permission in ["/sudo", "x:command.sudo"] {
+        app.engine()
+            .unwrap()
+            .execute(None, None, &format!("/grant helper @global {permission}"))
+            .unwrap();
+    }
+    let (_, catalogue) = request(&app, Some(&token), "GET", global, json!({})).await;
+    let sudo = catalogue["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "/sudo")
+        .unwrap();
+    let targets = sudo["subcommands"].as_array().unwrap();
+    assert!(!targets.iter().any(|entry| {
+        ["bot", "sudo", "passwd"]
+            .iter()
+            .any(|name| entry["name"] == *name)
+    }));
+    let room = targets
+        .iter()
+        .find(|entry| entry["name"] == "room")
+        .unwrap();
+    assert_eq!(room["subcommands"][0]["usage"], "/room ls");
+    let (status, result) = keyed_command(
+        &app,
+        &token,
+        "global-sudo",
+        json!({"command":"/sudo /room ls"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+}
+
+#[tokio::test]
+async fn worker_can_start_with_only_global_command_access() {
+    let (app, _) = fixture();
+    {
+        let mut engine = app.engine().unwrap();
+        engine
+            .execute(None, None, "/revoke helper #support r:message.read")
+            .unwrap();
+        engine
+            .execute(None, None, "/grant helper @global /whoami")
+            .unwrap();
+    }
+    let (status, issued) = request(
+        &app,
+        Some(&issuer(&app)),
+        "POST",
+        "/api/bot/credentials",
+        json!({"label":"global-reader","expires":crate::bots::now()+3600,
+            "conversations":null,"operations":["read","commands"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{issued}");
+    let token = issued["token"].as_str().unwrap();
+    let (status, snapshot) = request(&app, Some(token), "GET", "/api/me", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{snapshot}");
+    assert_eq!(snapshot["conversations"], json!([]));
+    let (status, result) =
+        keyed_command(&app, token, "no-room-whoami", json!({"command":"/whoami"})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+}
+
+#[tokio::test]
 async fn system_catalogue_and_reports_follow_global_grants() {
     let (app, token) = fixture();
     let id = conversation(&app);

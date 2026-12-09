@@ -342,7 +342,7 @@ impl Viewer {
                     user,
                     format!("{}:{}", context.account, context.credential),
                     true,
-                    false,
+                    true,
                 )
             }
         };
@@ -430,11 +430,12 @@ fn bot_plan(
     user: &str,
     context: Option<&crate::bots::auth::Context>,
 ) -> Result<Plan, SnapshotError> {
-    let (allowed, can_send, can_react, credential) = if let Some(context) = context {
+    let (allowed, can_send, can_react, can_commands, credential) = if let Some(context) = context {
         (
             context.readable_conversations(engine)?,
             context.has_operation(engine, "send")?,
             context.has_operation(engine, "react")?,
+            context.has_operation(engine, "commands")?,
             context.credential_json(engine)?,
         )
     } else {
@@ -449,11 +450,13 @@ fn bot_plan(
             })
             .cloned()
             .collect();
-        (ids, true, true, serde_json::Value::Null)
+        (ids, true, true, false, serde_json::Value::Null)
     };
     let browser = engine
-        .snapshot_plan_for(user, false)
-        .map(|plan| plan.restrict_to(&allowed, can_send, can_react))
+        // Worker clients use the scoped profile projection to read back
+        // their color settings after a shared /api/color update.
+        .snapshot_plan_for(user, context.is_some())
+        .map(|plan| plan.restrict_to(&allowed, can_send, can_react, can_commands))
         .ok_or_else(|| {
             SnapshotError::Engine(EngineError::Unavailable("Snapshot unavailable.".into()))
         })?;

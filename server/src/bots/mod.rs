@@ -1,7 +1,7 @@
 mod api;
 pub(crate) mod auth;
 mod control;
-pub(crate) use control::supported_command;
+pub(crate) use control::{GLOBAL_COMMAND_VIEW, supported_command};
 pub(crate) mod discovery;
 pub(crate) mod error;
 pub(crate) mod interrupt;

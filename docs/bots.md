@@ -147,8 +147,8 @@ unnecessary. See [Deployment](deployment.md#explicit-direct-bot-http).
 | `POST /api/bot/credentials` | `{label,expires,conversations,operations}`; `{id,token,expires}` (secret shown once) |
 | `DELETE /api/bot/credentials` | No body; revokes every worker credential, including expired ones; `{revoked:[id]}` (issuer credentials are retained) |
 | `POST /api/bot/conversations` | `{kind:"room",name}` or `{kind:"direct",username}`; `{conversation_id}` |
-| `GET /api/bot/commands?conversation_id=ID` | Current native server command catalogue under the bot account’s grants |
-| `POST /api/bot/commands` | `{conversation_id,command}` plus required `Idempotency-Key`; `{result,replayed,expires}`; executes as the bot account |
+| `GET /api/bot/commands` | Native server command catalogue under the bot account’s grants. Add `?conversation_id=ID` for a room or direct chat. |
+| `POST /api/bot/commands` | `{command,conversation_id?}` plus required `Idempotency-Key`. Returns `{result,replayed,expires}`. |
 | `GET /api/bot/commands/receipts/KEY` | `{state:"not_found"}` or saved `{state:"succeeded"\|"failed",result,error,created,expires}` |
 | `GET /api/bot/message-context?conversation_id=ID&message_id=ID` | Verified source author, roles, inspectable permissions and bot ownership facts |
 | `GET /api/history?conversation_id=ID` | Shared `HistoryResponse` with `conversation_id`, messages, `content_revision` and cursors |
@@ -157,6 +157,14 @@ unnecessary. See [Deployment](deployment.md#explicit-direct-bot-http).
 | `PUT /api/reactions` | `{conversation_id,message_id,reaction,active}`; `{ok:true}` |
 | `GET /ws?delta=1&resume=TOKEN` | Shared browser snapshot, deltas, resume and bot control frames |
 | `GET /api/bot/schema` | The published JSON Schema |
+
+Omit `conversation_id` for global command scope. A global catalogue returns
+`conversation_id: null`, and execution accepts either an omitted or null ID.
+A room or direct chat requires its stable conversation ID. These endpoints
+require an account-wide worker with `commands` and `read`. The server applies
+the account’s command and target permissions in the selected scope.
+When the account can run `/sudo`, its catalogue entry lists the commands
+available through it, including their documented subcommands.
 
 The [schema](bot-v2.schema.json) is normative for shapes and types. Validate the
 named `definitions` entry for each payload, or `ServerFrame` / `ClientFrame` for
@@ -314,7 +322,8 @@ null to clear; room is a stable room ID, omitted/null for the global default.
 Global own-color updates need no color grant; room updates require the existing
 own-color permission. These routes cannot edit another account's profile or
 arbitrary metadata. Use authorized native `/user get` and `/user set` commands for
-metadata. The shared snapshot and message projections are unchanged by this extension.
+metadata. Worker snapshots report global name colors and overrides in visible
+rooms through the shared profile projection.
 
 Uploads and profile changes use their existing allocation/profile rate limits;
 they do not acquire message-send idempotency receipts. Retry avatar allocation
