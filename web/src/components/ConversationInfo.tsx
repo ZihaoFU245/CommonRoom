@@ -743,7 +743,7 @@ export function ConversationInfo({
             {roomChat ? (
               <RoomTitleEditor room={room} />
             ) : (
-              <h2>{peer ? <DisplayName name={peer} interactive /> : title}</h2>
+              <h2>{peer ? <DisplayName name={peer} /> : title}</h2>
             )}
             {roomChat && canListMembers && (
               <p>

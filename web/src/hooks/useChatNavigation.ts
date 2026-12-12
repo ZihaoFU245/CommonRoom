@@ -124,6 +124,9 @@ export function useChatNavigation({
   });
   const [infoPage, setInfoPage] = useState(() => readChatRoute().page);
   const [infoContact, setInfoContact] = useState(() => readChatRoute().contact);
+  const [contactFromChat, setContactFromChat] = useState(
+    () => historyEntry().commonroomChatContact === true,
+  );
   const initialSelection = useRef(selected);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
@@ -151,12 +154,17 @@ export function useChatNavigation({
     infoView === selected &&
     !conversationListOpen &&
     !profileOpen;
+  function canOpenContact(name: string) {
+    return (
+      name === state.username ||
+      name === peer ||
+      state.users.includes(name) ||
+      Boolean(room?.members.includes(name))
+    );
+  }
   const contact =
-    room?.permissions.includes("r:member.list") &&
-    infoContact &&
-    room.members.includes(infoContact)
-      ? infoContact
-      : null;
+    infoContact && canOpenContact(infoContact) ? infoContact : null;
+  const contactFromRoomInfo = Boolean(contact && room && !contactFromChat);
   const infoSelected = contact ? `@direct:${contact}` : selected;
   const defaultView =
     state.rooms[0]?.name ?? (peers[0] ? `@direct:${peers[0]}` : "");
@@ -306,7 +314,7 @@ export function useChatNavigation({
     else fallback();
   }
 
-  function openConversationInfo() {
+  function showConversationInfo(contact: string | null) {
     const params = routeParams();
     if (room) {
       history.replaceState(
@@ -319,31 +327,47 @@ export function useChatNavigation({
     }
     params.set("room", selected);
     params.set("info", "1");
-    params.delete("contact");
+    if (contact) params.set("contact", contact);
+    else params.delete("contact");
     history.pushState(
       {
         ...historyEntry(),
         commonroomFromConversation: true,
         commonroomFromInfo: false,
         commonroomFromRoomInfo: false,
+        commonroomChatContact: contact !== null,
         commonroomInfoRoom: room ? { id: room.id, route: selected } : null,
       },
       "",
       `#${params}`,
     );
     setInfoPage(undefined);
-    setInfoContact(null);
+    setInfoContact(contact);
+    setContactFromChat(contact !== null);
     setInfoView(selected);
+  }
+  function openConversationInfo() {
+    showConversationInfo(null);
+  }
+  function openChatContact(name: string) {
+    if (!hasConversation || !canOpenContact(name)) return false;
+    showConversationInfo(name);
+    return true;
   }
   function openMemberContact(name: string) {
     const params = routeParams();
     params.set("contact", name);
     history.pushState(
-      { ...historyEntry(), commonroomFromRoomInfo: true },
+      {
+        ...historyEntry(),
+        commonroomFromRoomInfo: true,
+        commonroomChatContact: false,
+      },
       "",
       `#${params}`,
     );
     setInfoContact(name);
+    setContactFromChat(false);
   }
   function backToRoomInfo() {
     const fallback = () => {
@@ -494,6 +518,9 @@ export function useChatNavigation({
       historyEntry().commonroomMessageText === lastText.entry
         ? lastText
         : undefined;
+    const opensChatContact = Boolean(
+      route.contact && historyEntry().commonroomChatContact === true,
+    );
     const restore = () => {
       setMessageText(nextMessageText);
       setProfile(nextProfile);
@@ -501,6 +528,7 @@ export function useChatNavigation({
       setInfoView(room && hasRequested && route.infoOpen ? room : null);
       setInfoPage(route.page);
       setInfoContact(route.contact);
+      setContactFromChat(opensChatContact);
       if ((!narrow || !home) && hasRequested && requested !== selected) {
         rememberPosition();
         setSelected(requested);
@@ -641,11 +669,13 @@ export function useChatNavigation({
     infoPage,
     infoContact,
     contact,
+    contactFromRoomInfo,
     infoSelected,
     choose,
     backToConversations,
     openDirectChat,
     openConversationInfo,
+    openChatContact,
     openMemberContact,
     backToRoomInfo,
     openConversationInfoPage,

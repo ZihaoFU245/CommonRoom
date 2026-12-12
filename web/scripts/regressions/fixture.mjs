@@ -3,7 +3,7 @@ import {
   navigationRegressions,
   conversationNavigationRegressions,
 } from "./navigation.mjs";
-import { userCardsRegressions } from "./user-cards.mjs";
+import { profileAndAvatarRegressions } from "./profile-and-avatar.mjs";
 import { timelineRegressions } from "./timeline.mjs";
 import { composerRegressions, selectionReplyRegressions } from "./composer.mjs";
 import { preferencesRegressions } from "./preferences.mjs";
@@ -18,7 +18,7 @@ import { results } from "./harness.mjs";
 window.browserTestProgress = results;
 await loginRegressions();
 await navigationRegressions();
-await userCardsRegressions();
+await profileAndAvatarRegressions();
 await timelineRegressions();
 await composerRegressions();
 await preferencesRegressions();

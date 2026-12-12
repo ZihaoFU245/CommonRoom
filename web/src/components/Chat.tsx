@@ -7,7 +7,7 @@ import {
 } from "../api/clientMetrics.ts";
 import { readStorage, writeStorage } from "../api/browserStorage.ts";
 import { useChatListPreferences } from "../hooks/useChatListPreferences.ts";
-import { UserCards } from "./UserCard.tsx";
+import { ContactInfoContext } from "./ContactInfoTrigger.tsx";
 import { resolveDisplayNames } from "../features/preferences/displayNames.ts";
 import { serverBaseUrl } from "../api/server.ts";
 import { DisplayNamesContext } from "./DisplayNamesContext.ts";
@@ -203,11 +203,13 @@ export function Chat({
     infoPage,
     infoContact,
     contact,
+    contactFromRoomInfo,
     infoSelected,
     choose,
     backToConversations,
     openDirectChat,
     openConversationInfo,
+    openChatContact,
     openMemberContact,
     backToRoomInfo,
     openConversationInfoPage,
@@ -409,6 +411,10 @@ export function Chat({
     state.account_access.id,
     state.bot_status_preference === true,
   );
+  const contactTrigger = useRef<HTMLElement>();
+  const showChatContact = useEvent((name: string, anchor: HTMLElement) => {
+    if (openChatContact(name)) contactTrigger.current = anchor;
+  });
   const previousPane = useRef({ infoOpen: false, profileOpen: false });
   useLayoutEffect(() => {
     const previous = previousPane.current;
@@ -418,8 +424,14 @@ export function Chat({
       const trigger = settingsButton.current;
       if (trigger?.checkVisibility())
         focusControl(trigger, { preventScroll: true });
-    } else if (previous.infoOpen && !conversationListOpen)
-      focusControl(infoButton.current, { preventScroll: true });
+    } else if (previous.infoOpen) {
+      const trigger = contactTrigger.current;
+      contactTrigger.current = undefined;
+      if (!conversationListOpen)
+        focusControl(trigger?.isConnected ? trigger : infoButton.current, {
+          preventScroll: true,
+        });
+    }
   }, [infoOpen, profileOpen, conversationListOpen]);
   const tail = useMemo(
     () =>
@@ -1156,7 +1168,9 @@ export function Chat({
                           }
                           onMessage={openDirectChat}
                           onContact={openMemberContact}
-                          onBackToRoom={contact ? backToRoomInfo : undefined}
+                          onBackToRoom={
+                            contactFromRoomInfo ? backToRoomInfo : undefined
+                          }
                           page={
                             room && infoContact && !contact
                               ? undefined
@@ -1201,9 +1215,9 @@ export function Chat({
   return (
     <NameColorContext.Provider value={colors.current}>
       <DisplayNamesContext.Provider value={state.display_names ?? {}}>
-        <UserCards state={state} onMessage={openDirectChat}>
+        <ContactInfoContext.Provider value={showChatContact}>
           {view}
-        </UserCards>
+        </ContactInfoContext.Provider>
       </DisplayNamesContext.Provider>
     </NameColorContext.Provider>
   );

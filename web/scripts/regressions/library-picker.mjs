@@ -1301,7 +1301,7 @@ export async function libraryPickerRegressions() {
         reveal?.effect
           .getKeyframes()
           .some((frame) => frame.transform === "scale(0.15)"),
-        "picker pops from its anchor like the user card",
+        "picker expands from its anchor",
       );
       await until(() => tests.querySelector('[aria-label="grinning face"]'));
       const previousVNode = options.vnode;

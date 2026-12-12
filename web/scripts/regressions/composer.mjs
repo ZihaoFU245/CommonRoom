@@ -1344,7 +1344,7 @@ export async function composerRegressions() {
         tests,
       );
       const preview = tests.querySelector(".reply-composer");
-      const profile = preview.querySelector(".user-card-trigger");
+      const profile = preview.querySelector(".contact-info-trigger");
       const heading = preview.querySelector("strong");
       const snippet = preview.querySelector("p");
       const cancel = preview.querySelector('[aria-label="Cancel reply"]');

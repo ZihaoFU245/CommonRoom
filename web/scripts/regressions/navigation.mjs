@@ -1436,7 +1436,9 @@ export async function conversationNavigationRegressions() {
             },
           ],
           members: ["bob", "alice"],
-          messages: [],
+          messages: [
+            { ...message(1), from: "sam", text: "Open my contact info" },
+          ],
           is_member: true,
         },
       ],
@@ -1607,6 +1609,30 @@ export async function conversationNavigationRegressions() {
           onHeaderCenter(navigationToggle),
           "the navigation toggle shares the chat header center line",
         );
+      const originalChatRoute = location.hash;
+      for (const selector of [
+        ".message-avatar-trigger",
+        ".message-author .contact-info-trigger",
+      ]) {
+        await until(() => tests.querySelector(selector)?.checkVisibility());
+        const contactTrigger = tests.querySelector(selector);
+        contactTrigger.focus();
+        contactTrigger.click();
+        await until(contactInfo);
+        check(
+          pane().querySelector("h2")?.textContent === "sam" &&
+            new URLSearchParams(location.hash.slice(1)).get("room") ===
+              "alpha" &&
+            !pane().querySelector('[aria-label="Back to Group Info"]'),
+          "the message author opens Contact Info directly from the current chat",
+        );
+        window.history.back();
+        await until(() => !pane() && document.activeElement === contactTrigger);
+        check(
+          location.hash === originalChatRoute,
+          "Back restores the source conversation",
+        );
+      }
       composer.value = "/";
       composer.dispatchEvent(new Event("input", { bubbles: true }));
       await until(() => tests.querySelector(".command-hints"));
@@ -2026,7 +2052,6 @@ export async function conversationNavigationRegressions() {
       check(
         pane().querySelector("h2")?.textContent === "Bobby" &&
           pane().textContent.includes("@bob · Online") &&
-          !document.querySelector(".user-card") &&
           document.activeElement === pane().querySelector("h1"),
         "a member row opens Contact info with the global display name and focuses its heading",
       );
@@ -2218,8 +2243,8 @@ export async function conversationNavigationRegressions() {
       check(
         memberMenu().querySelectorAll("button").length === 1 &&
           memberMenu().querySelector("button").textContent === "Message" &&
-          !document.querySelector(".user-card"),
-        "the chevron opens a Message-only menu instead of the profile",
+          overview(),
+        "the chevron opens a Message-only menu while Group Info stays open",
       );
       memberMenu().querySelector("button").click();
       await until(

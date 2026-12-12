@@ -524,16 +524,27 @@ button:focus-visible {
   }
 }
 .chat-message > .user-avatar,
-.chat-message > .avatar-trigger {
+.chat-message > .message-avatar-trigger {
   position: absolute;
   top: 16px;
   left: 14px;
 }
 .chat-message > .user-avatar,
-.chat-message > .avatar-trigger,
-.chat-message > .avatar-trigger > .user-avatar {
+.chat-message > .message-avatar-trigger,
+.chat-message > .message-avatar-trigger > .user-avatar {
   width: 32px;
   height: 32px;
+}
+.message-avatar-initial {
+  display: grid;
+  place-items: center;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: 50%;
+  background: var(--wash);
+  color: var(--accent-ink);
+  font-size: 0.85714rem;
+  font-weight: 650;
 }
 .message-content {
   min-width: 0;
@@ -1155,7 +1166,7 @@ body:has(.chat-shell :is(.conversation[inert], .chat-layout[inert]))
   gap: 0.25em;
   white-space: nowrap;
 }
-.reply-composer .user-card-trigger {
+.reply-composer .contact-info-trigger {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -1,6 +1,6 @@
 import type { ReplyJumpTarget } from "../features/conversation/selectionReply.ts";
 import { focusControl } from "../features/preferences/inputFocus.ts";
-import { UserCardTrigger } from "./UserCardTrigger.tsx";
+import { ContactInfoTrigger } from "./ContactInfoTrigger.tsx";
 import { DisplayName } from "./DisplayName.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { CollapsibleMessage } from "./CollapsibleMessage.tsx";
@@ -228,9 +228,17 @@ export const ConsoleMessage = memo(function ConsoleMessage({
         </time>
       )}
       {!grouped && (
-        <UserCardTrigger name={message.from} avatar>
-          <Avatar url={avatar} name={message.from} />
-        </UserCardTrigger>
+        <ContactInfoTrigger name={message.from} avatar>
+          <Avatar
+            url={avatar}
+            name={message.from}
+            fallbackContent={
+              <span class="message-avatar-initial" aria-hidden="true">
+                {Array.from(message.from)[0]?.toUpperCase()}
+              </span>
+            }
+          />
+        </ContactInfoTrigger>
       )}
       <div class="message-content" data-name-color={authorColor}>
         {!grouped && (
