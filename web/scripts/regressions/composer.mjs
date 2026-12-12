@@ -22,6 +22,65 @@ import {
 } from "./harness.mjs";
 
 export async function composerRegressions() {
+  await test("composer drafts follow conversation identity and acknowledgements", async () => {
+    const identity = "composer-draft-browser-fixture";
+    const key = `commonroom-composer-drafts:${identity}`;
+    const input = { current: null };
+    let composer;
+    function Probe({ selected, scope }) {
+      composer = useCommandComposer({
+        botCommands: [],
+        identity,
+        draftScope: scope,
+        selected,
+        direct: false,
+        peer: null,
+        state: empty,
+        room: undefined,
+        input,
+        pending: false,
+        aliases: {},
+        serverCommands: [],
+        availableCommands: [],
+        send() {},
+      });
+      return h("textarea", { ref: input, value: composer.draft });
+    }
+    const choose = (selected, scope = selected) =>
+      render(h(Probe, { selected, scope }), tests);
+    const value = () => tests.querySelector("textarea").value;
+    try {
+      choose("alpha", "stable-alpha");
+      composer.setDraft("alpha draft");
+      await until(() => value() === "alpha draft");
+      const acknowledge = composer.captureDraftClear("alpha draft");
+      choose("beta");
+      await until(() => value() === "");
+      composer.setDraft("beta draft");
+      await until(() => value() === "beta draft");
+      acknowledge();
+      check(
+        value() === "beta draft",
+        "an acknowledgement clears its own conversation",
+      );
+      choose("renamed-alpha", "stable-alpha");
+      await until(() => value() === "");
+      composer.setDraft("new draft");
+      await until(() => value() === "new draft");
+      const stale = composer.captureDraftClear("new draft");
+      composer.setDraft("newer draft");
+      stale();
+      render(null, tests);
+      choose("renamed-alpha", "stable-alpha");
+      await until(() => value() === "newer draft");
+      choose("beta");
+      await until(() => value() === "beta draft");
+    } finally {
+      render(null, tests);
+      localStorage.removeItem(key);
+    }
+  });
+
   await test("command owners preserve drafts across delayed acknowledgements and failed sends", async () => {
     api.mediaConfig = async () => ({ enabled: false, max_size: 0 });
     const frames = [];

@@ -255,7 +255,9 @@ sidebar keeps its layout height while the composer stays above the keyboard.
 Pinch zoom leaves these dimensions unchanged.
 The conversation list is the home screen on narrow viewports and short touch
 viewports in landscape. A room link opens its conversation directly, and the
-header back button returns to the list.
+header back button returns to the list. Each conversation keeps its own
+composer draft. This browser retains recent drafts per server and account
+across reloads and excludes commands with secret arguments from disk.
 With a mouse, select text in a writable conversation and choose the Reply
 icon. The button is centered above the selection and stays clear of the mouse
 pointer. Type in the message input and press Enter or select Save reply

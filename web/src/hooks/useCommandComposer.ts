@@ -23,9 +23,17 @@ import {
   cursorSuggestions,
   nextHint,
 } from "../features/conversation/completion.ts";
+import { useEvent } from "./useEvent.ts";
+import {
+  readComposerDraft,
+  saveComposerDraft,
+} from "../features/conversation/composerCache.ts";
 
 interface Context {
   botCommands: BotCommands[];
+  /** Server and account identity; scopes the per-conversation draft cache. */
+  identity?: string;
+  draftScope?: string;
   selected: string;
   direct: boolean;
   peer: string | null;
@@ -44,7 +52,9 @@ interface Context {
 /** Composer editing, completion, keyboard controls and reply selection. */
 export function useCommandComposer({
   botCommands,
+  identity,
   selected,
+  draftScope = selected,
   direct,
   peer,
   state,
@@ -59,15 +69,27 @@ export function useCommandComposer({
   initialDraft,
   initialReply,
 }: Context) {
-  const [draft, updateDraft] = useState(initialDraft ?? "");
-  const draftVersion = useRef(0);
+  const scopeKey = (view: string) => JSON.stringify([identity, view]);
+  const key = scopeKey(draftScope);
+  const drafts = useRef(new Map<string, string>());
+  const revisions = useRef(new Map<string, number>());
+  const readDraft = (view: string) =>
+    drafts.current.get(scopeKey(view)) ??
+    (identity ? readComposerDraft(identity, view, aliases) : "");
+  const readDraftForView = useEvent(readDraft);
+  const [draftState, updateDraft] = useState(() => {
+    if (initialDraft !== undefined) drafts.current.set(key, initialDraft);
+    return { key, text: initialDraft ?? readDraft(draftScope) };
+  });
+  const draft =
+    draftState.key === key ? draftState.text : readDraft(draftScope);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(
     initialReply ?? null,
   );
   const replyView = useRef(selected);
   const [hintIndex, setHintIndex] = useState(0);
   const [hintDismissed, setHintDismissed] = useState(false);
-  const [caret, setCaret] = useState(0);
+  const [caret, setCaret] = useState(draft.length);
   const [cycle, setCycle] = useState<{ hints: Hint[]; suffix: string } | null>(
     null,
   );
@@ -85,11 +107,39 @@ export function useCommandComposer({
   }, [draft, caret, input]);
   const draftRef = useRef(draft);
   draftRef.current = draft;
-  function setDraft(value: string) {
-    draftVersion.current++;
-    draftRef.current = value;
-    updateDraft(value);
+  const setDraft = useEvent((value: string, view: string = draftScope) => {
+    const target = scopeKey(view);
+    revisions.current.set(target, (revisions.current.get(target) ?? 0) + 1);
+    drafts.current.set(target, value);
+    if (identity) saveComposerDraft(identity, view, value, aliases);
+    if (target === key) {
+      draftRef.current = value;
+      updateDraft({ key, text: value });
+    }
+  });
+  const activeIdentity = useRef(identity);
+  activeIdentity.current = identity;
+  function captureDraftClear(submittedDraft: string) {
+    if (draftRef.current !== submittedDraft) return undefined;
+    const revision = revisions.current.get(key);
+    return () => {
+      if (
+        activeIdentity.current === identity &&
+        revisions.current.get(key) === revision
+      )
+        setDraft("", draftScope);
+    };
   }
+  useLayoutEffect(() => {
+    if (draftState.key === key) return;
+    updateDraft({ key, text: draft });
+    setCaret(draft.length);
+    setCycle(null);
+    setHintIndex(0);
+    setHintDismissed(false);
+    expectedCaret.current = null;
+    lastCompletedIndex.current = null;
+  }, [key, draftState.key, draft]);
   useEffect(() => {
     if (pending || !draft) {
       setCycle(null);
@@ -99,7 +149,10 @@ export function useCommandComposer({
     }
   }, [pending, draft]);
   useEffect(() => {
-    if (replyView.current !== selected) setReplyTarget(null);
+    if (replyView.current !== selected)
+      setReplyTarget((current) =>
+        current?.view === selected ? current : null,
+      );
     replyView.current = selected;
     setCycle(null);
     setHintIndex(0);
@@ -270,7 +323,8 @@ export function useCommandComposer({
   return {
     draft,
     draftRef,
-    draftVersion,
+    captureDraftClear,
+    readDraftForView,
     setDraft,
     replyTarget,
     setReplyTarget,

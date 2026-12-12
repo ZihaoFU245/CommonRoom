@@ -134,6 +134,13 @@ export function useCommands({
     state.account_access.id,
   ]);
   const [restored] = useState(() => takeReloadDraft(reloadIdentity));
+  function scopeForView(view: string) {
+    return (
+      state.rooms.find((room) => room.name === view)?.id ??
+      state.private_access[view]?.id ??
+      view
+    );
+  }
   const replyScope = room?.id ?? state.private_access[selected]?.id ?? selected;
   const [selectionDrafts, setSelectionDrafts] = useState(
     () => restored?.replies ?? new Map<string, readonly SelectionReply[]>(),
@@ -198,7 +205,8 @@ export function useCommands({
   const {
     draft,
     draftRef,
-    draftVersion,
+    captureDraftClear,
+    readDraftForView,
     setDraft,
     replyTarget,
     setReplyTarget,
@@ -211,6 +219,8 @@ export function useCommands({
     dismissHints,
   } = useCommandComposer({
     botCommands,
+    identity: reloadIdentity,
+    draftScope: replyScope,
     selected,
     direct,
     peer,
@@ -223,7 +233,7 @@ export function useCommands({
     serverCommands,
     availableCommands,
     send,
-    initialDraft: restored?.draft,
+    initialDraft: restored?.selected === selected ? restored.draft : undefined,
     initialReply: restored?.selected === selected ? restored?.reply : undefined,
   });
   const plainText = expandAlias(draft.trim(), aliases);
@@ -457,7 +467,7 @@ export function useCommands({
     const attached = message ? mediaUpload.attachment : null;
     const outgoingKey =
       message && !attached ? outbox.add(submission, replyTarget) : null;
-    const submittedVersion = draftVersion.current;
+    const clearSubmittedDraft = captureDraftClear(submission.draft);
     if (outgoingKey) {
       setDraft("");
       setReplyTarget(null);
@@ -483,21 +493,14 @@ export function useCommands({
         }
         if (outgoingKey) {
           outbox.complete(outgoingKey, data);
-        } else
-          handleAcknowledgement(
-            data,
-            current,
-            submission.draft,
-            submittedVersion,
-          );
+        } else handleAcknowledgement(data, current, clearSubmittedDraft);
       },
     });
   }
   function handleAcknowledgement(
     data: Acknowledgement,
     current: PendingCommand,
-    submittedDraft?: string,
-    submittedVersion?: number,
+    clearSubmittedDraft?: () => void,
   ) {
     const error = data.kind === "error";
     if (current.key) {
@@ -508,12 +511,11 @@ export function useCommands({
       complete(current.key, (data.text || "Done.") + localHelp, error);
     } else if (error) append(current.text, data.text, true, current.room);
     if (!error && !current.action) {
-      if (
-        draftRef.current === submittedDraft &&
-        draftVersion.current === submittedVersion
-      )
-        setDraft("");
-      if (current.reply) setReplyTarget(null);
+      clearSubmittedDraft?.();
+      if (current.reply)
+        setReplyTarget((reply) =>
+          reply?.view === current.room ? null : reply,
+        );
       if (commandText(current.text) === "/clear") clearOutput(current.room);
       navigation.acknowledge(current.text);
     }
@@ -548,13 +550,21 @@ export function useCommands({
     outgoing: outbox.outgoing,
     restoreOutgoing: (key: string) => {
       if (draftRef.current || selectionReplies?.length) return;
+      const failed = outbox.outgoing.find(
+        (item) => item.key === key && item.error,
+      );
+      if (!failed) return;
+      const scope = scopeForView(failed.view);
+      if (readDraftForView(scope) || selectionDrafts.get(scope)?.length) return;
       const item = outbox.take(key);
       if (!item) return;
       setSelected(item.view);
-      setDraft(item.draft);
+      setDraft(item.draft, scope);
       setReplyTarget(item.reply);
       if (item.selectionReplies.length)
-        updateSelectionReplies(() => item.selectionReplies);
+        setSelectionDrafts((drafts) =>
+          new Map(drafts).set(scope, item.selectionReplies),
+        );
     },
     replyTarget,
     setReplyTarget,
