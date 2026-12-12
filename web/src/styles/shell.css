@@ -820,6 +820,8 @@
   min-width: 0;
 }
 .conversation[data-info-covered] {
+  /* Keep floating chat controls below the pane and its backdrop. */
+  isolation: isolate;
   visibility: hidden;
 }
 .chat-header {

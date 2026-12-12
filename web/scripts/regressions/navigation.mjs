@@ -1607,6 +1607,10 @@ export async function conversationNavigationRegressions() {
           onHeaderCenter(navigationToggle),
           "the navigation toggle shares the chat header center line",
         );
+      composer.value = "/";
+      composer.dispatchEvent(new Event("input", { bubbles: true }));
+      await until(() => tests.querySelector(".command-hints"));
+      const suggestions = tests.querySelector(".command-hints");
       trigger().click();
       await until(
         () => pane() && document.activeElement === pane().querySelector("h1"),
@@ -1623,6 +1627,10 @@ export async function conversationNavigationRegressions() {
       check(
         tests.querySelector("main.conversation").inert,
         "covered chat is inert",
+      );
+      check(
+        getComputedStyle(suggestions).visibility === "hidden",
+        "full-page Info hides the chat suggestions with the composer",
       );
       if (navigationToggle) {
         const chat = tests.querySelector("main.conversation");
@@ -1881,6 +1889,29 @@ export async function conversationNavigationRegressions() {
           chat.inert && getComputedStyle(chat).visibility === "visible",
           "the wide backdrop dims visible chat",
         );
+        const hintBounds = suggestions.getBoundingClientRect();
+        const infoBounds = pane().getBoundingClientRect();
+        const hintY = hintBounds.top + 16;
+        check(
+          getComputedStyle(suggestions).visibility === "visible" &&
+            hintBounds.left + 12 < infoBounds.left &&
+            infoBounds.left + 12 < hintBounds.right,
+          "the open suggestions span both the chat backdrop and the Info panel",
+        );
+        // Hit-test paint order without inertness masking a mislayered widget.
+        chat.inert = false;
+        try {
+          check(
+            document.elementFromPoint(hintBounds.left + 12, hintY) ===
+              backdrop() &&
+              pane().contains(
+                document.elementFromPoint(infoBounds.left + 12, hintY),
+              ),
+            "Info and its dimming backdrop paint above the command suggestions",
+          );
+        } finally {
+          chat.inert = true;
+        }
         const dimmed = backdrop().getBoundingClientRect();
         const left = dimmed.left + 30;
         const top = dimmed.top + 180;
@@ -1929,6 +1960,14 @@ export async function conversationNavigationRegressions() {
           !new URLSearchParams(location.hash.slice(1)).has("info"),
           "the backdrop takes a subpage directly back to chat",
         );
+        check(
+          composer.value === "/" && suggestions.checkVisibility(),
+          "closing Info restores the visible command suggestions and draft",
+        );
+        suggestions.querySelector("button:enabled").click();
+        await until(() => composer.value.length > 1);
+        composer.value = "";
+        composer.dispatchEvent(new Event("input", { bubbles: true }));
         const settings = tests.querySelector('button[aria-label="Settings"]');
         const entrance = (panel) =>
           panel
