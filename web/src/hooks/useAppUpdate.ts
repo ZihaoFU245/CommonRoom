@@ -5,6 +5,8 @@ import { fetchAppBuild } from "../api/appBuild.ts";
 import { backgroundBuild } from "../api/offlineAccount.ts";
 
 const checkInterval = 10 * 60 * 1000;
+const retryInterval = 15_000;
+const retryLimit = 3;
 
 export function useAppUpdate() {
   const scope = new URL("./", document.baseURI).href;
@@ -24,6 +26,33 @@ export function useAppUpdate() {
     let lastCheck = -Infinity;
     let pending = false;
     let deployed: string | undefined;
+    let retries = 0;
+    let retryDue = false;
+    let retryTimer: number | undefined;
+    function cancelRetry() {
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      retryTimer = undefined;
+      retryDue = false;
+      retries = 0;
+    }
+    function scheduleRetry() {
+      if (
+        lifetime.signal.aborted ||
+        pending ||
+        !deployed ||
+        target.current ||
+        retryDue ||
+        retryTimer !== undefined ||
+        retries >= retryLimit
+      )
+        return;
+      // update() can settle before the new worker finishes installing.
+      retryTimer = window.setTimeout(() => {
+        retryTimer = undefined;
+        retryDue = true;
+        refresh();
+      }, retryInterval);
+    }
     function reconcile() {
       if (!deployed || lifetime.signal.aborted) return;
       const worker = service.controller;
@@ -46,6 +75,7 @@ export function useAppUpdate() {
           return;
         if (data === version) {
           target.current = worker;
+          cancelRetry();
           setReady(true);
         }
       };
@@ -58,7 +88,11 @@ export function useAppUpdate() {
     }
     async function check() {
       if (pending || document.hidden || !navigator.onLine) return;
-      if (Date.now() - lastCheck < checkInterval) return;
+      if (!retryDue && Date.now() - lastCheck < checkInterval) return;
+      if (retryDue) {
+        retryDue = false;
+        retries += 1;
+      }
       lastCheck = Date.now();
       pending = true;
       const request = requestAbort(5000, lifetime.signal);
@@ -67,6 +101,7 @@ export function useAppUpdate() {
         if (!build || lifetime.signal.aborted) return;
         const next = build === loaded ? undefined : build;
         if (deployed !== next) {
+          cancelRetry();
           deployed = next;
           target.current = undefined;
           setReady(false);
@@ -83,6 +118,8 @@ export function useAppUpdate() {
       } finally {
         request.dispose();
         pending = false;
+        if (retryDue) refresh();
+        else scheduleRetry();
       }
     }
     const refresh = () => {
@@ -102,6 +139,7 @@ export function useAppUpdate() {
         build: loaded,
       });
       reconcile();
+      scheduleRetry();
     };
     const timer = window.setInterval(refresh, checkInterval);
     document.addEventListener("visibilitychange", refresh);
@@ -122,6 +160,7 @@ export function useAppUpdate() {
     refresh();
     return () => {
       lifetime.abort();
+      cancelRetry();
       clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("online", online);

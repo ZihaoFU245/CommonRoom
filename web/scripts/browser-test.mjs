@@ -79,19 +79,21 @@ try {
         new Promise((resolveClose) => serving.httpServer.close(resolveClose)),
     };
     if (offlinePwa) {
-      publishUpdate = async () => {
+      publishUpdate = async ({ deferHtml = false } = {}) => {
         const manifest = join(outDir, "commonroom-build.json");
         const { build: old } = JSON.parse(await readFile(manifest, "utf8"));
         const next = `${old[0] === "f" ? "e" : "f"}${old.slice(1)}`;
-        for (const name of ["index.html", "media-cache.js"]) {
+        async function replaceBuild(name) {
           const path = join(outDir, name);
           await writeFile(
             path,
             (await readFile(path, "utf8")).replaceAll(old, next),
           );
         }
+        if (!deferHtml) await replaceBuild("index.html");
+        await replaceBuild("media-cache.js");
         await writeFile(manifest, JSON.stringify({ build: next }));
-        return next;
+        return { build: next, publishHtml: () => replaceBuild("index.html") };
       };
     }
   } else {

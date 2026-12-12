@@ -12,8 +12,8 @@ import { join } from "node:path";
 import WebSocket from "ws";
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-async function until(predicate, label) {
-  const end = Date.now() + 15000;
+async function until(predicate, label, timeout = 15000) {
+  const end = Date.now() + timeout;
   while (!(await predicate())) {
     if (Date.now() > end) throw new Error(`Timed out: ${label}`);
     await pause(25);
@@ -612,8 +612,8 @@ export async function runRemoteServer({
       );
     return result.result.value;
   }
-  async function wait(expression, label) {
-    await until(() => evaluate(expression), label);
+  async function wait(expression, label, timeout) {
+    await until(() => evaluate(expression), label, timeout);
   }
   async function downloadInPlace(selector, label) {
     await command("Target.setDiscoverTargets", { discover: true });
@@ -731,7 +731,7 @@ export async function runRemoteServer({
       "older server is identified as a compatibility warning",
     );
     if (publishUpdate) {
-      const next = await publishUpdate();
+      const { build: next } = await publishUpdate();
       await evaluate('window.dispatchEvent(new Event("online"))');
       await wait(
         `${controllerBuild}.then(build => build === ${JSON.stringify(next)})`,
@@ -1119,21 +1119,46 @@ export async function runRemoteServer({
       );
       await command("Page.bringToFront", {}, sessionId);
       const previous = await evaluate(pageBuild);
-      const next = await publishUpdate();
-      await evaluate('window.dispatchEvent(new Event("online"))');
       await evaluate(
-        "navigator.serviceWorker.getRegistration().then(registration => registration.update()).then(() => true)",
+        `navigator.serviceWorker.getRegistration().then(registration => {
+          window.updateInstallFailed = false;
+          registration.addEventListener("updatefound", () => {
+            const worker = registration.installing;
+            worker?.addEventListener("statechange", () => {
+              if (worker.state === "redundant") window.updateInstallFailed = true;
+            });
+          }, { once: true });
+        })`,
       );
+      const { build: next, publishHtml } = await publishUpdate({
+        deferHtml: true,
+      });
+      await evaluate('window.dispatchEvent(new Event("online"))');
+      await wait(
+        "window.updateInstallFailed",
+        "stale HTML prevents installation",
+      );
+      assert.equal(
+        await evaluate(controllerBuild),
+        previous,
+        "the old worker still controls the page after the failed install",
+      );
+      await openSettings();
+      await wait(
+        'document.querySelector(".app-update-row")?.textContent.includes("Preparing update")',
+        "the update remains pending until matching HTML is deployed",
+      );
+      await publishHtml();
       await wait(
         `${controllerBuild}.then(build => build === ${JSON.stringify(next)})`,
-        "the prepared update becomes the active worker",
+        "the update retries and activates after the HTML catches up",
+        30_000,
       );
       assert.equal(
         await evaluate(pageBuild),
         previous,
         "the running page keeps its build",
       );
-      await openSettings();
       await wait(
         'document.querySelector(".app-update-row")?.textContent.includes("Refresh to update")',
         "new build is fully prepared before refresh",
