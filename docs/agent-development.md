@@ -5,6 +5,10 @@ point. [Bots](bots.md) and its [schema](bot-v2.schema.json) define the wire
 contract. Keep models, tools and scheduling outside CommonRoom; the server owns
 identity, scoped chat access and retained history.
 
+For a shell-based bot on Linux, [ChatFS](chatfs.md) provides file reads and
+launchers for the common chat operations. This guide covers workers that
+connect to the API directly.
+
 ## Start with the reference worker
 
 Every request and the socket upgrade carry `Bot-Api-Version: 2`.

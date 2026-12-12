@@ -23,6 +23,7 @@ before extending the application.
 - [Protocol](protocol.md): browser HTTP/WebSocket contracts and synchronization.
 - [Bots](bots.md): bot API v2, shared browser paths, scoped credentials, limits and retry guarantees.
 - [Bot API JSON Schema](bot-v2.schema.json): machine-readable v2 request and response contracts.
+- [ChatFS for bots](chatfs.md): mounting CommonRoom as a filesystem, dependency installs and bot recipes.
 - [Agent development](agent-development.md): reference worker and checkpoint responsibilities.
 - [Media uploads](media-uploads.md): private S3 uploads, setup, limits and cleanup.
 - [Data](data.md): persistence, supported upgrades, backups and moving the service.
