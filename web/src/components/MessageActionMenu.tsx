@@ -6,12 +6,11 @@ import {
   canSwipeInPage,
   focusControl,
   rowSwipeAxis,
-  touchControls,
 } from "../features/preferences/inputFocus.ts";
 import { useEvent } from "../hooks/useEvent.ts";
 
 const interactive =
-  "a, button, summary, input, textarea, select, video, audio, iframe, pre, code, [contenteditable], [role='button']";
+  "a, button, summary, input, textarea, select, video, audio, iframe, label, [contenteditable], [role='link'], [role='button']";
 const messageImage = ".message-image, a:has(.message-image)";
 const replyQuote = "button.reply-quote";
 const replyDistance = 92;
@@ -26,6 +25,7 @@ type MenuPosition = {
   sticker?: HTMLElement | undefined;
   media?: Element | null;
   alignToTrigger?: boolean;
+  messageAnchor?: HTMLElement;
 };
 
 export const StickerActionsContext = createContext<
@@ -55,9 +55,9 @@ function positionReplyBadge(row: HTMLElement, history: HTMLElement) {
 export function useMessageActionMenu(
   enabled: boolean,
   onSwipeReply?: () => void,
-  canSelectReply = false,
 ) {
-  const trigger = useRef<HTMLButtonElement>(null);
+  const row = useRef<HTMLElement>(null);
+  const touchPointer = useRef(false);
   const [stickers] = useState(
     () => new WeakMap<HTMLElement, MessageAction | undefined>(),
   );
@@ -122,11 +122,6 @@ export function useMessageActionMenu(
     return cancelPress;
   }, [enabled, cancelPress]);
 
-  function openFromTrigger(keyboard: boolean) {
-    const bounds = trigger.current?.getBoundingClientRect();
-    if (bounds) setPosition({ x: bounds.left, y: bounds.bottom, keyboard });
-  }
-
   function stickerAt(target: Element) {
     const sticker = target.closest<HTMLElement>(".sticker-hold-surface");
     return sticker && stickers.has(sticker) ? sticker : undefined;
@@ -154,23 +149,23 @@ export function useMessageActionMenu(
   }
 
   return {
-    trigger,
+    row,
     registerSticker,
     position: enabled ? position : undefined,
     stickerAction: position?.sticker
       ? stickers.get(position.sticker)
       : undefined,
     close: () => setPosition(undefined),
-    openFromTrigger,
     gesture: {
       onPointerDown(event: JSX.TargetedPointerEvent<HTMLElement>) {
         cancelPress();
+        if (!event.isPrimary) return;
+        touchPointer.current = event.pointerType === "touch";
         suppressTouchClick.current = undefined;
         if (
           !enabled ||
           position ||
-          !event.isPrimary ||
-          event.pointerType !== "touch" ||
+          !touchPointer.current ||
           !(event.target instanceof Element)
         )
           return;
@@ -178,10 +173,6 @@ export function useMessageActionMenu(
         const image = event.target.closest(messageImage);
         const interactiveTarget = event.target.closest(interactive);
         const media = sticker ?? image;
-        const nativeSelection =
-          canSelectReply &&
-          !media &&
-          Boolean(event.target.closest(".message-preview-content"));
         const control = media ? null : interactiveTarget;
         const { clientX: x, clientY: y, pointerId: id } = event;
         const target = media ?? control ?? event.currentTarget;
@@ -194,22 +185,22 @@ export function useMessageActionMenu(
             ? event.currentTarget
             : undefined;
         if (sticker) target.setAttribute("data-touch-held", "");
-        const timer = nativeSelection
-          ? 0
-          : window.setTimeout(() => {
-              if (press.current) press.current.held = true;
-              if (media) suppressTouchClick.current = media;
-              else if (control) target.setAttribute("data-touch-held", "");
-              if (!control)
-                setPosition({
-                  x,
-                  y,
-                  keyboard: false,
-                  touchHold: true,
-                  sticker,
-                  media,
-                });
-            }, 500);
+        const timer = window.setTimeout(() => {
+          if (press.current) press.current.held = true;
+          if (!control) {
+            suppressTouchClick.current = target;
+            setPosition({
+              x,
+              y,
+              keyboard: false,
+              touchHold: true,
+              sticker,
+              media,
+            });
+          } else {
+            target.setAttribute("data-touch-held", "");
+          }
+        }, 500);
         press.current = {
           id,
           x,
@@ -316,24 +307,49 @@ export function useMessageActionMenu(
         event.preventDefault();
         event.stopPropagation();
       },
-      onContextMenu(event: JSX.TargetedMouseEvent<HTMLElement>) {
-        const pointer = "pointerType" in event ? event.pointerType : undefined;
-        const touch = pointer
-          ? pointer === "touch"
-          : Boolean(press.current) || matchMedia(touchControls).matches;
+      onKeyDown(event: JSX.TargetedKeyboardEvent<HTMLElement>) {
         if (
-          enabled &&
-          touch &&
-          event.target instanceof Element &&
-          (stickerAt(event.target) ||
-            event.target.closest(messageImage) ||
-            (!event.target.closest(interactive) &&
-              !(
-                canSelectReply &&
-                event.target.closest(".message-preview-content")
-              )))
+          !enabled ||
+          event.defaultPrevented ||
+          event.isComposing ||
+          (event.key !== "ContextMenu" &&
+            !(event.shiftKey && event.key === "F10")) ||
+          !(event.target instanceof Element) ||
+          !event.currentTarget.contains(event.target) ||
+          event.target.closest("input, textarea, select, [contenteditable]")
         )
-          event.preventDefault();
+          return;
+        event.preventDefault();
+        cancelPress();
+        const bounds = event.currentTarget.getBoundingClientRect();
+        setPosition({
+          x: bounds.left,
+          y: bounds.bottom,
+          keyboard: true,
+          messageAnchor: event.currentTarget,
+        });
+      },
+      onContextMenu(event: JSX.TargetedMouseEvent<HTMLElement>) {
+        if (
+          !enabled ||
+          event.defaultPrevented ||
+          !(event.target instanceof Element) ||
+          !event.currentTarget.contains(event.target)
+        )
+          return;
+        const sticker = stickerAt(event.target);
+        const media = sticker ?? event.target.closest(messageImage);
+        if (!media && event.target.closest(interactive)) return;
+        event.preventDefault();
+        const pointer = "pointerType" in event ? event.pointerType : undefined;
+        if (pointer ? pointer === "touch" : touchPointer.current) return;
+        cancelPress();
+        setPosition({
+          x: event.clientX,
+          y: event.clientY,
+          keyboard: false,
+          sticker,
+        });
       },
     },
   };
@@ -355,10 +371,12 @@ export function MessageActionMenu({
   actions,
   reaction,
   copyText,
+  onSelectText,
   onClose,
   id,
   label = "Message actions",
   className = "",
+  dismissOnAnchorPointerDown = false,
 }: {
   position: MenuPosition;
   trigger: RefObject<HTMLElement>;
@@ -366,13 +384,16 @@ export function MessageActionMenu({
   reaction?:
     { label: string; render: (onDone: () => void) => VNode } | undefined;
   copyText?: string;
+  onSelectText?: (() => void) | undefined;
   onClose: () => void;
   id?: string;
   label?: string;
   className?: string;
+  dismissOnAnchorPointerDown?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
+  const reactionPoint = useRef<{ x: number; y: number }>();
   const [mode, setMode] = useState<"actions" | "reaction" | "copy">("actions");
   const showingPanel = mode !== "actions";
   close.current = onClose;
@@ -399,15 +420,18 @@ export function MessageActionMenu({
       element.style.maxHeight = `${Math.max(0, height - 16)}px`;
       element.style.maxWidth = `${Math.max(0, width - 16)}px`;
       const bounds = element.getBoundingClientRect();
-      const anchor = position.alignToTrigger
-        ? trigger.current?.getBoundingClientRect()
-        : undefined;
-      const media = position.media?.getBoundingClientRect();
-      const image = position.sticker
-        ?.querySelector("img")
-        ?.getBoundingClientRect();
-      const mediaBottom = media?.bottom ?? anchor?.bottom ?? position.y;
-      const mediaTop = media?.top ?? anchor?.top ?? position.y;
+      const point = reactionPoint.current;
+      const { x, y } = point ?? position;
+      const anchorElement =
+        position.messageAnchor ??
+        (position.alignToTrigger ? trigger.current : null);
+      const anchor = point ? undefined : anchorElement?.getBoundingClientRect();
+      const media = point ? undefined : position.media?.getBoundingClientRect();
+      const image = point
+        ? undefined
+        : position.sticker?.querySelector("img")?.getBoundingClientRect();
+      const mediaBottom = media?.bottom ?? anchor?.bottom ?? y;
+      const mediaTop = media?.top ?? anchor?.top ?? y;
       const below = Math.max(mediaBottom, image?.bottom ?? mediaBottom) + 8;
       const above =
         Math.min(mediaTop, image?.top ?? mediaTop) - 8 - bounds.height;
@@ -416,8 +440,11 @@ export function MessageActionMenu({
           ? below
           : above >= top + 8
             ? above
-            : position.y - 8 - bounds.height;
-      const menuLeft = anchor ? anchor.right - bounds.width : position.x;
+            : y - 8 - bounds.height;
+      const menuLeft =
+        anchor && position.alignToTrigger
+          ? anchor.right - bounds.width
+          : (anchor?.left ?? x);
       element.style.left = `${Math.max(left + 8, Math.min(menuLeft, left + width - bounds.width - 8))}px`;
       element.style.top = `${Math.max(top + 8, Math.min(nextTop, top + height - bounds.height - 8))}px`;
       element.style.visibility = "visible";
@@ -439,7 +466,8 @@ export function MessageActionMenu({
       if (
         event.target instanceof Node &&
         !element.contains(event.target) &&
-        !trigger.current?.contains(event.target) &&
+        (!trigger.current?.contains(event.target) ||
+          (dismissOnAnchorPointerDown && event.type === "pointerdown")) &&
         !(
           event.type === "focusin" &&
           media &&
@@ -467,8 +495,16 @@ export function MessageActionMenu({
     };
     const scroll = (event: Event) => {
       if (event.target === element) return;
-      if (showingPanel && element.contains(document.activeElement)) place();
-      else dismiss();
+      if (
+        (showingPanel || position.messageAnchor) &&
+        element.contains(document.activeElement)
+      )
+        place();
+      else {
+        if (position.keyboard && element.contains(document.activeElement))
+          focusControl(trigger.current, { preventScroll: true });
+        dismiss();
+      }
     };
     const toggled = () => {
       if (!element.matches(":popover-open")) dismiss();
@@ -493,7 +529,7 @@ export function MessageActionMenu({
       viewport?.removeEventListener("resize", place);
       viewport?.removeEventListener("scroll", place);
     };
-  }, [position, trigger, mode, showingPanel]);
+  }, [position, trigger, mode, showingPanel, dismissOnAnchorPointerDown]);
 
   function complete() {
     if (position.keyboard)
@@ -591,7 +627,20 @@ export function MessageActionMenu({
               role={nativeFocus ? undefined : "menuitem"}
               tabIndex={nativeFocus ? undefined : -1}
               aria-label={reaction.label}
-              onClick={() => setMode("reaction")}
+              onClick={(event) => {
+                const pointer =
+                  "pointerType" in event ? event.pointerType : undefined;
+                if (
+                  event.detail > 0 &&
+                  (pointer ? pointer !== "touch" : !position.touchHold)
+                ) {
+                  reactionPoint.current = {
+                    x: event.clientX,
+                    y: event.clientY,
+                  };
+                }
+                setMode("reaction");
+              }}
             >
               Add reaction
             </button>
@@ -608,6 +657,19 @@ export function MessageActionMenu({
               }}
             >
               Copy message
+            </button>
+          )}
+          {copyText && onSelectText && (
+            <button
+              type="button"
+              role={nativeFocus ? undefined : "menuitem"}
+              tabIndex={nativeFocus ? undefined : -1}
+              onClick={() => {
+                onClose();
+                onSelectText();
+              }}
+            >
+              Select text
             </button>
           )}
           {actions.map((action) => (

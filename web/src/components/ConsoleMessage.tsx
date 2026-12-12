@@ -55,6 +55,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
   onReply,
   onDelete,
   onJumpToReply,
+  onSelectText,
 }: {
   message: Message;
   avatar?: string | undefined;
@@ -80,6 +81,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
   onReply: (message: Message) => void;
   onDelete: (message: Message) => void;
   onJumpToReply: (reply: ReplyJumpTarget) => void;
+  onSelectText?: ((message: Message) => void) | undefined;
 }) {
   const [imageOnlyText, setImageOnlyText] = useState<string>();
   const onImageOnly = useEvent((text: string, imageOnly: boolean) =>
@@ -211,50 +213,33 @@ export const ConsoleMessage = memo(function ConsoleMessage({
       disabled: pending,
       run: () => onDelete(message),
     });
-  const hasMobileActions =
-    actions.length > 0 || canReact || debug || Boolean(message.text);
+  const menuEnabled =
+    !editing &&
+    !pending &&
+    (actions.length > 0 || canReact || debug || Boolean(message.text));
   const swipeReply = canReply && !editing && !pending;
-  const mobileActions = useMessageActionMenu(
-    !editing && !pending && hasMobileActions,
+  const messageMenu = useMessageActionMenu(
+    menuEnabled,
     swipeReply ? () => onReply(message) : undefined,
-    canSelectReply,
   );
-  const menuActions = mobileActions.stickerAction
-    ? [mobileActions.stickerAction, ...actions]
+  const menuActions = messageMenu.stickerAction
+    ? [messageMenu.stickerAction, ...actions]
     : actions;
   return (
     <article
       id={`message-${message.id}`}
+      ref={messageMenu.row}
+      tabIndex={menuEnabled ? 0 : undefined}
+      aria-haspopup={menuEnabled ? "menu" : undefined}
+      aria-keyshortcuts={menuEnabled ? "ContextMenu Shift+F10" : undefined}
+      data-message-menu={menuEnabled ? "" : undefined}
       data-sequence={message.sequence}
       data-select-reply={canSelectReply && !editing ? message.id : undefined}
       data-swipe-reply={swipeReply ? "" : undefined}
-      data-touch-menu-open={mobileActions.position?.touchHold ? "" : undefined}
+      data-touch-menu-open={messageMenu.position?.touchHold ? "" : undefined}
       class={`chat-message ${message.from === self ? "own" : ""} ${grouped ? "grouped" : ""} ${connectsPrevious ? "message-bar-continued" : ""} ${connectsNext ? "message-bar-continues" : ""}`}
-      {...mobileActions.gesture}
+      {...messageMenu.gesture}
     >
-      {hasMobileActions && (
-        <button
-          class="message-action-trigger visually-hidden"
-          type="button"
-          ref={mobileActions.trigger}
-          disabled={pending || editing}
-          aria-label="Message actions"
-          aria-haspopup="menu"
-          aria-expanded={Boolean(mobileActions.position)}
-          onClick={(event) =>
-            mobileActions.position
-              ? mobileActions.close()
-              : mobileActions.openFromTrigger(event.detail === 0)
-          }
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowDown") return;
-            event.preventDefault();
-            mobileActions.openFromTrigger(true);
-          }}
-        >
-          <span aria-hidden="true">⋯</span>
-        </button>
-      )}
       {grouped && (
         <time
           class="continuation-time"
@@ -358,7 +343,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
                 </p>
               ) : message.markdown ? (
                 <StickerActionsContext.Provider
-                  value={mobileActions.registerSticker}
+                  value={messageMenu.registerSticker}
                 >
                   <ReplyJumpContext.Provider value={onJumpToReply}>
                     <Markdown
@@ -463,24 +448,15 @@ export const ConsoleMessage = memo(function ConsoleMessage({
               </div>
             </details>
           )}
-          {debug && (
-            <button
-              type="button"
-              aria-label="Show message details"
-              aria-expanded={detailsOpen}
-              aria-controls={`details-${message.id}`}
-              onClick={() => setDetailsOpen(!detailsOpen)}
-            >
-              ⋯
-            </button>
-          )}
         </div>
       </div>
-      {mobileActions.position && (
+      {messageMenu.position && (
         <MessageActionMenu
-          position={mobileActions.position}
-          trigger={mobileActions.trigger}
+          position={messageMenu.position}
+          trigger={messageMenu.row}
+          dismissOnAnchorPointerDown
           copyText={message.text}
+          onSelectText={onSelectText && (() => onSelectText(message))}
           actions={
             debug
               ? [
@@ -501,7 +477,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
               ? { label: reactionLabel, render: renderReactionChoices }
               : undefined
           }
-          onClose={mobileActions.close}
+          onClose={messageMenu.close}
         />
       )}
     </article>

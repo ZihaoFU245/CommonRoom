@@ -459,6 +459,10 @@ button:focus-visible {
   font-size: var(--chat-font-size, 16px);
   line-height: 1.65;
 }
+.chat-message:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
 .chat-message.grouped {
   --message-top-gap: 2px;
   padding-top: 2px;
@@ -751,9 +755,6 @@ button:focus-visible {
 .message-actions details {
   position: relative;
 }
-.message-action-trigger {
-  display: none;
-}
 .reply-icon,
 .selection-reply-pen {
   display: block;
@@ -866,79 +867,92 @@ button:focus-visible {
   .message-actions {
     display: none;
   }
-  /* WebKit can start native selection before the long-press timer fires. */
-  .chat-message:has(> .message-action-trigger:enabled) {
-    -webkit-touch-callout: none;
+  .chat-message[data-message-menu] {
     -webkit-user-select: none;
     user-select: none;
   }
-  .chat-message[data-select-reply] .message-preview-content,
-  .chat-message
-    :is(a, video, audio, pre, code, input, textarea, [contenteditable]) {
-    -webkit-touch-callout: default;
+  .chat-message[data-message-menu]
+    :is(a, video, audio, input, textarea, select, [contenteditable]) {
     -webkit-user-select: text;
     user-select: text;
   }
 }
+/* On hybrids the active pointer can differ from the primary pointer. */
 @media (any-pointer: coarse) {
-  .chat-message:has(> .message-action-trigger:enabled)
-    .message-body
-    :is(.message-image, a:has(.message-image)) {
-    -webkit-touch-callout: none;
+  html[data-touch-input] .chat-message[data-message-menu] {
     -webkit-user-select: none;
     user-select: none;
   }
-  .message-action-trigger {
-    display: block;
+  html[data-touch-input]
+    .chat-message[data-message-menu]
+    :is(a, video, audio, input, textarea, select, [contenteditable]) {
+    -webkit-user-select: text;
+    user-select: text;
   }
-  .chat-message:has(> .message-action-trigger:enabled):is(
-      [data-select-reply],
-      :has(.message-body :is(a, audio, button, code, iframe, img, pre, video))
-    ) {
-    min-height: 44px;
-    padding-right: 54px;
+  .chat-message[data-message-menu]
+    .message-body
+    :is(.message-image, a:has(.message-image)) {
+    -webkit-user-select: none;
+    user-select: none;
   }
-  .message-action-trigger:focus-visible,
-  .chat-message:is(
-      [data-select-reply],
-      :has(.message-body :is(a, audio, button, code, iframe, img, pre, video))
-    )
-    > .message-action-trigger:enabled {
-    display: grid;
-    place-items: center;
-    z-index: 1;
-    inset: 0 4px auto auto;
-    width: 44px;
-    height: 44px;
-    margin: 0;
-    clip-path: none;
-    border-radius: 6px;
-    background: var(--paper);
-    font-size: 1.25rem;
-  }
-  .message-action-trigger:active:not(:disabled) {
-    background: var(--wash);
-  }
+}
+html[data-ios-safari] .chat-message[data-message-menu] {
+  -webkit-touch-callout: none;
+}
+html[data-ios-safari]
+  .chat-message[data-message-menu]
+  :is(a, video, audio, input, textarea, select, [contenteditable]):not(
+    :has(.message-image)
+  ) {
+  -webkit-touch-callout: default;
+}
+.message-text-page {
+  position: absolute;
+  z-index: 110;
+  inset: 0 0 auto;
+  height: var(--app-height, 100dvh);
+  overflow: hidden auto;
+  /* Leave horizontal overscroll available for browser history gestures. */
+  overscroll-behavior-y: contain;
+  padding: max(16px, env(safe-area-inset-top))
+    max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom))
+    max(16px, env(safe-area-inset-left));
+  background: var(--paper);
+  color: var(--ink);
+}
+.message-text-source {
+  margin-block-start: 16px;
+  font-family: var(--ui-fonts);
+  font-size: var(--chat-font-size, 16px);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.reaction-picker,
+.message-action-panel {
+  width: min(280px, calc(100vw - 16px));
+  padding: 10px;
+}
+.reaction-picker,
+.message-reaction-menu {
+  font-size: 1rem;
+  line-height: 1.5;
 }
 .reaction-picker {
   position: absolute;
   z-index: 3;
   left: 0;
   top: calc(100% + 4px);
-  width: min(250px, 65vw);
-  padding: 10px;
   border: 1px solid var(--line);
   background: var(--paper);
-  border-radius: 8px;
+  border-radius: 10px;
   box-shadow: var(--shadow-pop);
 }
 .reaction-picker.above {
   top: auto;
   bottom: calc(100% + 4px);
-}
-.message-action-panel {
-  width: 280px;
-  padding: 10px;
 }
 .message-copy-menu textarea {
   display: block;
@@ -955,19 +969,15 @@ button:focus-visible {
   border-radius: 6px;
   background: var(--wash);
 }
-.message-reaction-menu .reaction-choices {
-  flex-wrap: wrap;
-}
-.message-reaction-menu .reaction-choices button {
-  min-width: 44px;
-  min-height: 44px;
-}
 .reaction-choices {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 8px;
 }
 .reaction-choices button {
+  min-width: 44px;
+  min-height: 44px;
   padding: 5px;
   border-radius: 4px;
   font-size: 1.28571rem;

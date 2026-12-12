@@ -14,6 +14,20 @@ export function useReactionPlacement(open: boolean) {
     const place = () => {
       const bounds = trigger.getBoundingClientRect();
       const clip = transcript?.getBoundingClientRect();
+      const left =
+        Math.max(
+          0,
+          clip && transcript ? clip.left + transcript.clientLeft : 0,
+        ) + 8;
+      const right =
+        Math.min(
+          window.innerWidth,
+          clip && transcript
+            ? clip.left + transcript.clientLeft + transcript.clientWidth
+            : window.innerWidth,
+        ) - 8;
+      panel.style.maxWidth = `${Math.max(0, right - left)}px`;
+      panel.style.left = `${Math.max(left, Math.min(bounds.left, right - panel.offsetWidth)) - bounds.left}px`;
       const top = Math.max(
         0,
         clip && transcript ? clip.top + transcript.clientTop : 0,

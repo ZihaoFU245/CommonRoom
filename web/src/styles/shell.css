@@ -349,6 +349,27 @@
     background: var(--sidebar-module);
   }
 }
+.conversation-back {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 6px;
+}
+.conversation-back:active {
+  background: var(--wash);
+}
+.conversation-back svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .chat-shell:not(.navigation-open) .chat-header {
   padding-left: 68px;
 }
@@ -1031,27 +1052,6 @@
   }
   .chat-shell:not(.navigation-open) .chat-header {
     padding-left: max(8px, env(safe-area-inset-left));
-  }
-  .conversation-back {
-    display: grid;
-    place-items: center;
-    flex-shrink: 0;
-    width: 44px;
-    height: 44px;
-    padding: 0;
-    border-radius: 6px;
-  }
-  .conversation-back:active {
-    background: var(--wash);
-  }
-  .conversation-back svg {
-    width: 22px;
-    height: 22px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .room-title {
     gap: 8px;

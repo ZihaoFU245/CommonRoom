@@ -1,4 +1,4 @@
-export const touchControls = "(hover: none) and (pointer: coarse)";
+const touchControls = "(hover: none) and (pointer: coarse)";
 // Short touch viewports keep the phone layout in landscape.
 export const mobileLayout = `(max-width: 700px), ${touchControls} and (max-height: 500px)`;
 

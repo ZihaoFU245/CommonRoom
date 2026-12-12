@@ -32,16 +32,7 @@ export const ChatHeader = memo(function ChatHeader({
   return (
     <header class="chat-header">
       {onBack && (
-        <button
-          type="button"
-          class="conversation-back"
-          aria-label="Back to conversations"
-          onClick={onBack}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="m14 6-6 6 6 6" />
-          </svg>
-        </button>
+        <ConversationBackButton label="Back to conversations" onBack={onBack} />
       )}
       <div class="room-title">
         {direct && peer ? (
@@ -92,6 +83,30 @@ export const ChatHeader = memo(function ChatHeader({
     </header>
   );
 });
+
+export function ConversationBackButton({
+  label,
+  onBack,
+  buttonRef,
+}: {
+  label: string;
+  onBack: () => void;
+  buttonRef?: RefObject<HTMLButtonElement>;
+}) {
+  return (
+    <button
+      type="button"
+      class="conversation-back"
+      aria-label={label}
+      onClick={onBack}
+      ref={buttonRef ?? null}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="m14 6-6 6 6 6" />
+      </svg>
+    </button>
+  );
+}
 
 const connectionLabel: Record<ConnectionStatus, string> = {
   online: "Connected",

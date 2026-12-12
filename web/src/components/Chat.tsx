@@ -43,7 +43,7 @@ import {
 import { DeleteConfirmation } from "./DeleteConfirmation.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { SidebarResizeHandle } from "./SidebarResizeHandle.tsx";
-import { ChatHeader } from "./ChatHeader.tsx";
+import { ChatHeader, ConversationBackButton } from "./ChatHeader.tsx";
 import { OutgoingPane } from "./OutgoingPane.tsx";
 import { AppErrorBoundary } from "./AppErrorBoundary.tsx";
 import { PickerIcon } from "./PickerIcon.tsx";
@@ -160,10 +160,11 @@ export function Chat({
           NotificationClass: window.Notification,
           worker: navigator.serviceWorker?.ready,
           background: document.hidden || !document.hasFocus(),
-          selected: covered ? "" : selectedRef.current,
+          selected: covered || messageText ? "" : selectedRef.current,
           open: (view) => {
             window.focus();
-            if (narrow || covered) choose(view, { focusComposer: false });
+            if (narrow || covered || messageText)
+              choose(view, { focusComposer: false });
             else setSelected(view);
           },
         }),
@@ -193,6 +194,9 @@ export function Chat({
     openProfilePage,
     backToProfile,
     closeProfile,
+    messageText,
+    openMessageText,
+    closeMessageText,
     hasConversation,
     infoOpen,
     infoView,
@@ -313,7 +317,7 @@ export function Chat({
     );
   });
   useEffect(() => {
-    if (!covered && (narrow || !menu)) return;
+    if (messageText || (!covered && (narrow || !menu))) return;
     const close = (event: KeyboardEvent) => {
       if (
         event.key === "Escape" &&
@@ -329,10 +333,34 @@ export function Chat({
     };
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
-  }, [narrow, menu, covered, profile, backToProfile, dismissPane]);
+  }, [narrow, menu, covered, profile, backToProfile, dismissPane, messageText]);
   const desiredRoom = useRef<string | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const historyElement = useRef<HTMLElement>(null);
+  const textPageBack = useRef<HTMLButtonElement>(null);
+  const textPageOrigin = useRef<typeof messageText>(undefined);
+  useLayoutEffect(() => {
+    const origin = textPageOrigin.current;
+    textPageOrigin.current = messageText;
+    if (messageText) {
+      focusControl(textPageBack.current, { preventScroll: true });
+    } else if (origin && !conversationListOpen && !covered) {
+      const history = historyElement.current;
+      const row = document.getElementById(`message-${origin.messageId}`);
+      focusControl(
+        origin.view === selected &&
+          row?.tabIndex === 0 &&
+          history?.contains(row)
+          ? row
+          : history,
+        { preventScroll: true },
+      );
+    }
+  }, [messageText, conversationListOpen, covered, selected]);
+  const handleSelectText = useEvent((message: Message) =>
+    openMessageText(message.id, message.text),
+  );
+
   const backdropTouchY = useRef<number>();
   const activityArea = useRef<HTMLDivElement>(null);
   const virtualTimeline = useRef<VirtualTimelineHandle>(null);
@@ -512,7 +540,10 @@ export function Chat({
   const displaySelection = useRef<{ name: string; started: number }>();
   const displayStart = useRef<number>();
   const conversationDisplayed =
-    !conversationListOpen && !covered && (Boolean(room) || direct);
+    !conversationListOpen &&
+    !covered &&
+    !messageText &&
+    (Boolean(room) || direct);
   useLayoutEffect(() => {
     if (!conversationDisplayed) return;
     const pending = displaySelection.current;
@@ -586,7 +617,7 @@ export function Chat({
     messages,
     historyReady,
     output,
-    conversationCovered: covered,
+    conversationCovered: covered || Boolean(messageText),
     conversationListOpen,
     status,
     loadSequence,
@@ -794,7 +825,7 @@ export function Chat({
       ref={shell}
       style={{ "--message-bar-opacity": `${messageBarOpacity}%` }}
     >
-      {!narrow && (
+      {!narrow && !messageText && (
         <button
           class="navigation-toggle"
           ref={menuButton}
@@ -810,14 +841,18 @@ export function Chat({
           </svg>
         </button>
       )}
-      {commands.deleteConfirmation && (
+      {!messageText && commands.deleteConfirmation && (
         <DeleteConfirmation
           kind={commands.deleteConfirmation}
           onCancel={commands.cancelDelete}
           onConfirm={commands.confirmDelete}
         />
       )}
-      <div class="chat-layout" ref={animatedLayout}>
+      <div
+        class="chat-layout"
+        ref={animatedLayout}
+        inert={Boolean(messageText)}
+      >
         {(narrow || menu) && (
           <Sidebar
             mobile={narrow}
@@ -925,6 +960,7 @@ export function Chat({
                     conversationDisplayed ? handleSelectionReply : undefined
                   }
                   onDelete={handleDelete}
+                  onSelectText={handleSelectText}
                   loadSequence={handleLoadSequence}
                   mediaJump={
                     conversationDisplayed && mediaJump?.view === selected
@@ -1145,7 +1181,21 @@ export function Chat({
           )}
         </div>
       </div>
-      {!narrow && <SidebarResizeHandle shell={shell} hidden={!menu} />}
+      {!narrow && !messageText && (
+        <SidebarResizeHandle shell={shell} hidden={!menu} />
+      )}
+      {messageText && (
+        <main class="message-text-page" aria-label="Message text">
+          <ConversationBackButton
+            label="Back to conversation"
+            onBack={closeMessageText}
+            buttonRef={textPageBack}
+          />
+          <div class="message-text-source" dir="auto">
+            {messageText.text}
+          </div>
+        </main>
+      )}
     </div>
   );
   return (

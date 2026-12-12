@@ -50,6 +50,7 @@ interface Props {
   onSelectReply?:
     ((message: Message, excerpt: SelectionExcerpt) => void) | undefined;
   onDelete: (message: Message) => void;
+  onSelectText?: ((message: Message) => void) | undefined;
   loadSequence: (sequence: number) => void;
   mediaJump?: { sequence: number } | undefined;
   onMediaJumpHandled?: () => void;
@@ -80,6 +81,7 @@ export const MessageList = memo(function MessageList({
   onReply,
   onSelectReply,
   onDelete,
+  onSelectText,
   loadSequence,
   mediaJump,
   onMediaJumpHandled,
@@ -223,6 +225,7 @@ export const MessageList = memo(function MessageList({
           onEdit={onEdit}
           onReact={onReact}
           onDelete={onDelete}
+          onSelectText={onSelectText}
           onReply={onReply}
           onJumpToReply={jumpToReply}
         />

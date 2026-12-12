@@ -195,6 +195,9 @@ export async function composerRegressions() {
         date: messageDate(1),
         grouped: true,
         canReply: true,
+        canSelectReply: true,
+        debug: true,
+        onSelectText() {},
         canEdit: true,
         canDelete: true,
         canReact: true,
@@ -212,17 +215,26 @@ export async function composerRegressions() {
       tests,
     );
     const inline = tests.querySelector(".message-inline-action");
-    const trigger = tests.querySelector(".message-action-trigger");
+    check(
+      !tests.querySelector(
+        ".message-action-trigger, .message-actions [aria-controls^='details-']",
+      ),
+      "the message row has no action trigger or debug ellipsis",
+    );
     const touch = matchMedia("(hover: none) and (pointer: coarse)").matches;
+    let inlinePickerSize;
     if (!touch) {
       check(
-        getComputedStyle(trigger).display === "none",
+        getComputedStyle(inline.parentElement).display !== "none",
         "desktop retains inline actions",
       );
       inline.click();
       check(action === "reply", "desktop Reply uses the existing action");
       tests.querySelector(".message-actions summary").click();
       await until(() => tests.querySelector(".message-actions details").open);
+      inlinePickerSize = tests
+        .querySelector(".reaction-picker")
+        .getBoundingClientRect();
       tests
         .querySelector('.reaction-choices [aria-label="Add reaction 👍"]')
         .click();
@@ -230,8 +242,8 @@ export async function composerRegressions() {
     } else {
       check(
         getComputedStyle(tests.querySelector(".message-actions")).display ===
-          "none" && getComputedStyle(trigger).clipPath !== "none",
-        "touch hides the inline action row and keeps the keyboard trigger offscreen",
+          "none",
+        "touch hides the inline action row",
       );
     }
     const body = tests.querySelector(".message-body");
@@ -249,8 +261,8 @@ export async function composerRegressions() {
       body.append(link, code);
       check(
         getComputedStyle(link).userSelect === "text" &&
-          getComputedStyle(code).userSelect === "text",
-        "links and code retain native text selection inside the hold surface",
+          getComputedStyle(code).userSelect !== "text",
+        "links retain native selection and code follows the message hold surface",
       );
       link.remove();
       code.remove();
@@ -274,23 +286,83 @@ export async function composerRegressions() {
       !highlighted(),
       "touch-down does not highlight a row while scrolling",
     );
-    const mouseMenu = new PointerEvent("contextmenu", {
-      pointerType: "mouse",
-      bubbles: true,
-      cancelable: true,
-    });
-    body.dispatchEvent(mouseMenu);
-    check(
-      !mouseMenu.defaultPrevented,
-      "a real mouse keeps its context menu on touch-capable layouts",
-    );
     pointer("pointermove", innerHeight - 50);
     check(!highlighted(), "scroll movement clears the pressed highlight");
     pointer("pointerup");
     await sleep(520);
     check(!menu(), "scroll movement cancels a hold");
+    const context = (pointerType) =>
+      new PointerEvent("contextmenu", {
+        pointerType,
+        bubbles: true,
+        cancelable: true,
+        clientX: 120,
+        clientY: 100,
+      });
+    const mouseMenu = context("mouse");
+    body.dispatchEvent(mouseMenu);
+    await until(menu);
+    check(
+      mouseMenu.defaultPrevented && menu().getBoundingClientRect().left === 120,
+      "mouse context menu opens at the pointer on touch and desktop layouts",
+    );
+    const addReaction = menu().querySelector(".message-action-items button");
+    const option = addReaction.getBoundingClientRect();
+    const clickX = Math.round(option.left + 35);
+    const clickY = Math.round(option.top + option.height / 2);
+    addReaction.dispatchEvent(
+      new PointerEvent("click", {
+        bubbles: true,
+        pointerType: "mouse",
+        detail: 1,
+        clientX: clickX,
+        clientY: clickY,
+      }),
+    );
+    await until(() => menu()?.querySelector(".message-reaction-menu"));
+    const picker = menu().getBoundingClientRect();
+    if (inlinePickerSize) {
+      check(
+        Math.abs(inlinePickerSize.width - picker.width) <= 1 &&
+          Math.abs(inlinePickerSize.height - picker.height) <= 1,
+        `both reaction pickers use the same dimensions (inline ${inlinePickerSize.width} × ${inlinePickerSize.height}, menu ${picker.width} × ${picker.height})`,
+      );
+    }
+    const viewport = window.visualViewport;
+    const viewportLeft = viewport?.offsetLeft ?? 0;
+    const viewportTop = viewport?.offsetTop ?? 0;
+    const viewportRight = viewportLeft + (viewport?.width ?? innerWidth);
+    const viewportBottom = viewportTop + (viewport?.height ?? innerHeight);
+    const expectedLeft = Math.min(clickX, viewportRight - picker.width - 8);
+    const belowClick = clickY + 8;
+    const aboveClick = clickY - picker.height - 8;
+    const expectedTop =
+      belowClick + picker.height <= viewportBottom - 8
+        ? belowClick
+        : Math.max(viewportTop + 8, aboveClick);
+    check(
+      Math.abs(picker.left - expectedLeft) <= 1 &&
+        Math.abs(picker.top - expectedTop) <= 1,
+      `the reaction picker opens beside the click with viewport clamping (expected ${expectedLeft}, ${expectedTop}, got ${picker.left}, ${picker.top})`,
+    );
+    menu().querySelector('[aria-label="Add reaction 👍"]').click();
+    await until(() => !menu());
+    body.dispatchEvent(context("mouse"));
+    await until(menu);
+    menu().querySelector('[aria-label="Show message details"]').click();
+    await until(() => !menu() && row.querySelector(".message-debug"));
+    body.dispatchEvent(context("mouse"));
+    await until(menu);
+    menu().querySelector('[aria-label="Hide message details"]').click();
+    await until(() => !menu() && !row.querySelector(".message-debug"));
     const hold = async () => {
       pointer("pointerdown");
+      const nativeMenu = context("touch");
+      body.dispatchEvent(nativeMenu);
+      check(
+        nativeMenu.defaultPrevented && !menu(),
+        "the touch context event leaves opening to the hold timer",
+      );
       await until(menu);
       check(highlighted(), "a deliberate hold highlights the row");
       pointer("pointerup");
@@ -339,17 +411,7 @@ export async function composerRegressions() {
       image.width = 32;
       image.height = 24;
       body.append(image);
-      check(
-        getComputedStyle(trigger).clipPath === "none",
-        "an unlinked image exposes a visible message actions button",
-      );
-      const context = () =>
-        new PointerEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          pointerType: "touch",
-        });
-      const normalLinkMenu = context();
+      const normalLinkMenu = context("touch");
       body.append(link);
       link.dispatchEvent(normalLinkMenu);
       check(
@@ -357,7 +419,7 @@ export async function composerRegressions() {
         "ordinary links retain the browser context menu",
       );
       link.append(image);
-      const imageMenu = context();
+      const imageMenu = context("touch");
       image.dispatchEvent(imageMenu);
       check(
         imageMenu.defaultPrevented &&
@@ -410,7 +472,8 @@ export async function composerRegressions() {
     check(
       [...menu().querySelectorAll("button")]
         .map((button) => button.textContent)
-        .join(",") === "Add reaction,Copy message,Reply,Edit,Delete",
+        .join(",") ===
+        "Add reaction,Copy message,Select text,Reply,Edit,Delete,Show details",
       "allowed commands are arranged in order",
     );
     const actionList = menu().querySelector(".message-action-items");
@@ -507,38 +570,73 @@ export async function composerRegressions() {
       else delete navigator.clipboard;
     }
 
-    if (!touch) return;
-    trigger.focus();
-    trigger.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
-    );
-    await until(() => menu()?.contains(document.activeElement));
-    document.activeElement.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "End", bubbles: true }),
-    );
-    check(
-      document.activeElement.textContent === "Delete",
-      "keyboard reaches the last item",
-    );
-    document.activeElement.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-    );
-    await until(() => !menu());
-    check(
-      document.activeElement === trigger && action === "reply",
-      "Escape restores focus without invoking an action",
-    );
+    for (const [origin, key, shiftKey] of [
+      [row, "ContextMenu", false],
+      [touch ? row : inline, "F10", true],
+    ]) {
+      origin.focus();
+      origin.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key,
+          shiftKey,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await until(() => menu()?.contains(document.activeElement));
+      window.dispatchEvent(new Event("scroll"));
+      await sleep(20);
+      check(
+        menu()?.contains(document.activeElement),
+        "a scroll update keeps the keyboard menu anchored to the row",
+      );
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "End", bubbles: true }),
+      );
+      check(
+        document.activeElement.textContent === "Show details",
+        "keyboard reaches the last item",
+      );
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      await until(() => !menu());
+      check(
+        document.activeElement === row && action === "reply",
+        "Escape returns focus to the message without invoking an action",
+      );
+    }
     const link = document.createElement("a");
     link.href = "#test-link";
     link.textContent = "Linked message";
     body.append(link);
+    const linkMenu = context("mouse");
+    link.dispatchEvent(linkMenu);
     check(
-      getComputedStyle(trigger).clipPath === "none" &&
-        trigger.offsetWidth >= 44,
-      "rich messages have a visible touch target for actions",
+      !linkMenu.defaultPrevented && !menu(),
+      "right-click leaves link actions to the browser",
     );
-    trigger.click();
+    render(
+      h(ConsoleMessage, {
+        message: message(2),
+        self: "alice",
+        date: messageDate(2),
+        grouped: true,
+        onSelectText() {},
+        onExpandedChange() {},
+      }),
+      tests,
+    );
+    tests.querySelector(".message-body").dispatchEvent(context("mouse"));
     await until(menu);
+    check(
+      [...menu().querySelectorAll("button")]
+        .map((button) => button.textContent)
+        .join(",") === "Copy message,Select text",
+      "a read-only message offers text actions without write actions",
+    );
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await until(() => !menu());
   });
 
   await test("swipe-to-reply follows the finger, commits on release, and preserves other gestures", async () => {
@@ -1343,9 +1441,12 @@ export async function composerRegressions() {
 }
 
 export async function selectionReplyRegressions() {
-  await test("selective replies keep separate excerpts and send one message", async () => {
+  await test("message text navigation and desktop selective replies", async () => {
     const savedHash = location.hash;
-    history.replaceState(null, "", "#room=team");
+    const narrow = matchMedia(
+      "(max-width: 700px), (hover: none) and (pointer: coarse) and (max-height: 500px)",
+    ).matches;
+    history.replaceState(null, "", narrow ? "#room=team" : location.pathname);
     const OriginalSocket = window.WebSocket;
     const originals = [
       {
@@ -1360,7 +1461,7 @@ export async function selectionReplyRegressions() {
         text:
           "**Third part** and more.\n\n" +
           "More lines.\n".repeat(32) +
-          "\nHidden excerpt",
+          "\nHidden excerpt\n\n<span>literal</span> https://example.com",
       },
     ];
     const room = {
@@ -1442,6 +1543,122 @@ export async function selectionReplyRegressions() {
       await until(() =>
         tests.querySelector("#message-m-2 .message-markdown strong"),
       );
+      const timeline = tests.querySelector(".message-list");
+      timeline.style.maxHeight = "170px";
+      await until(() => timeline.scrollHeight - timeline.clientHeight >= 40);
+      timeline.dispatchEvent(
+        new WheelEvent("wheel", { bubbles: true, deltaY: -20 }),
+      );
+      timeline.scrollTop = timeline.scrollHeight - timeline.clientHeight - 20;
+      await sleep(300);
+      const position = timeline.scrollTop;
+      check(position > 0, "the text page opens from a scrolled timeline");
+      const sourceRow = tests.querySelector("#message-m-2");
+      const touch = matchMedia("(pointer: coarse)").matches;
+      async function openTextPage(viaTouch = false) {
+        const renderedText = sourceRow.querySelector(
+          ".message-markdown strong",
+        );
+        const pointer = (type) =>
+          renderedText.dispatchEvent(
+            new PointerEvent(type, {
+              bubbles: true,
+              pointerType: "touch",
+              pointerId: 1,
+              isPrimary: true,
+              clientX: 120,
+              clientY: 100,
+            }),
+          );
+        if (viaTouch) {
+          pointer("pointerdown");
+        } else {
+          sourceRow.focus({ preventScroll: true });
+          sourceRow.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "F10",
+              shiftKey: true,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        }
+        await until(
+          () => document.querySelector(".message-action-items"),
+          () =>
+            `row connected: ${sourceRow.isConnected}, row focused: ${sourceRow === document.activeElement}`,
+        );
+        if (viaTouch) pointer("pointerup");
+        [...document.querySelectorAll(".message-action-items button")]
+          .find((button) => button.textContent === "Select text")
+          .click();
+        await until(() => tests.querySelector(".message-text-page"));
+        return tests.querySelector(".message-text-page");
+      }
+      const page = await openTextPage(touch);
+      const pageStyle = getComputedStyle(page);
+      check(
+        pageStyle.overflowX === "hidden" &&
+          pageStyle.overflowY === "auto" &&
+          pageStyle.overscrollBehaviorX === "auto" &&
+          pageStyle.overscrollBehaviorY === "contain",
+        "the text page scrolls vertically and leaves horizontal gestures to browser history",
+      );
+      const raw = page.querySelector(".message-text-source");
+      check(
+        raw.textContent === originals[1].text &&
+          !raw.firstElementChild &&
+          getComputedStyle(raw).whiteSpace === "pre-wrap" &&
+          getComputedStyle(raw).userSelect === "text" &&
+          getComputedStyle(raw).fontSize ===
+            getComputedStyle(sourceRow).fontSize,
+        "message text is literal, wrapped, selectable, and uses the chat font size",
+      );
+      check(
+        location.hash === "#room=team" &&
+          !JSON.stringify(window.history.state).includes("Hidden excerpt") &&
+          tests.querySelector(".chat-layout").inert &&
+          document.activeElement === page.querySelector("button"),
+        "the text page takes focus without exposing the source in browser history",
+      );
+      const range = document.createRange();
+      range.setStart(raw.firstChild, 2);
+      range.setEnd(raw.firstChild, 12);
+      const selection = document.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      check(
+        selection.toString() === "Third part",
+        "the raw text supports partial selection",
+      );
+      selection.removeAllRanges();
+      page.querySelector("button").click();
+      await until(() => !page.isConnected);
+      check(
+        timeline.scrollTop === position && document.activeElement === sourceRow,
+        "Back restores the same timeline position and focuses the message",
+      );
+      const reopened = await openTextPage();
+      window.history.back();
+      await until(() => !reopened.isConnected);
+      check(
+        timeline.scrollTop === position && document.activeElement === sourceRow,
+        "browser Back also returns to the message",
+      );
+      window.history.forward();
+      await until(() => tests.querySelector(".message-text-page"));
+      check(
+        tests.querySelector(".message-text-source").textContent ===
+          originals[1].text,
+        "browser Forward reopens the in-memory text page",
+      );
+      window.history.back();
+      await until(() => !tests.querySelector(".message-text-page"));
+      timeline.style.removeProperty("max-height");
+      if (touch) return;
+      await sleep(100);
+      timeline.scrollTop = 0;
+      await sleep(50);
       const button = () => tests.querySelector(".selection-reply-button");
       const answers = () => [
         ...tests.querySelectorAll(".selection-reply-answer"),
@@ -1467,7 +1684,6 @@ export async function selectionReplyRegressions() {
       const thirdText = tests.querySelector(
         "#message-m-2 .message-markdown strong",
       ).firstChild;
-      const touch = matchMedia("(pointer: coarse)").matches;
       const choose = async (node, start, end, answer) => {
         const range = document.createRange();
         range.setStart(node, start);
@@ -1477,7 +1693,7 @@ export async function selectionReplyRegressions() {
           bubbles: true,
           isPrimary: true,
           pointerId: 1,
-          pointerType: touch ? "touch" : "mouse",
+          pointerType: "mouse",
           clientX: point.right,
           clientY: point.bottom - 1,
         };
@@ -1487,7 +1703,7 @@ export async function selectionReplyRegressions() {
         document.getSelection().removeAllRanges();
         document.getSelection().addRange(range);
         await sleep(30);
-        if (!touch) check(!button(), "the button stays hidden during a drag");
+        check(!button(), "the button stays hidden during a drag");
         node.parentElement.dispatchEvent(
           new PointerEvent("pointerup", pointer),
         );
@@ -1512,33 +1728,18 @@ export async function selectionReplyRegressions() {
           ) <= 1,
           "Reply is centered over the selection",
         );
-        if (touch) {
-          check(
-            getComputedStyle(
-              node.parentElement.closest(".message-preview-content"),
-            ).userSelect === "text",
-            "message text is selectable on touch",
-          );
-          if (point.bottom + 18 + bounds.height + 8 <= innerHeight)
-            check(
-              bounds.top > point.bottom,
-              "touch leaves room above for native actions",
-            );
-        } else {
-          const timeline = tests.querySelector(".message-list");
-          timeline.focus({ preventScroll: true });
-          timeline.dispatchEvent(
-            new KeyboardEvent("keydown", {
-              key: "Tab",
-              bubbles: true,
-              cancelable: true,
-            }),
-          );
-          check(
-            document.activeElement === button(),
-            "Tab reaches the selection action",
-          );
-        }
+        timeline.focus({ preventScroll: true });
+        timeline.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Tab",
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        check(
+          document.activeElement === button(),
+          "Tab reaches the selection action",
+        );
         button().click();
         await until(
           () => note.getAttribute("aria-label") === "Reply to selected text",

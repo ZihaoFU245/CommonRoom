@@ -17,6 +17,15 @@ import {
 } from "../features/preferences/profileRoute.ts";
 import { useEvent } from "./useEvent.ts";
 
+type MessageTextPage = {
+  entry: number;
+  view: string;
+  messageId: string;
+  text: string;
+};
+
+let messageTextEntry = 0;
+
 function routeParams(hash = location.hash) {
   return new URLSearchParams(hash.slice(1));
 }
@@ -184,6 +193,16 @@ export function useChatNavigation({
       routeUrl(params),
     );
   }, [selected, narrow, infoOpen, infoView, profileOpen, room?.id]);
+  const [messageText, setMessageText] = useState<MessageTextPage>();
+  const activeMessageText =
+    hasConversation &&
+    !conversationListOpen &&
+    !infoOpen &&
+    !profileOpen &&
+    messageText?.view === selected
+      ? messageText
+      : undefined;
+  const lastMessageText = useRef<MessageTextPage>();
   const traversedHash = useRef<string>();
   const historyTimer = useRef<number>();
   const pendingRoomChoice = useRef(false);
@@ -199,6 +218,31 @@ export function useChatNavigation({
       if (location.href === source) fallback();
     }, 500);
     history.go(-steps);
+  }
+  const openMessageText = useEvent((messageId: string, text: string) => {
+    if (!hasConversation || activeMessageText) return;
+    const params = routeParams();
+    if (params.get("room") !== selected) {
+      // The desktop default can open without a room in the URL. Keep the
+      // underlying conversation addressable if the layout changes before Back.
+      params.set("room", selected);
+      history.replaceState(history.state, "", routeUrl(params));
+    }
+    const page = { entry: ++messageTextEntry, view: selected, messageId, text };
+    history.pushState(
+      { ...historyEntry(), commonroomMessageText: page.entry },
+      "",
+    );
+    lastMessageText.current = page;
+    setMessageText(page);
+  });
+  function closeMessageText() {
+    goBack(1, () => {
+      const entry = historyEntry();
+      delete entry.commonroomMessageText;
+      history.replaceState(entry, "");
+      setMessageText(undefined);
+    });
   }
   function profileHistoryDepth() {
     const depth = historyEntry().commonroomProfileDepth;
@@ -443,7 +487,15 @@ export function useChatNavigation({
     const hasRequested =
       state.rooms.some((room) => room.name === requested) ||
       (requested.startsWith("@direct:") && peers.includes(requested.slice(8)));
+    const lastText = lastMessageText.current;
+    const nextMessageText =
+      hasRequested &&
+      lastText?.view === requested &&
+      historyEntry().commonroomMessageText === lastText.entry
+        ? lastText
+        : undefined;
     const restore = () => {
+      setMessageText(nextMessageText);
       setProfile(nextProfile);
       setMobileHome(home);
       setInfoView(room && hasRequested && route.infoOpen ? room : null);
@@ -489,7 +541,11 @@ export function useChatNavigation({
     { focusComposer = true }: { focusComposer?: boolean } = {},
   ) {
     const routeChanged =
-      name !== selected || conversationListOpen || infoOpen || profileOpen;
+      name !== selected ||
+      conversationListOpen ||
+      infoOpen ||
+      profileOpen ||
+      Boolean(messageText);
     beforeChoose(name, routeChanged);
     // Keep history changes inside the user gesture. Only the view update
     // waits for a transition snapshot.
@@ -501,6 +557,7 @@ export function useChatNavigation({
       params.delete("profile");
       const entry = {
         ...historyEntry(),
+        commonroomMessageText: undefined,
         commonroomFromList: conversationListOpen,
         commonroomFromConversation: false,
         commonroomFromInfo: false,
@@ -516,6 +573,7 @@ export function useChatNavigation({
     const select = () => {
       pendingRoomChoice.current = false;
       rememberPosition();
+      setMessageText(undefined);
       setMobileHome(false);
       setProfile(undefined);
       setInfoView(null);
@@ -574,6 +632,9 @@ export function useChatNavigation({
     openProfilePage,
     backToProfile,
     closeProfile,
+    messageText: activeMessageText,
+    openMessageText,
+    closeMessageText,
     hasConversation,
     infoOpen,
     infoView,
