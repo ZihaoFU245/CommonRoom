@@ -1050,6 +1050,22 @@ html[data-ios-safari]
   padding: 5px 8px;
   border-radius: 4px;
 }
+.message-hover-tooltip {
+  position: fixed;
+  z-index: 20;
+  pointer-events: none;
+  padding: 4px 8px;
+  max-width: 24rem;
+  border-radius: 4px;
+  background: #3c4043;
+  color: #fff;
+  font-size: 0.85714rem;
+  overflow-wrap: anywhere;
+}
+body:has(.chat-shell :is(.conversation[inert], .chat-layout[inert]))
+  .message-hover-tooltip {
+  display: none;
+}
 .message-reactions {
   display: flex;
   flex-wrap: wrap;

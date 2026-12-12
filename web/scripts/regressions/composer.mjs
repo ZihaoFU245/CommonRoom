@@ -186,6 +186,51 @@ export async function composerRegressions() {
     }
   });
 
+  await test("message reactions and timestamps show quick hover details", async () => {
+    for (const grouped of [false, true]) {
+      const date = messageDate(1);
+      const showMessage = (reactions) =>
+        render(
+          h(ConsoleMessage, {
+            message: { ...message(1), reactions },
+            date,
+            grouped,
+            self: "alice",
+            canReact: true,
+            onExpandedChange() {},
+          }),
+          tests,
+        );
+      showMessage({ "👍": ["alice", "bob"] });
+      const tooltip = () => document.querySelector(".message-hover-tooltip");
+      for (const [target, detail] of [
+        [tests.querySelector("time"), date.full],
+        [tests.querySelector(".message-reactions button"), "alice, bob"],
+      ]) {
+        const pointer = (kind, pointerType) =>
+          target.dispatchEvent(
+            new PointerEvent(kind, { bubbles: true, pointerType }),
+          );
+        pointer("pointerover", "touch");
+        await sleep(220);
+        check(!tooltip(), "touch does not trigger a hover tooltip");
+        pointer("pointerover", "mouse");
+        await until(() => tooltip()?.textContent === detail);
+        pointer("pointerout", "mouse");
+        await until(() => !tooltip());
+      }
+      tests.querySelector(".message-reactions button").dispatchEvent(
+        new PointerEvent("pointerover", {
+          bubbles: true,
+          pointerType: "mouse",
+        }),
+      );
+      await until(tooltip);
+      showMessage({});
+      await until(() => !tooltip());
+    }
+  });
+
   await test("message actions support a touch hold and preserve desktop buttons", async () => {
     let action;
     render(

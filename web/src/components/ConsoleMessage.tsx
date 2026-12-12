@@ -20,6 +20,7 @@ import {
 import type { MessageDate } from "../features/conversation/messages.ts";
 import { useMessageEditorLayout } from "../hooks/useMessageEditorLayout.ts";
 import { useEvent } from "../hooks/useEvent.ts";
+import { useMessageHoverTooltip } from "../hooks/useMessageHoverTooltip.tsx";
 import { useReactionPlacement } from "../hooks/useReactionPlacement.ts";
 import { ReactionPicker } from "./ReactionPicker.tsx";
 import { Mention } from "./Mention.tsx";
@@ -196,6 +197,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
     menuEnabled,
     swipeReply ? () => onReply(message) : undefined,
   );
+  const hoverTooltip = useMessageHoverTooltip(message.reactions);
   const menuActions = messageMenu.stickerAction
     ? [messageMenu.stickerAction, ...actions]
     : actions;
@@ -213,12 +215,13 @@ export const ConsoleMessage = memo(function ConsoleMessage({
       data-touch-menu-open={messageMenu.position?.touchHold ? "" : undefined}
       class={`chat-message ${message.from === self ? "own" : ""} ${grouped ? "grouped" : ""} ${connectsPrevious ? "message-bar-continued" : ""} ${connectsNext ? "message-bar-continues" : ""}`}
       {...messageMenu.gesture}
+      {...hoverTooltip.events}
     >
       {grouped && (
         <time
           class="continuation-time"
           dateTime={date.iso}
-          title={date.full}
+          data-message-tooltip={date.full}
           aria-label={date.full}
         >
           {date.time}
@@ -235,7 +238,11 @@ export const ConsoleMessage = memo(function ConsoleMessage({
             <strong class="message-author" data-name-color={authorColor}>
               <DisplayName name={message.from} interactive />
             </strong>
-            <time dateTime={date.iso} title={date.full} aria-label={date.full}>
+            <time
+              dateTime={date.iso}
+              data-message-tooltip={date.full}
+              aria-label={date.full}
+            >
               {date.time}
             </time>
           </header>
@@ -375,7 +382,8 @@ export const ConsoleMessage = memo(function ConsoleMessage({
               key={value}
               disabled={pending || !canReact}
               aria-pressed={users.includes(self)}
-              title={users.join(", ")}
+              data-message-tooltip={users.join(", ")}
+              aria-description={users.join(", ")}
               aria-label={`React ${value}: ${users.length}`}
               onClick={() => onReact(message, value)}
             >
@@ -433,6 +441,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
           )}
         </div>
       </div>
+      {hoverTooltip.tooltip}
       {messageMenu.position && (
         <MessageActionMenu
           position={messageMenu.position}
