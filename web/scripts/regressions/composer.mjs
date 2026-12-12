@@ -320,6 +320,16 @@ export async function composerRegressions() {
       }),
     );
     await until(() => menu()?.querySelector(".message-reaction-menu"));
+    check(
+      [
+        ...menu().querySelectorAll(
+          ".reaction-choices button:not(.reaction-more)",
+        ),
+      ]
+        .map((button) => button.textContent)
+        .join(",") === "😂,❤️,😭,🤣,👍",
+      "the reaction picker shows the five preferred emoji in order",
+    );
     const picker = menu().getBoundingClientRect();
     if (inlinePickerSize) {
       check(
@@ -483,9 +493,41 @@ export async function composerRegressions() {
       !actionList.isConnected,
       "the reaction picker replaces the menu focusgroup",
     );
-    menu().querySelector('[aria-label="Add reaction 👍"]').click();
+    const bottomAnchor = menu().getBoundingClientRect().bottom;
+    const more = menu().querySelector(".reaction-more");
+    more.click();
+    await until(() => menu()?.querySelector(".emoji-grid button"));
+    const emojiScroll = menu().querySelector(".reaction-emoji-scroll");
+    await until(
+      () => Math.abs(menu().getBoundingClientRect().bottom - bottomAnchor) <= 1,
+    );
+    check(
+      more.getAttribute("aria-expanded") === "true" &&
+        emojiScroll.scrollHeight > emojiScroll.clientHeight &&
+        getComputedStyle(emojiScroll).scrollbarWidth === "none" &&
+        menu().getBoundingClientRect().top >= viewportTop + 7,
+      "the scrollable emoji grid fits above a bottom-edge hold without moving its anchor",
+    );
+    emojiScroll.scrollTop = 90;
+    await until(() => emojiScroll.scrollTop > 0);
+    await sleep(20);
+    check(
+      menu()?.contains(emojiScroll),
+      "scrolling emoji keeps the picker open",
+    );
+    more.click();
+    await until(() => !emojiScroll.isConnected);
+    check(
+      more.getAttribute("aria-expanded") === "false",
+      "the chevron also collapses the grid",
+    );
+    more.click();
+    await until(() =>
+      menu()?.querySelector('.emoji-grid [aria-label="grinning face"]'),
+    );
+    menu().querySelector('.emoji-grid [aria-label="grinning face"]').click();
     await until(() => !menu());
-    check(action === "👍", "the touch menu submits a preset reaction");
+    check(action === "😀", "the expanded grid submits a reaction");
 
     await hold();
     menu().querySelector("button").click();
@@ -637,6 +679,106 @@ export async function composerRegressions() {
     );
     window.dispatchEvent(new PopStateEvent("popstate"));
     await until(() => !menu());
+  });
+
+  await test("inline reaction emoji fit a short transcript", async () => {
+    if (matchMedia("(hover: none) and (pointer: coarse)").matches) return;
+    let reaction;
+    render(
+      h(
+        "section",
+        { class: "message-list", style: { height: "170px" } },
+        h(ConsoleMessage, {
+          message: message(1),
+          self: "alice",
+          date: messageDate(1),
+          grouped: true,
+          canReact: true,
+          onReact: (_message, value) => {
+            reaction = value;
+          },
+          onExpandedChange() {},
+        }),
+      ),
+      tests,
+    );
+    const transcript = tests.querySelector(".message-list");
+    const trigger = tests.querySelector(".message-actions summary");
+    trigger.click();
+    await until(() => trigger.parentElement.open);
+    const panel = tests.querySelector(".reaction-picker");
+    const more = panel.querySelector(".reaction-more");
+    const content = panel.querySelector(".reaction-picker-content");
+    const form = panel.querySelector("form");
+    const formOffset = () =>
+      form.getBoundingClientRect().top -
+      panel.querySelector(".reaction-choices").getBoundingClientRect().bottom;
+    const collapsedOffset = formOffset();
+    const motionEnabled = !matchMedia("(prefers-reduced-motion: reduce)")
+      .matches;
+    const animatingHeight = () =>
+      content
+        .getAnimations()
+        .some((animation) =>
+          animation.effect
+            .getKeyframes()
+            .some((frame) => frame.height !== undefined),
+        );
+    await sleep(50);
+    more.click();
+    if (motionEnabled) await until(animatingHeight);
+    await until(() => panel.querySelector(".emoji-grid"));
+    await until(() => {
+      const area = transcript.getBoundingClientRect();
+      const bounds = panel.getBoundingClientRect();
+      const scroll = panel.querySelector(".reaction-emoji-scroll");
+      return (
+        bounds.top >= area.top &&
+        bounds.bottom <= area.bottom &&
+        scroll.clientHeight >= 44 &&
+        scroll.scrollHeight > scroll.clientHeight
+      );
+    });
+    const grid = panel.querySelector(".emoji-grid");
+    check(
+      grid.getAttribute("aria-label") === "Smileys & people" &&
+        !grid.querySelector('[aria-label="dog face"]'),
+      "the constrained picker shows the requested emoji category",
+    );
+    await until(() => !animatingHeight());
+    const scroll = panel.querySelector(".reaction-emoji-scroll");
+    check(
+      scroll.nextElementSibling === form &&
+        form.getBoundingClientRect().top >=
+          scroll.getBoundingClientRect().bottom &&
+        formOffset() > collapsedOffset,
+      "expanding the grid pushes the custom reaction form below it",
+    );
+    more.click();
+    if (motionEnabled) await until(animatingHeight);
+    await until(() => !grid.isConnected);
+    more.click();
+    await until(() => panel.querySelector(".emoji-grid"));
+    await until(() => !animatingHeight());
+    transcript.style.height = "130px";
+    form.style.fontSize = "18px";
+    await until(() => panel.clientHeight < 130);
+    panel.scrollTop = panel.scrollHeight;
+    check(
+      form.getBoundingClientRect().bottom <=
+        panel.getBoundingClientRect().bottom,
+      "the custom form remains reachable when the picker itself must scroll",
+    );
+    const emoji = panel.querySelector(
+      '.emoji-grid [aria-label="grinning face"]',
+    );
+    emoji.focus({ preventScroll: true });
+    emoji.click();
+    await until(() => !trigger.parentElement.open);
+    check(
+      reaction === "😀" && document.activeElement === trigger,
+      "the inline expanded picker submits reactions and restores keyboard focus",
+    );
   });
 
   await test("swipe-to-reply follows the finger, commits on release, and preserves other gestures", async () => {

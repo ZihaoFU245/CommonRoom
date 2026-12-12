@@ -8,9 +8,10 @@ import {
   rowSwipeAxis,
 } from "../features/preferences/inputFocus.ts";
 import { useEvent } from "../hooks/useEvent.ts";
+import { reactionPickerTop } from "../hooks/useReactionPlacement.ts";
 
 const interactive =
-  "a, button, summary, input, textarea, select, video, audio, iframe, label, [contenteditable], [role='link'], [role='button']";
+  "a, button, summary, input, textarea, select, video, audio, iframe, label, [contenteditable], [role='link'], [role='button'], .reaction-picker";
 const messageImage = ".message-image, a:has(.message-image)";
 const replyQuote = "button.reply-quote";
 const replyDistance = 92;
@@ -417,9 +418,9 @@ export function MessageActionMenu({
       const top = viewport?.offsetTop ?? 0;
       const width = viewport?.width ?? innerWidth;
       const height = viewport?.height ?? innerHeight;
-      element.style.maxHeight = `${Math.max(0, height - 16)}px`;
+      element.style.maxHeight =
+        mode === "reaction" ? "" : `${Math.max(0, height - 16)}px`;
       element.style.maxWidth = `${Math.max(0, width - 16)}px`;
-      const bounds = element.getBoundingClientRect();
       const point = reactionPoint.current;
       const { x, y } = point ?? position;
       const anchorElement =
@@ -433,14 +434,19 @@ export function MessageActionMenu({
       const mediaBottom = media?.bottom ?? anchor?.bottom ?? y;
       const mediaTop = media?.top ?? anchor?.top ?? y;
       const below = Math.max(mediaBottom, image?.bottom ?? mediaBottom) + 8;
-      const above =
-        Math.min(mediaTop, image?.top ?? mediaTop) - 8 - bounds.height;
+      const above = Math.min(mediaTop, image?.top ?? mediaTop) - 8;
+      const reactionTop =
+        mode === "reaction"
+          ? reactionPickerTop(element, top + 8, top + height - 8, above, below)
+          : undefined;
+      const bounds = element.getBoundingClientRect();
       const nextTop =
-        below + bounds.height <= top + height - 8
+        reactionTop ??
+        (below + bounds.height <= top + height - 8
           ? below
-          : above >= top + 8
-            ? above
-            : y - 8 - bounds.height;
+          : above - bounds.height >= top + 8
+            ? above - bounds.height
+            : y - 8 - bounds.height);
       const menuLeft =
         anchor && position.alignToTrigger
           ? anchor.right - bounds.width
@@ -494,7 +500,8 @@ export function MessageActionMenu({
       dismiss();
     };
     const scroll = (event: Event) => {
-      if (event.target === element) return;
+      if (event.target instanceof Node && element.contains(event.target))
+        return;
       if (
         (showingPanel || position.messageAnchor) &&
         element.contains(document.activeElement)
@@ -518,7 +525,12 @@ export function MessageActionMenu({
     window.addEventListener("popstate", dismiss);
     viewport?.addEventListener("resize", place);
     viewport?.addEventListener("scroll", place);
+    const reactionResize =
+      mode === "reaction" ? new ResizeObserver(place) : undefined;
+    reactionResize?.observe(element);
+
     return () => {
+      reactionResize?.disconnect();
       element.removeEventListener("toggle", toggled);
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("focusin", outside);
@@ -580,6 +592,7 @@ export function MessageActionMenu({
     <div
       class={`message-action-menu ${showingPanel ? "message-action-panel" : ""} ${className}`}
       ref={panel}
+      data-reaction-picker={mode === "reaction" ? "" : undefined}
     >
       {/* Reusing the menu node would remove focusgroup and warn in Chromium. */}
       {mode === "reaction" && reaction ? (

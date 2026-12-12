@@ -21,6 +21,7 @@ import type { MessageDate } from "../features/conversation/messages.ts";
 import { useMessageEditorLayout } from "../hooks/useMessageEditorLayout.ts";
 import { useEvent } from "../hooks/useEvent.ts";
 import { useReactionPlacement } from "../hooks/useReactionPlacement.ts";
+import { ReactionPicker } from "./ReactionPicker.tsx";
 import { Mention } from "./Mention.tsx";
 import { useNameColor } from "./NameColorContext.ts";
 import {
@@ -111,42 +112,15 @@ export const ConsoleMessage = memo(function ConsoleMessage({
   const reactionLabel = `Add reaction to ${message.from}'s message`;
   function renderReactionChoices(onDone: () => void) {
     return (
-      <>
-        <div class="reaction-choices">
-          {["👍", "❤️", "😂", "🎉", "👀"].map((value) => (
-            <button
-              key={value}
-              type="button"
-              disabled={pending}
-              aria-label={`Add reaction ${value}`}
-              onClick={() => {
-                onReact(message, value);
-                onDone();
-              }}
-            >
-              {value}
-            </button>
-          ))}
-        </div>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (pending || !reaction.trim()) return;
-            onReact(message, reaction);
-            setReaction("");
-            onDone();
-          }}
-        >
-          <input
-            name="reaction"
-            aria-label="Custom reaction"
-            placeholder="Emoji or text"
-            value={reaction}
-            onInput={(event) => setReaction(event.currentTarget.value)}
-          />
-          <button disabled={pending || !reaction.trim()}>Add</button>
-        </form>
-      </>
+      <ReactionPicker
+        disabled={pending}
+        value={reaction}
+        onInput={setReaction}
+        onSelect={(value) => {
+          onReact(message, value);
+          onDone();
+        }}
+      />
     );
   }
   const placement = useReactionPlacement(reactionOpen);
@@ -440,11 +414,20 @@ export const ConsoleMessage = memo(function ConsoleMessage({
               >
                 +
               </summary>
-              <div
-                ref={placement.picker}
-                class={`reaction-picker ${placement.above ? "above" : ""}`}
-              >
-                {renderReactionChoices(() => setReactionOpen(false))}
+              <div ref={placement.picker} class="reaction-picker">
+                {reactionOpen &&
+                  renderReactionChoices(() => {
+                    if (
+                      placement.picker.current?.contains(document.activeElement)
+                    )
+                      focusControl(
+                        placement.anchor.current?.querySelector("summary"),
+                        {
+                          preventScroll: true,
+                        },
+                      );
+                    setReactionOpen(false);
+                  })}
               </div>
             </details>
           )}

@@ -936,6 +936,10 @@ html[data-ios-safari]
   padding: 10px;
 }
 .reaction-picker,
+.message-action-menu[data-reaction-picker] {
+  max-height: var(--reaction-picker-height, calc(100dvh - 16px));
+}
+.reaction-picker,
 .message-reaction-menu {
   font-size: 1rem;
   line-height: 1.5;
@@ -945,14 +949,12 @@ html[data-ios-safari]
   z-index: 3;
   left: 0;
   top: calc(100% + 4px);
+  overflow: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--line);
   background: var(--paper);
   border-radius: 10px;
   box-shadow: var(--shadow-pop);
-}
-.reaction-picker.above {
-  top: auto;
-  bottom: calc(100% + 4px);
 }
 .message-copy-menu textarea {
   display: block;
@@ -969,24 +971,69 @@ html[data-ios-safari]
   border-radius: 6px;
   background: var(--wash);
 }
-.reaction-choices {
+.reaction-picker-content {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
+  flex-direction: column;
+  gap: 8px;
+  max-height: max(136px, calc(var(--reaction-picker-height, 100dvh) - 22px));
+}
+.reaction-choices {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 2px;
+  flex-shrink: 0;
 }
 .reaction-choices button {
-  min-width: 44px;
+  display: grid;
+  place-items: center;
   min-height: 44px;
-  padding: 5px;
+  padding: 2px;
+  border-radius: 4px;
+  font-family: var(--emoji-fonts);
+  font-size: 1.28571rem;
+}
+.reaction-more svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.reaction-more[aria-expanded="true"] svg {
+  rotate: 180deg;
+}
+.reaction-emoji-scroll {
+  flex: 0 1 176px;
+  min-height: 44px;
+  padding: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.reaction-emoji-scroll::-webkit-scrollbar {
+  display: none;
+}
+.reaction-emoji-scroll .emoji-grid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.reaction-emoji-scroll .emoji-grid button {
   border-radius: 4px;
   font-size: 1.28571rem;
 }
-:where(html:not([data-touch-input])) .reaction-choices button:hover {
+.reaction-picker-content button:focus-visible {
+  outline-offset: -2px;
+}
+:where(html:not([data-touch-input]))
+  :is(.reaction-choices, .reaction-emoji-scroll)
+  button:hover {
   background: var(--wash);
 }
 :is(.reaction-picker, .message-reaction-menu) form {
   display: flex;
+  flex-shrink: 0;
   gap: 6px;
 }
 :is(.reaction-picker, .message-reaction-menu) input {

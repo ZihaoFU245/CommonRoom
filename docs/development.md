@@ -378,7 +378,8 @@ reduced-motion preference.
 Browser Back and Forward follow the same navigation. The desktop sidebar gives
 keyboard and mouse users immediate composer focus after conversation selection.
 Touch users can hold a message to open its commands, reactions, and Copy
-message. Messages with interactive content also have a dedicated action button.
+message. The reaction picker offers five quick emoji and a chevron that expands
+a scrollable grid of smileys and people. The custom field accepts emoji or text.
 Tapping a conversation leaves the composer unfocused on hybrid devices.
 Use `focusControl` for scripted focus. It keeps text entry manual on narrow
 viewports and touch devices, including touch interactions on hybrids. The room
