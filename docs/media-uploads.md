@@ -205,7 +205,8 @@ access storage directly, without a persistent byte cache. Upload flows remain
 unchanged.
 
 Storage fetches omit chat credentials. Downloads use signed attachment
-disposition and, on secure pages, navigate through a UI-scoped
+disposition so the chat stays open when the browser saves the file. On secure
+pages, the current chat window requests the UI-scoped
 `media-download?file=...` worker route. Only top-level document navigations can
 use that route. Use `POST /api/media/resolve` for browser metadata and signed
 links. The direct `/file` endpoints authorize on the server. Signed URLs and leases are never persisted in preferences or

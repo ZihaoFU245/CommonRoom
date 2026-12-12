@@ -20,7 +20,6 @@ export function MediaDownload({
         onClick={(event) => {
           if (!file.url) event.preventDefault();
         }}
-        target="_blank"
         rel="noopener noreferrer"
         aria-disabled={!file.url}
         aria-busy={!file.url && !file.error}

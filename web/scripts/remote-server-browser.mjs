@@ -615,6 +615,39 @@ export async function runRemoteServer({
   async function wait(expression, label) {
     await until(() => evaluate(expression), label);
   }
+  async function downloadInPlace(selector, label) {
+    await command("Target.setDiscoverTargets", { discover: true });
+    const before = await evaluate("[location.href, performance.timeOrigin]");
+    const firstEvent = events.length;
+    await evaluate(
+      `document.querySelector(${JSON.stringify(selector)}).click()`,
+    );
+    await until(
+      () =>
+        events
+          .slice(firstEvent)
+          .some(
+            (event) =>
+              event.method === "Browser.downloadProgress" &&
+              event.params.state === "completed",
+          ),
+      label,
+    );
+    assert.deepEqual(
+      await evaluate("[location.href, performance.timeOrigin]"),
+      before,
+    );
+    assert.ok(
+      !events
+        .slice(firstEvent)
+        .some(
+          (event) =>
+            event.method === "Target.targetCreated" &&
+            event.params.targetInfo.type === "page",
+        ),
+      "download does not open a new browser tab",
+    );
+  }
   const flushClientMetrics = () =>
     evaluate(`(() => {
       Object.defineProperty(document, "hidden", { configurable: true, value: true });
@@ -1475,7 +1508,9 @@ export async function runRemoteServer({
   }
   // Without a saved account snapshot, HTTP paints the first message while
   // the socket is paused, then supplies a checkpoint for the handshake.
-  await evaluate(`new Promise((resolve, reject) => {
+  // Plain HTTP never stores the account snapshot.
+  if (!fixture.plainHttp)
+    await evaluate(`new Promise((resolve, reject) => {
     const scope = new URL(".", document.baseURI).href;
     const request = indexedDB.open("commonroom-offline", 1);
     request.onerror = () => reject(request.error);
@@ -1561,12 +1596,11 @@ export async function runRemoteServer({
   );
   if (fixture.plainHttp) {
     await runHttpDebug({
-      command,
       fixture,
-      events,
       evaluate,
       wait,
       pressEnter,
+      downloadInPlace,
     });
     return;
   }
@@ -1907,16 +1941,8 @@ export async function runRemoteServer({
         frame.upsert[0].text === "Browser remote message verified",
     ),
   );
-  await evaluate(
-    `document.querySelector('[aria-label="remote-note.txt"] a').click()`,
-  );
-  await until(
-    () =>
-      events.some(
-        (event) =>
-          event.method === "Browser.downloadProgress" &&
-          event.params.state === "completed",
-      ),
+  await downloadInPlace(
+    '[aria-label="remote-note.txt"] a',
     "remote download completion",
   );
   assert.deepEqual(
@@ -1936,18 +1962,8 @@ export async function runRemoteServer({
   );
   const readsAfterDownload = storageReads(),
     linksAfterDownload = signedLinks();
-  const completedDownloads = () =>
-    events.filter(
-      (event) =>
-        event.method === "Browser.downloadProgress" &&
-        event.params.state === "completed",
-    ).length;
-  const downloadsBefore = completedDownloads();
-  await evaluate(
-    `document.querySelector('[aria-label="remote-note.txt"] a').click()`,
-  );
-  await until(
-    () => completedDownloads() > downloadsBefore,
+  await downloadInPlace(
+    '[aria-label="remote-note.txt"] a',
     "cached native download completes",
   );
   assert.equal(
@@ -1984,6 +2000,29 @@ export async function runRemoteServer({
     linksAfterReload,
     "reload uses persistent canonical keys",
   );
+  await evaluate(
+    'document.querySelector(".conversation-info-trigger").click()',
+  );
+  await wait(
+    '[...document.querySelectorAll(".conversation-settings-row")].some(button => button.textContent.trim() === "Media and Docs")',
+    "room Media and Docs action",
+  );
+  await evaluate(
+    '[...document.querySelectorAll(".conversation-settings-row")].find(button => button.textContent.trim() === "Media and Docs").click()',
+  );
+  await wait(
+    '!!document.querySelector(".conversation-media-tabs")',
+    "room media tabs",
+  );
+  await evaluate(
+    '[...document.querySelectorAll(".conversation-media-tabs [role=tab]")].find(button => button.textContent.trim() === "Docs").click()',
+  );
+  const galleryDownload = 'a[aria-label="Download remote-note.txt"]';
+  await wait(
+    `!!document.querySelector(${JSON.stringify(galleryDownload)})`,
+    "cached Docs download",
+  );
+  await downloadInPlace(galleryDownload, "Docs gallery download");
   await evaluate('document.querySelector(".signout").click()');
   await wait('!!document.querySelector(".login-server-trigger")', "logout UI");
   assert.equal(
@@ -2037,7 +2076,13 @@ export async function runRemoteServer({
   );
 }
 
-async function runHttpDebug({ fixture, events, evaluate, wait, pressEnter }) {
+async function runHttpDebug({
+  fixture,
+  evaluate,
+  wait,
+  pressEnter,
+  downloadInPlace,
+}) {
   assert.equal(
     await evaluate("window.isSecureContext"),
     false,
@@ -2143,16 +2188,8 @@ async function runHttpDebug({ fixture, events, evaluate, wait, pressEnter }) {
     `document.querySelector('[aria-label="remote-note.txt"] a')?.origin === ${JSON.stringify(fixture.storageOrigin)}`,
     "HTTP direct download link",
   );
-  await evaluate(
-    `document.querySelector('[aria-label="remote-note.txt"] a').click()`,
-  );
-  await until(
-    () =>
-      events.some(
-        (event) =>
-          event.method === "Browser.downloadProgress" &&
-          event.params.state === "completed",
-      ),
+  await downloadInPlace(
+    '[aria-label="remote-note.txt"] a',
     "HTTP native download",
   );
   assert.deepEqual(

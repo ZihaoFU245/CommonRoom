@@ -223,7 +223,6 @@ export function AttachmentDownload({
           class="conversation-media-icon"
           aria-label={label}
           href={mediaDownloadUrl(href, document.baseURI)}
-          target="_blank"
           rel="noopener noreferrer"
         >
           <PickerIcon name="download" />
