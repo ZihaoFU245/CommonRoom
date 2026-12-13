@@ -45,7 +45,7 @@ pub fn run_invoke(args: InvokeArgs) -> Result<()> {
 /// directory is passed explicitly.
 pub fn run_invoke_path(args: InvokePathArgs) -> Result<()> {
     let mut path = std::path::absolute(&args.path).map_err(Error::Io)?;
-    let mut mountpoint = find_mountpoint(&path);
+    let mut mountpoint = mount::find_mountpoint(&path);
     // Keep room command links intact so their path conveys context. Resolve
     // aliases and parent components only when the original path needs it.
     if mountpoint.is_none()
@@ -54,7 +54,7 @@ pub fn run_invoke_path(args: InvokePathArgs) -> Result<()> {
             .any(|part| part == std::path::Component::ParentDir)
     {
         if let Ok(resolved) = path.canonicalize() {
-            mountpoint = find_mountpoint(&resolved);
+            mountpoint = mount::find_mountpoint(&resolved);
             path = resolved;
         } else if path
             .components()
@@ -195,32 +195,7 @@ fn parse_invocation(mountpoint: &Path, path: &Path) -> Result<PathInvocation> {
     })
 }
 
-fn find_mountpoint(path: &Path) -> Option<PathBuf> {
-    let mut best: Option<(usize, PathBuf)> = None;
-    let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
-    for line in text.lines() {
-        let Some((left, right)) = line.split_once(" - ") else {
-            continue;
-        };
-        let fields: Vec<&str> = left.split_whitespace().collect();
-        let Some(mountpoint) = fields.get(4) else {
-            continue;
-        };
-        let fstype = right.split_whitespace().next().unwrap_or_default();
-        if fstype != "fuse.chatfs" {
-            continue;
-        }
-        let mountpoint = PathBuf::from(decode_mountinfo(mountpoint));
-        if path.starts_with(&mountpoint) {
-            let length = mountpoint.components().count();
-            if best.as_ref().is_none_or(|(best, _)| length > *best) {
-                best = Some((length, mountpoint));
-            }
-        }
-    }
-    best.map(|(_, path)| path)
-}
-
+#[cfg(any(target_os = "linux", test))]
 fn decode_mountinfo(value: &str) -> String {
     value
         .replace("\\040", " ")

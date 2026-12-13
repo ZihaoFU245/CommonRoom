@@ -130,7 +130,11 @@ fn read_file(path: &Path) -> Result<String> {
 
 fn read_fd(fd: i32) -> Result<String> {
     // Open a separate handle before closing the inherited descriptor.
-    let file = std::fs::File::open(format!("/proc/self/fd/{fd}"))
+    #[cfg(target_os = "linux")]
+    let directory = "/proc/self/fd";
+    #[cfg(target_os = "macos")]
+    let directory = "/dev/fd";
+    let file = std::fs::File::open(format!("{directory}/{fd}"))
         .map_err(|error| Error::invalid(format!("cannot open token descriptor {fd}: {error}")))?;
     nix::unistd::close(fd)
         .map_err(|error| Error::invalid(format!("cannot close token descriptor {fd}: {error}")))?;

@@ -6,6 +6,9 @@
 //! daemon, so filesystem paths stay the agent-facing interface while all
 //! network and permission logic lives in one place.
 
+#[cfg(target_os = "macos")]
+extern crate fuser_macos as fuser;
+
 pub mod api;
 pub mod backend;
 pub mod cli;

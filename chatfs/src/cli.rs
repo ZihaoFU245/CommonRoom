@@ -79,7 +79,7 @@ pub struct InvokeArgs {
 
 #[derive(Debug, clap::Args)]
 pub struct InvokePathArgs {
-    /// Runtime directory; normally found from the mount's `/proc` entry.
+    /// Runtime directory, normally discovered from the mounted filesystem.
     #[arg(long)]
     pub runtime_dir: Option<PathBuf>,
     /// Path of the mounted action or chatctl executable.

@@ -14,7 +14,6 @@ path = "src/main.rs"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 time = { version = "0.3", features = ["formatting", "macros", "local-offset"] }
-fuser = { version = "0.19", default-features = false }
 futures-util = "0.3"
 libc = "0.2"
 nix = { version = "0.31", features = ["fs", "user"] }
@@ -29,6 +28,14 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+fuser = { version = "0.19", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# This revision supports macFUSE 5.5's FSKit API. The released 0.19 uses an
+# older mount entry point that macFUSE 5.3 and later no longer implement.
+fuser_macos = { package = "fuser", git = "https://github.com/cberner/fuser.git", rev = "0901b294811eb76529e3fff16570c1bdf4efa489", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

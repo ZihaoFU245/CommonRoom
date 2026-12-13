@@ -1,17 +1,16 @@
 # Build a bot with ChatFS
 
-ChatFS mounts CommonRoom as a Linux filesystem. A shell-based bot can inspect
-messages, download attachments, and invoke launchers to send, reply, react,
-edit, or delete. Start here if your bot runs on a Linux host with FUSE. Use the
-[Bot API](bots.md) or [reference worker](agent-development.md) if the runtime
-cannot mount FUSE or the bot needs to manage HTTP requests and WebSocket events
-directly.
+ChatFS mounts CommonRoom as a filesystem on Linux and macOS. A shell-based bot
+can inspect messages, download attachments, and invoke launchers to send,
+reply, react, edit, or delete. Use the [Bot API](bots.md) or
+[reference worker](agent-development.md) if the runtime cannot mount FUSE or
+the bot needs to manage HTTP requests and WebSocket events directly.
 
 ## Install dependencies
 
-The runtime needs Linux with an accessible `/dev/fuse` device and
-`fusermount3` on `PATH`. To build from source, also install Rust 1.94 or later,
-a C toolchain with a linker, and Make.
+To build from source, install Rust 1.94 or later, a C toolchain with a linker,
+and Make. On Linux, ChatFS needs an accessible `/dev/fuse` device and
+`fusermount3` on `PATH`.
 
 | Distribution | Install FUSE and build tools |
 | --- | --- |
@@ -19,17 +18,20 @@ a C toolchain with a linker, and Make.
 | Fedora | `sudo dnf install fuse3 gcc make` |
 | Arch Linux | `sudo pacman -S fuse3 base-devel` |
 
+On macOS 27 or later, install [macFUSE](https://macfuse.github.io/) 5.5 or
+later and enable its FSKit file system extension in System Settings → General
+→ Login Items & Extensions → File System Extensions. Install the Xcode
+Command Line Tools to build. Linux builds use `fuser`'s native Rust mount
+implementation and need no system libfuse development headers.
+
 Install Rust with [rustup](https://rustup.rs/) or use a distribution toolchain
-that meets the minimum version. ChatFS uses `fuser` with its system-libfuse
-features disabled, so it needs no libfuse development headers.
+that meets the minimum version.
 
 From the CommonRoom checkout:
 
 ```sh
 cd chatfs
 make release
-test -c /dev/fuse
-command -v fusermount3
 ```
 
 The binary is `chatfs/target/release/chatfsd` relative to the repository root.
@@ -54,13 +56,15 @@ read -rsp 'ChatFS issuer token: ' COMMONROOM_ISSUER_TOKEN
 printf '\n'
 export COMMONROOM_ISSUER_TOKEN
 export COMMONROOM_SERVER=https://chat.example/chat/
-mountpoint="$HOME/.local/mnt/commonroom"
-mkdir -p "$mountpoint"
+mount_root="$HOME/.chatfs-mounts"
+mkdir -p -m 700 "$mount_root"
+mountpoint="$mount_root/commonroom"
 target/release/chatfsd mount "$mountpoint"
 ```
 
-The daemon runs in the foreground. Stop it with Ctrl+C or unmount with
-`fusermount3 -u "$HOME/.local/mnt/commonroom"` from another shell. Append
+The daemon runs in the foreground. Stop it with Ctrl+C or unmount from another
+shell using `fusermount3 -u "$mountpoint"` on Linux or `umount "$mountpoint"`
+on macOS, with `mountpoint` set to the mounted path. Append
 `,ro` to the mount path if the bot only needs to read. A pre-issued worker
 can use `COMMONROOM_WORKER_TOKEN` instead of minting a worker on each mount. The [mount reference](../chatfs/README.md#mount)
 covers token files and file descriptors, multiple instances, and worker
@@ -73,7 +77,7 @@ when issuing a credential yourself.
 From a second terminal:
 
 ```sh
-cd "$HOME/.local/mnt/commonroom"
+cd "$HOME/.chatfs-mounts/commonroom"
 cat lobby/recent
 cat server/status
 ```

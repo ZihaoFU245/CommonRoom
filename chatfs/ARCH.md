@@ -89,10 +89,13 @@ Help and execution contact the server in the selected scope.
 | Symlinks | `0777`. Access to the target is subject to its own permissions. |
 | Runtime sockets | `0600` in a `0700` directory under `XDG_RUNTIME_DIR` or the system temporary directory. `control.sock` handles commands and `events.sock` streams notifications. |
 
-The default FUSE access policy admits the mount owner. `allow_root` and
-`allow_other` change the kernel policy. The daemon's private sockets still
-require access as the local mount owner. The `ro` option preserves action
-discovery and rejects writes and mutating actions with a read-only error.
+The default FUSE access policy on Linux admits the mount owner. `allow_root`
+and `allow_other` broaden access. On macOS, `fuser` filters FSKit requests from
+users other than the owner and root by default. Keep an owner-only mount under
+a private parent directory to protect filesystem data that FSKit caches. The
+daemon's private sockets require access as the local mount owner. The `ro`
+option preserves action discovery and rejects writes and mutating actions with
+a read-only error.
 
 The daemon keeps the room index from authenticated snapshots and loads
 history and attachments on demand. WebSocket frames update the projection

@@ -1,6 +1,6 @@
 # ChatFS
 
-ChatFS exposes CommonRoom as a Linux filesystem for agents and shell users.
+ChatFS exposes CommonRoom as a filesystem on Linux and macOS for agents and shell users.
 A mount currently authenticates as a bot account. The daemon keeps the
 authenticated session and caches. Mounted commands forward requests to it
 over a private Unix socket.
@@ -8,11 +8,18 @@ over a private Unix socket.
 ## Requirements
 
 - Linux with `/dev/fuse` and `fusermount3`.
+- macOS 27 or later with [macFUSE](https://macfuse.github.io/) 5.5 or later.
+  Enable the macFUSE file system extension in System Settings → General →
+  Login Items & Extensions → File System Extensions.
+  If macFUSE is missing from the list, see the
+  [LaunchServices registration fix](https://github.com/macfuse/macfuse/wiki/Troubleshooting#fskit-file-system-extensions-become-unavailable-after-repeated-mounts).
 - Rust 1.94 or newer to build.
 - A CommonRoom issuer token or scoped worker token. A worker needs `read`
   and the operations it will use. Workers expire within 24 hours.
 
 ## Build
+
+On macOS, install the Xcode Command Line Tools to build.
 
 ```sh
 cd chatfs
@@ -20,8 +27,9 @@ make build          # target/debug/chatfsd
 make check          # fmt, clippy, unit tests
 ```
 
-`fuser` 0.19 is pulled from crates.io with default features disabled; ChatFS
-does not link against system libfuse (`fusermount3` is only used for mounting).
+Linux uses the released `fuser` 0.19 with its native Rust mount implementation.
+The macOS build pins an upstream `fuser` revision that loads macFUSE's FSKit
+framework at runtime. Both use the same Cargo lockfile.
 
 ## Mount
 
@@ -34,7 +42,10 @@ existing room, and `/bot token new helper chatfs-issuer` prints an issuer token.
 From `chatfs/`, set `COMMONROOM_ISSUER_TOKEN` to that token and run:
 
 ```sh
-target/debug/chatfsd mount /tmp/chatfs
+mount_root="$HOME/.chatfs-mounts"
+mkdir -p -m 700 "$mount_root"
+mountpoint="$mount_root/commonroom"
+target/debug/chatfsd mount "$mountpoint"
 ```
 
 For a pre-issued worker, set `COMMONROOM_WORKER_TOKEN` instead. Use
@@ -68,7 +79,7 @@ With a server that supports bulk worker revocation, a supervisor that owns
 all workers for a bot can clear them at startup using its issuer credential:
 
 ```sh
-target/debug/chatfsd mount /tmp/chatfs --clear-workers
+target/debug/chatfsd mount "$mountpoint" --clear-workers
 ```
 
 This revokes every existing worker for that bot, including workers used by
@@ -80,20 +91,28 @@ See [Bot credentials](../docs/bots.md#identity-and-provisioning).
 For a remote deployment, pass `--server https://chat.example/chat/` or set
 `COMMONROOM_SERVER`. The path prefix applies to HTTP and WebSocket requests.
 The full mount spec is `[SERVER=][INSTANCE:]MOUNTPOINT[,options]`. For example,
-`work:/tmp/chatfs,ro` selects instance `work` and mounts read-only.
+`"work:$mountpoint,ro"` selects instance `work` and mounts read-only.
 Use a distinct instance for independent mounts on the same host.
 
 The daemon validates the credential and receives an initial WebSocket
 snapshot before opening the FUSE session. It stays in the foreground. Stop
-it with Ctrl-C or SIGTERM, or run `fusermount3 -u /tmp/chatfs` from another
-shell.
+it with Ctrl-C or SIGTERM. From another shell, set `mountpoint` to the mounted
+path and run `fusermount3 -u "$mountpoint"` on Linux or `umount "$mountpoint"`
+on macOS.
+
+On macOS, run ChatFS as the logged-in user. For an owner-only mount, use a
+mountpoint under a private parent directory such as one created with
+`mkdir -m 700 "$HOME/.chatfs-mounts"`. FSKit can answer cached requests before
+the daemon sees them. If a daemon crash leaves a stale FSKit volume, run
+`umount` on the mountpoint before restarting ChatFS. The `stale=ok` mount
+option automatically detaches disconnected ChatFS mounts on Linux.
 
 See [ARCH.md](ARCH.md) for the mounted tree and permissions.
 
 ## Examples
 
 ```sh
-cd /tmp/chatfs
+cd "$HOME/.chatfs-mounts/commonroom"
 ls
 cat README.md
 cat server/status
@@ -154,7 +173,7 @@ elevation. Run `sudo --help` to see which commands it can wrap.
 
 Mounted commands accept `--help` or `-h`. When calling through `chatfsd invoke`
 directly, put command flags after the separator, as in
-`chatfsd invoke /tmp/chatfs/lobby/read -- --help`.
+`chatfsd invoke "$HOME/.chatfs-mounts/commonroom/lobby/read" -- --help`.
 
 ### Editing a message
 
@@ -204,9 +223,10 @@ A worker can connect to `events.sock` and poll the connected file descriptor:
 
 ```sh
 python3 - <<'PY'
+import os
 import socket
 s = socket.socket(socket.AF_UNIX)
-s.connect('/tmp/chatfs/events.sock')
+s.connect(os.path.expanduser('~/.chatfs-mounts/commonroom/events.sock'))
 print(s.recv(65536).decode(), end='')
 PY
 ```
@@ -250,5 +270,5 @@ make release
 ```
 
 Unit tests cover path escaping, CLI parsing, settings validation, invocation
-parsing, and directory entries. Runtime FUSE tests require `/dev/fuse` and
-`fusermount3`.
+parsing, and directory entries. Mount smoke tests require the platform FUSE
+runtime listed above.
