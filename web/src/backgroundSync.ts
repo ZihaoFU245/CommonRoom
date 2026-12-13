@@ -27,6 +27,7 @@ interface SyncReport {
 export async function syncOnWake(
   scope: string,
   source?: { session: string; view: string } | "reconnect",
+  resumeMedia?: (server: string, session: string) => Promise<void>,
 ) {
   const started = performance.now();
   const push = typeof source === "object" ? source : undefined;
@@ -38,7 +39,7 @@ export async function syncOnWake(
     const settings = await readBackgroundPreferences(scope);
     const [replay] = await Promise.allSettled([
       settings.messages && (!push || settings.push)
-        ? syncMessages(scope, push, source === "reconnect", report)
+        ? syncMessages(scope, push, source === "reconnect", report, resumeMedia)
         : undefined,
       (async () => {
         if (push) report.build = "skipped: push wake";
@@ -67,6 +68,7 @@ async function syncMessages(
   push: { session: string; view: string } | undefined,
   reconnect: boolean,
   report: SyncReport,
+  resumeMedia?: (server: string, session: string) => Promise<void>,
 ) {
   const claim = await claimBackgroundReplay(
     scope,
@@ -146,6 +148,9 @@ async function syncMessages(
     throw error;
   } finally {
     deadline.dispose();
+    // Never let an optional cache fill turn a committed replay into a failure.
+    if (resumeMedia && ["applied", "no changes"].includes(report.messages))
+      await resumeMedia(claim.server, claim.sessionId).catch(() => {});
   }
 }
 

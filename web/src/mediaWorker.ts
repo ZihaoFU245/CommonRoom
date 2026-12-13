@@ -19,11 +19,13 @@ import {
   deviceStorage,
   forgetOfflineMedia,
   savePushOutcome,
+  pushMediaServer,
 } from "./api/offlineAccount.ts";
 import {
   isPushPayload,
   notificationTagPrefix,
 } from "./features/preferences/pushPayload.ts";
+import { pushImage } from "./features/preferences/pushImage.ts";
 import { periodicTag, retryTag, syncOnWake } from "./backgroundSync.ts";
 // Keep the worker isolated from Window globals and application bootstrap.
 interface Lifetime {
@@ -99,24 +101,53 @@ self.addEventListener("push", (event) => {
     /^[a-f0-9]{64}$/u.test(payload.metrics_session)
       ? payload.metrics_session
       : undefined;
-  const notification = self.registration.showNotification(
-    payload?.title || "CommonRoom",
-    {
-      body: payload?.body || "New message",
-      tag: notificationTagPrefix + (payload?.id ?? ""),
-      ...(payload && { data: { id: payload.id, view: payload.view } }),
-    },
-  );
-  event.waitUntil(notification);
-  if (
+  const session =
     payload &&
     "sync_session" in payload &&
     typeof payload.sync_session === "string" &&
     /^[a-f0-9]{64}$/u.test(payload.sync_session)
-  ) {
+      ? payload.sync_session
+      : undefined;
+  const notification = (async () => {
+    const title = payload?.title || "CommonRoom";
+    const options = {
+      body: payload?.body || "New message",
+      tag: notificationTagPrefix + (payload?.id ?? ""),
+      ...(payload && { data: { id: payload.id, view: payload.view } }),
+    };
+    if (
+      payload &&
+      session &&
+      "media_id" in payload &&
+      typeof Notification !== "undefined" &&
+      "image" in Notification.prototype
+    ) {
+      const image = await pushImage(
+        payload.media_id,
+        async () => {
+          const server = await pushMediaServer(installScope, session);
+          if (server) await refreshMediaPolicy();
+          return server;
+        },
+        media,
+        (work) => event.waitUntil(work),
+      );
+      if (image) {
+        try {
+          const richOptions = { ...options, image };
+          return await self.registration.showNotification(title, richOptions);
+        } catch {
+          // A platform can reject the image while accepting plain text.
+        }
+      }
+    }
+    return self.registration.showNotification(title, options);
+  })();
+  event.waitUntil(notification);
+  if (payload && session) {
     event.waitUntil(
       runBackground({
-        session: payload.sync_session,
+        session,
         view: payload.view,
       }).catch(() => {}),
     );
@@ -134,7 +165,15 @@ self.addEventListener("push", (event) => {
 });
 
 async function runBackground(source?: Parameters<typeof syncOnWake>[1]) {
-  const ended = await syncOnWake(self.registration.scope, source);
+  const ended = await syncOnWake(
+    self.registration.scope,
+    source,
+    async (server, session) => {
+      await refreshMediaPolicy();
+      if ((await pushMediaServer(installScope, session)) === server)
+        await media.resumePending(server);
+    },
+  );
   if (ended) {
     const windows = await self.clients.matchAll({ type: "window" });
     for (const client of windows) client.postMessage(ended);
@@ -443,6 +482,15 @@ self.addEventListener("fetch", (event) => {
   const url = mediaRequestUrl(event.request, self.registration.scope);
   if (url) {
     const metrics = metricClients.get(event.clientId);
+    // A streamed range can finish after respondWith has settled.
+    let responding = true;
+    const activity = (
+      kind: "mediaHits" | "mediaMisses" | "mediaAuthRefreshes",
+    ) => {
+      const work = cacheActivity(installScope, kind);
+      if (responding) event.waitUntil(work);
+      else void work.catch(() => {});
+    };
     const pdf = url.searchParams.get("preview") === "pdf";
     if (pdf) url.search = "";
     const response = (async () => {
@@ -457,15 +505,16 @@ self.addEventListener("fetch", (event) => {
         (observed, started) => {
           if (metrics && metrics.base === mediaFileUrl(url.href)?.base)
             metrics.observe(observed, started);
-          if (observed === metric.mediaBytesReused)
-            event.waitUntil(cacheActivity(installScope, "mediaHits"));
+          if (observed === metric.mediaBytesReused) activity("mediaHits");
           else if (observed === metric.mediaBytesFetched)
-            event.waitUntil(cacheActivity(installScope, "mediaMisses"));
+            activity("mediaMisses");
           else if (observed === metric.mediaLeaseResolved)
-            event.waitUntil(cacheActivity(installScope, "mediaAuthRefreshes"));
+            activity("mediaAuthRefreshes");
         },
       );
-    })();
+    })().finally(() => {
+      responding = false;
+    });
     event.respondWith(pdf ? response.then(inlinePdf) : response);
   } else {
     const response = shell.respond(event.request, (work) =>

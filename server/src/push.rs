@@ -129,6 +129,7 @@ pub(crate) struct Event {
     pub(crate) author_name: String,
     pub(crate) reply_author: Option<String>,
     pub(crate) text: String,
+    pub(crate) rendered: std::sync::OnceLock<Preview>,
     pub(crate) media: std::sync::OnceLock<bool>,
     pub(crate) sequence: u64,
     pub(crate) mentions: BTreeSet<String>,
@@ -142,14 +143,125 @@ impl Event {
         self.queued.elapsed() >= TTL
     }
 
-    pub(crate) fn preview(&self) -> String {
-        let mut text = self.text.trim().chars();
-        let mut preview: String = text.by_ref().take(200).collect();
-        if text.next().is_some() {
-            preview.push('…');
-        }
-        preview
+    pub(crate) fn preview(&self) -> &str {
+        &self
+            .rendered
+            .get_or_init(|| render_preview(&self.text))
+            .body
     }
+}
+
+pub(crate) struct Preview {
+    body: String,
+    media_id: Option<uuid::Uuid>,
+}
+
+fn image_id(target: &str) -> Option<uuid::Uuid> {
+    let path = target.split(['?', '#']).next()?;
+    let (base, file) = path.rsplit_once("/api/media/")?;
+    if !base.split('/').all(|segment| {
+        segment
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    }) || (!base.is_empty() && !base.starts_with('/'))
+        || target.starts_with("//")
+    {
+        return None;
+    }
+    let id = file.strip_suffix("/file")?;
+    let parsed = uuid::Uuid::parse_str(id).ok()?;
+    (parsed.to_string() == id).then_some(parsed)
+}
+
+const PREVIEW_CHARS: usize = 200;
+fn render_preview(source: &str) -> Preview {
+    let mut media_id = None;
+    use pulldown_cmark::{Event as Markdown, Options, Parser, Tag, TagEnd};
+
+    // Notification bodies are plain text on every platform, so render the
+    // message down to readable prose instead of showing Markdown syntax.
+    let mut text = String::new();
+    for event in Parser::new_ext(
+        source,
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
+    ) {
+        match event {
+            Markdown::Text(value) | Markdown::Code(value) => text.push_str(&value),
+            Markdown::SoftBreak => text.push(' '),
+            Markdown::HardBreak => text.push('\n'),
+            Markdown::Start(Tag::Image { dest_url, .. }) => {
+                if media_id.is_none() {
+                    media_id = image_id(&dest_url);
+                }
+                push_space(&mut text);
+                text.push('📷');
+                text.push(' ');
+            }
+            Markdown::Start(Tag::Item) => {
+                push_space(&mut text);
+                text.push('•');
+                text.push(' ');
+            }
+            Markdown::Start(Tag::TableCell) => {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push_str(" · ");
+                }
+            }
+            Markdown::Start(Tag::Paragraph)
+            | Markdown::End(TagEnd::Paragraph)
+            | Markdown::Start(Tag::Heading { .. })
+            | Markdown::End(TagEnd::Heading(_))
+            | Markdown::Start(Tag::CodeBlock(_))
+            | Markdown::End(TagEnd::CodeBlock) => push_space(&mut text),
+            Markdown::Rule => push_space(&mut text),
+            _ => {}
+        }
+    }
+    Preview {
+        body: truncate_preview(&text),
+        media_id,
+    }
+}
+
+/// Keep one separating space between Markdown blocks.
+fn push_space(text: &mut String) {
+    if !text.is_empty() && !text.ends_with([' ', '\n']) {
+        text.push(' ');
+    }
+}
+
+/// Collapse whitespace and cut to the preview length without splitting a
+/// character.
+fn truncate_preview(text: &str) -> String {
+    let mut collapsed = String::with_capacity(text.len());
+    let mut space = false;
+    let mut newline = false;
+    for character in text.chars() {
+        match character {
+            '\n' => {
+                space = false;
+                if !newline && !collapsed.is_empty() {
+                    collapsed.push('\n');
+                    newline = true;
+                }
+            }
+            _ if character.is_whitespace() => space = true,
+            _ => {
+                if space && !collapsed.is_empty() && !collapsed.ends_with(['\n', ' ']) {
+                    collapsed.push(' ');
+                }
+                space = false;
+                newline = false;
+                collapsed.push(character);
+            }
+        }
+    }
+    let trimmed = collapsed.trim();
+    let mut preview: String = trimmed.chars().take(PREVIEW_CHARS).collect();
+    if trimmed.chars().nth(PREVIEW_CHARS).is_some() {
+        preview.push('…');
+    }
+    preview
 }
 
 #[derive(Clone)]
@@ -406,13 +518,17 @@ impl Sender {
         } else {
             format!("{} · #{view}", event.author_name)
         };
-        let body = event.preview();
+        let preview = event.rendered.get_or_init(|| render_preview(&event.text));
+        let body = preview.body.as_str();
         let mut payload = serde_json::json!({
             "id": event.id,
             "view": view,
             "title": title,
             "body": body,
         });
+        if let Some(id) = preview.media_id {
+            payload["media_id"] = id.to_string().into();
+        }
         if let Some((session, collect_metrics)) = push_session {
             payload["sync_session"] = session.into();
             if collect_metrics {
@@ -727,6 +843,7 @@ mod tests {
             author_name: "author".into(),
             reply_author: None,
             text: format!("Hello there! {}", "🦀".repeat(250)),
+            rendered: Default::default(),
             media: Default::default(),
             sequence: 1,
             mentions: BTreeSet::new(),
@@ -765,6 +882,12 @@ mod tests {
         subscription.scope = Some("https://chat.example/commonroom/".parse().unwrap());
         assert!(subscription.valid_scope(Some("https://chat.example")));
         assert!(!subscription.valid_scope(Some("https://other.example")));
+        let media_id = "2b0f3c1a-1234-4abc-9def-0123456789ab";
+        let event = Event {
+            text: format!("**Hi** ![wave](/commonroom/api/media/{media_id}/file)"),
+            rendered: Default::default(),
+            ..event
+        };
         let same = sender
             .request(
                 subscription.builder().unwrap().1,
@@ -779,6 +902,9 @@ mod tests {
             &web_push_native::decrypt(same.into_body(), &private, &Auth::from(ua_auth)).unwrap(),
         )
         .unwrap();
+        assert_eq!(payload["media_id"], media_id);
+        assert_eq!(payload["body"], "Hi 📷 wave");
+        assert_eq!(payload["notification"]["body"], payload["body"]);
         assert_eq!(payload["web_push"], 8030);
         assert_eq!(payload["metrics_session"], "browser-session");
         assert_eq!(payload["sync_session"], "browser-session");
@@ -798,5 +924,46 @@ mod tests {
             )
             .unwrap();
         assert_ne!(other.headers()[header::AUTHORIZATION], auth);
+    }
+    #[test]
+    fn preview_renders_markdown_as_plain_text() {
+        let text = "**build failed** ![log](/chat/api/media/2b0f3c1a-1234-4abc-9def-0123456789ab/file) see [CI](https://ci.test)";
+        let preview = render_preview(text).body;
+        assert!(preview.contains("build failed"), "{preview}");
+        assert!(preview.contains("📷 log"), "{preview}");
+        assert!(preview.contains("see CI"), "{preview}");
+        assert!(!preview.contains("**"), "{preview}");
+        assert!(!preview.contains("!["), "{preview}");
+        assert!(!preview.contains("]("), "{preview}");
+    }
+
+    #[test]
+    fn preview_flattens_blocks_and_truncates() {
+        assert_eq!(
+            render_preview("# Title\n\n- one\n- two").body,
+            "Title • one • two"
+        );
+        let long = "🦀".repeat(300);
+        let preview = render_preview(&long).body;
+        assert_eq!(preview.chars().count(), PREVIEW_CHARS + 1);
+        assert!(preview.ends_with('…'));
+    }
+
+    #[test]
+    fn preview_uses_only_parsed_local_images() {
+        let id = "2b0f3c1a-1234-4abc-9def-0123456789ab";
+        let path = format!("/chat/api/media/{id}/file");
+        for message in [
+            format!("`![a]({path})`"),
+            format!("[a]({path})"),
+            format!("![a](https://other.test{path})"),
+            format!("![a](//other{path})"),
+            format!("![a]({path}/extra)"),
+        ] {
+            assert!(render_preview(&message).media_id.is_none(), "{message}");
+        }
+        let preview = render_preview(&format!("![happy][1]\n\n[1]: {path}?v=2"));
+        assert_eq!(preview.media_id.unwrap().to_string(), id);
+        assert_eq!(preview.body, "📷 happy");
     }
 }

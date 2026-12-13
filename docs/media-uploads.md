@@ -182,17 +182,32 @@ remounts; they do not independently authorize byte reads. The read-lease cache
 holds at most 256 entries and pending items, keyed by API deployment and object
 kind/ID, and starts empty when the worker restarts.
 
-The worker persists immutable bytes under stable application media URLs. Full
-cached objects serve byte ranges locally; partial playback responses stream
-without filling the cache. At most 128 entries/256 MiB are retained. Larger
-responses stream normally, and browser eviction can require another download.
-Unavailable Cache Storage falls back to an authorized network download; it never
-bypasses live authorization or grants offline access. Explicit retries replace
-possibly corrupt cached bytes once per retry token. At most
-four whole-object fills, reserving up to 256 MiB, survive row cancellation with
-a two-minute deadline starting at cancellation. Active downloads may take
-longer. Range requests do not wait for pending whole-object fills. Stable cache
-names survive releases; incompatible records are discarded without migrations.
+The worker caches immutable files by canonical application URL. Files up to
+256 KiB use one whole-file fill, even for playback probes. Existing whole
+objects still serve ranges locally. For larger files the worker uses aligned
+S3 GET ranges, 256 KiB per part through 2 MiB and 2 MiB per part above that.
+A seek may fetch bytes on either side of the requested interval. Each part
+has a two-minute transfer deadline. Only complete 206 responses with the
+expected byte count and matching Content-Range when exposed are retained.
+The cache key includes the immutable file ID, size and offset. Signed URLs
+are never persisted. Concurrent readers share a fill, including across worker
+versions where Web Locks are available. Playback and full reads stream parts
+in order without storing a second assembled copy.
+
+Push previews use the same parts. After a successful opt-in message sync
+(including an unchanged replay), the worker can fill up to 2 MiB from one
+incomplete file on the active server, starting at its first gap. It requires
+the first part to be present and the file to fit the device budget. Background
+sync does not start downloading unrelated files. Browser scheduling and
+termination can interrupt progress. The next authorized read requests only
+missing parts. A retry preserves incomplete sets and can repair a complete
+file that failed to render.
+
+Parts and full files share the device budget (at most 256 MiB) and normal
+eviction, usage reporting and clearing. Eviction, quota failures, loss of a
+part in flight or an explicit repair can require another transfer. Without
+Cache Storage the worker falls back to authorized network reads. Up to four
+whole-file cache fills can outlive cancellation for two minutes.
 Clear site data to erase local copies. Bytes contain no credentials; an expired
 or invalidated lease never gains an offline authorization fallback.
 

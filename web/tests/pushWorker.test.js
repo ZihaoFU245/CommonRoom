@@ -47,6 +47,31 @@ test("the worker displays a push and opens the scoped chat with no clients", asy
       },
     },
   ]);
+  install(
+    "Notification",
+    class {
+      get image() {
+        return "";
+      }
+    },
+  );
+  await run("push", {
+    data: {
+      json: () => ({
+        id: "m-1",
+        view,
+        title: "Bob",
+        body: "Hello",
+        sync_session: "a".repeat(64),
+        media_id: "../bad",
+      }),
+    },
+  });
+  assert.deepEqual(
+    shown[1],
+    shown[0],
+    "invalid image preserves text and click data",
+  );
   let closed = false;
   await run("notificationclick", {
     notification: {

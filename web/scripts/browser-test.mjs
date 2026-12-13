@@ -18,6 +18,7 @@ const mobile = process.argv.includes("--mobile");
 const args = process.argv.slice(2).filter((arg) => arg !== "--mobile");
 const remote = args[0] === "--remote-server";
 const pushWorker = args[0] === "--push-worker";
+const pushImages = pushWorker && !args.includes("--text-only");
 const pushProbe = pushWorker || args[0] === "--push-settings";
 const offlinePwa = args.includes("--offline-pwa");
 const olderServer = args.includes("--older-server");
@@ -49,6 +50,16 @@ let server, browser, socket, fixture;
 let publishUpdate;
 const events = [];
 const pushSyncRequests = [];
+const pushMediaId = "d5cd8a44-d8b7-4c63-91fe-3cc63f106178";
+const pushPath = `/push-chat/api/media/${pushMediaId}/file`;
+const pushPng = Buffer.concat([
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  ),
+  Buffer.alloc(256 * 1024),
+]);
+let pushBytes = 0;
 const pending = new Map();
 let serial = 0;
 try {
@@ -114,6 +125,57 @@ try {
                 name: "push-probe",
                 configureServer(probeServer) {
                   probeServer.middlewares.use((request, response, next) => {
+                    if (request.url === "/push-chat/api/media/resolve") {
+                      request.resume();
+                      response.setHeader("Content-Type", "application/json");
+                      response.end(
+                        JSON.stringify({
+                          items: [
+                            {
+                              kind: "media",
+                              id: pushMediaId,
+                              status: 200,
+                              lease_seconds: 900,
+                              info: {
+                                media_id: pushMediaId,
+                                path: pushPath,
+                                size: pushPng.length,
+                                content_type: "image/png",
+                                filename: "sticker.png",
+                                expires: null,
+                                expired: false,
+                              },
+                              link: {
+                                url: `http://${request.headers.host}${pushPath}`,
+                                expires_in: 60,
+                              },
+                            },
+                          ],
+                        }),
+                      );
+                      return;
+                    }
+                    if (request.url === pushPath) {
+                      const match = /^bytes=(\d+)-(\d+)$/u.exec(
+                        request.headers.range ?? "",
+                      );
+                      if (!match) {
+                        response.writeHead(416).end();
+                        return;
+                      }
+                      const start = Number(match[1]);
+                      const end = Number(match[2]);
+                      const bytes = pushPng.subarray(start, end + 1);
+                      pushBytes += bytes.length;
+                      response
+                        .writeHead(206, {
+                          "Content-Type": "image/png",
+                          "Cache-Control": "no-store",
+                          "Content-Range": `bytes ${start}-${end}/${pushPng.length}`,
+                        })
+                        .end(bytes);
+                      return;
+                    }
                     if (
                       request.method === "POST" &&
                       request.url === "/push-chat/api/sync"
@@ -172,7 +234,16 @@ try {
       "--no-default-browser-check",
       // Disabling background networking also blocks CDP push delivery.
       ...(pushWorker
-        ? ["--disable-features=NativeNotifications"]
+        ? [
+            "--disable-features=NativeNotifications",
+            ...(pushWorker
+              ? [
+                  pushImages
+                    ? "--enable-blink-features=NotificationContentImage"
+                    : "--disable-blink-features=NotificationContentImage",
+                ]
+              : []),
+          ]
         : ["--disable-background-networking"]),
       ...(remote
         ? [
@@ -409,7 +480,7 @@ try {
         `
         import("/src/api/offlineAccount.ts").then(({ beginOfflineAccount }) =>
           beginOfflineAccount(${JSON.stringify(scope)},
-            { account_access: { id: "bob" }, policy_revision: 0, resume: "9d665057-8858-42c6-87f2-4cabc414edff" },
+            { kind:"snapshot",username:"bob", admin:false, groups:[],permissions:[],commands:[],private_access:{},private_permissions:[],private_commands:[],users:[],online:[],rooms:[],direct:[],private_peers:[],available_rooms:[],unread:{},account_access: { id: "bob",permissions:[],commands:[] }, policy_revision: 0, resume: "9d665057-8858-42c6-87f2-4cabc414edff" },
             Date.now() + 60000, ${JSON.stringify(metricsSession)})
         )
       `,
@@ -447,6 +518,7 @@ try {
           registrationId,
           data: JSON.stringify({
             id: "closed-tab",
+            media_id: pushMediaId,
             view: "@direct:bob",
             title: "bob",
             body: "Hello from the closed-tab test!",
@@ -477,6 +549,11 @@ try {
       assert.equal(notificationFields.Title, "bob");
       assert.equal(notificationFields.Body, "Hello from the closed-tab test!");
       await completedPush(firstPush);
+      assert.equal(
+        pushBytes,
+        pushImages ? pushPng.length : 0,
+        "only image-capable workers fetch the sticker",
+      );
       assert.equal(pushSyncRequests.length, 0, "push sync is off by default");
       const reopened = await command("Target.createTarget", { url: scope });
       try {
@@ -488,6 +565,40 @@ try {
           () => chatReady(reopenedSession),
           "reopened recipient page navigation",
         );
+        if (pushImages) {
+          assert.equal(
+            await evaluate(
+              `navigator.serviceWorker.ready.then(async registration => {
+          const [notice] = await registration.getNotifications({tag: "commonroom-push:closed-tab"});
+          return notice?.image?.startsWith("data:image/png;base64,");
+        })`,
+              reopenedSession,
+            ),
+            true,
+            "notification contains a raster preview",
+          );
+          assert.equal(
+            await evaluate(
+              `fetch(${JSON.stringify(pushPath)}).then(async response => (await response.blob()).size)`,
+              reopenedSession,
+            ),
+            pushPng.length,
+          );
+          assert.equal(
+            pushBytes,
+            pushPng.length,
+            "reopened chat uses the push cache",
+          );
+        } else {
+          assert.equal(
+            await evaluate(
+              `fetch(${JSON.stringify(pushPath)}, {headers:{Range:"bytes=0-262143"}}).then(async response => (await response.blob()).size)`,
+              reopenedSession,
+            ),
+            262144,
+          );
+          assert.equal(pushBytes, 262144);
+        }
         const read = (id) =>
           evaluate(
             `
@@ -523,11 +634,17 @@ try {
               view: "@direct:bob",
               title: "Bob",
               sync_session: session,
+              media_id: pushMediaId,
             }),
           },
           sessionId,
         );
         await completedPush(start);
+        assert.equal(
+          pushBytes,
+          pushImages || session === metricsSession ? pushPng.length : 262144,
+          "only an authorized sync fills missing bytes",
+        );
       };
       await deliverSyncPush("old-account", "b".repeat(64));
       assert.equal(

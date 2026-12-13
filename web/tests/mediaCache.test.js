@@ -1,3 +1,4 @@
+import { pushImage } from "../src/features/preferences/pushImage.ts";
 import { mediaResolution } from "./helpers/mediaResolve.js";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -46,7 +47,7 @@ function fixture(filePath = path) {
   };
   const storage = {
     open: async (name) =>
-      name === "commonroom-media-recency" ? metadataCache : cache,
+      name?.startsWith("commonroom-media-recency") ? metadataCache : cache,
   };
   const calls = [];
   let status = 200;
@@ -1189,4 +1190,236 @@ test("explicit retry replaces valid-looking corrupt bytes only once per token", 
     f.calls.filter((call) => !call.url.endsWith("/resolve")).length,
     downloads,
   );
+});
+
+test("push previews reject invalid, forbidden and oversized media before downloading", async () => {
+  const { pushImage } =
+    await import("../src/features/preferences/pushImage.ts");
+  const id = path.split("/").at(-2);
+  for (const reason of ["malformed", "denied", "expired", "html", "large"]) {
+    const f = fixture();
+    if (reason === "denied") f.deny();
+    if (reason === "expired") f.expire();
+    if (reason === "html") f.html();
+    const instance = new MediaCache(
+      f.storage,
+      reason === "large"
+        ? (url, options) => {
+            f.calls.push({ url });
+            return mediaResolution(url, options, { size: 3 * 1024 * 1024 });
+          }
+        : f.network,
+    );
+    const result = await pushImage(
+      reason === "malformed" ? "../bad" : id,
+      async () => base,
+      instance,
+      (work) => f.work.push(work),
+    );
+    assert.equal(result, undefined, reason);
+    assert.equal(f.calls.length, reason === "malformed" ? 0 : 1, reason);
+    assert.equal(f.saved.size, 0);
+  }
+});
+
+test("a push cannot reuse a cached sticker after authorization is denied", async () => {
+  const { pushImage } =
+    await import("../src/features/preferences/pushImage.ts");
+  const f = fixture();
+  await (await f.load(new MediaCache(f.storage, f.network))).text();
+  await Promise.all(f.work);
+  f.deny();
+  const result = await pushImage(
+    path.split("/").at(-2),
+    async () => base,
+    new MediaCache(f.storage, f.network),
+    (work) => f.work.push(work),
+  );
+  assert.equal(result, undefined);
+  assert.equal(f.calls.length, 3);
+  assert.match(f.calls.at(-1).url, /resolve$/u);
+});
+
+test("a stalled preview cannot hold up the notification past its deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const result = pushImage(
+    path.split("/").at(-2),
+    () => new Promise(() => {}),
+    null,
+    () => {},
+  );
+  t.mock.timers.tick(2500);
+  assert.equal(await result, undefined);
+});
+
+const block = 256 * 1024;
+function resumableFixture() {
+  const f = fixture();
+  const bytes = Uint8Array.from({ length: 2 * block + 47 }, (_, i) => i % 251);
+  const transfers = [];
+  let denied = false;
+  const instance = (alter) =>
+    new MediaCache(
+      f.storage,
+      async (url, options) => {
+        if (String(url).endsWith("/resolve"))
+          return mediaResolution(
+            url,
+            options,
+            { size: bytes.length },
+            denied ? 403 : 200,
+          );
+        const [, first, last] = /^bytes=(\d+)-(\d+)$/u.exec(
+          options.headers.Range,
+        );
+        const data = bytes.slice(Number(first), Number(last) + 1);
+        transfers.push([Number(first), data.length]);
+        const headers = {
+          "Content-Range": `bytes ${first}-${last}/${bytes.length}`,
+        };
+        return (
+          alter?.(Number(first), data, headers) ??
+          new Response(data, { status: 206, headers })
+        );
+      },
+      base,
+    );
+  return {
+    ...f,
+    instance,
+    transfers,
+    bytes,
+    deny: () => {
+      denied = true;
+    },
+  };
+}
+
+test("worker replacement and sync resume interrupted media without repeating completed bytes", async () => {
+  const f = resumableFixture();
+  const first = await f.load(
+    f.instance((start) => {
+      if (start === block) throw new Error("offline");
+    }),
+  );
+  await assert.rejects(first.arrayBuffer(), /offline/u);
+  assert.equal(await f.instance().usageBytes(), block);
+  await f.instance().resumePending("https://other.test/");
+  assert.equal(f.transfers.length, 2);
+  await f.instance().resumePending(base);
+  assert.deepEqual(f.transfers, [
+    [0, block],
+    [block, block],
+    [block, block],
+    [block * 2, 47],
+  ]);
+  const response = await f.load(f.instance(), "?download=true");
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), f.bytes);
+  await f.instance().resumePending(base);
+  assert.equal(f.transfers.length, 4);
+  assert.equal(await f.instance().usageBytes(), f.bytes.length);
+  await f.instance().purge();
+  assert.equal(await f.instance().usageBytes(), 0);
+});
+
+test("overlapping playback and full requests share each immutable block once", async () => {
+  const f = resumableFixture();
+  const instance = f.instance();
+  const [whole, seek] = await Promise.all([
+    f.load(instance),
+    f.load(instance, "", `bytes=${block - 1}-${block + 4}`),
+  ]);
+  const [all, range] = await Promise.all([
+    whole.arrayBuffer(),
+    seek.arrayBuffer(),
+  ]);
+  assert.deepEqual(new Uint8Array(all), f.bytes);
+  assert.deepEqual(new Uint8Array(range), f.bytes.slice(block - 1, block + 5));
+  assert.equal(seek.status, 206);
+  assert.equal(
+    f.transfers.reduce((sum, [, n]) => sum + n, 0),
+    f.bytes.length,
+  );
+  const suffix = await f.load(f.instance(), "", "bytes=-3");
+  assert.deepEqual(
+    new Uint8Array(await suffix.arrayBuffer()),
+    f.bytes.slice(-3),
+  );
+  assert.equal(f.transfers.length, 3);
+  f.deny();
+  assert.equal((await f.load(f.instance())).status, 403);
+});
+
+test("resuming rejects mismatched, ignored and truncated ranges without saving them", async () => {
+  for (const bad of [
+    (_, data) => new Response(data),
+    (_, data) =>
+      new Response(data, {
+        status: 206,
+        headers: { "Content-Range": "bytes 1-3/8" },
+      }),
+    (_, data, headers) => new Response(data.slice(1), { status: 206, headers }),
+  ]) {
+    const f = resumableFixture();
+    await assert.rejects((await f.load(f.instance(bad))).arrayBuffer());
+    assert.equal(f.saved.size, 0);
+  }
+});
+
+test("background resume reauthorizes before reading any missing range", async () => {
+  const f = resumableFixture();
+  const response = await f.load(f.instance(), "", "bytes=0-8");
+  await response.arrayBuffer();
+  f.deny();
+  await f.instance().resumePending(base);
+  assert.equal(f.transfers.length, 1);
+});
+
+test("explicit retry keeps verified parts and reloads a complete broken file", async () => {
+  const f = resumableFixture();
+  const instance = f.instance();
+  const first = await f.load(instance, "", "bytes=0-8");
+  await first.arrayBuffer();
+  const retry = await f.load(instance, "?retry=1");
+  assert.deepEqual(new Uint8Array(await retry.arrayBuffer()), f.bytes);
+  assert.equal(f.transfers.length, 3);
+  const repair = await f.load(instance, "?retry=2");
+  await repair.arrayBuffer();
+  assert.equal(f.transfers.length, 6);
+  await (await f.load(instance, "?retry=2")).arrayBuffer();
+  assert.equal(f.transfers.length, 6);
+});
+
+test("cancelled downloads and push previews share completed parts across restarts", async () => {
+  const f = resumableFixture();
+  const reader = (await f.load(f.instance())).body.getReader();
+  await reader.read();
+  await reader.cancel();
+  assert.equal(f.transfers.length, 1);
+  // Node has no image decoder, but the worker still warms all missing bytes.
+  await pushImage(
+    path.split("/").at(-2),
+    async () => base,
+    f.instance(),
+    () => {},
+  );
+  assert.equal(f.transfers.length, 3);
+  assert.deepEqual(
+    new Uint8Array(await (await f.load(f.instance())).arrayBuffer()),
+    f.bytes,
+  );
+  assert.equal(
+    f.transfers.reduce((sum, [, n]) => sum + n, 0),
+    f.bytes.length,
+  );
+});
+
+test("a small playback probe fills one complete entry for foreground and push", async () => {
+  const f = fixture();
+  const instance = new MediaCache(f.storage, f.network, base);
+  const probe = await f.load(instance, "", "bytes=1-3");
+  assert.equal(probe.status, 206);
+  assert.equal(await probe.text(), "bcd");
+  assert.equal(await (await f.load(instance)).text(), "abcdef");
+  assert.equal(f.calls.length, 2);
 });

@@ -1,3 +1,4 @@
+import { firstPartSize, MediaParts, partSize, partKey } from "./mediaParts.ts";
 import { metric, type MediaMetric } from "../../api/clientMetricSchema.ts";
 /** Immutable bytes served under bounded, read-only authorization leases. */
 import { rangeStream } from "./rangeStream.ts";
@@ -162,6 +163,28 @@ function headers(info: Metadata, download: boolean): Headers {
     "Accept-Ranges": "bytes",
   });
 }
+function byteRange(range: string, size: number) {
+  const match = /^bytes=(\d*)-(\d*)$/u.exec(range);
+  if (!match || (!match[1] && !match[2])) return undefined;
+  const start = match[1]
+    ? Number(match[1])
+    : Math.max(0, size - Number(match[2]));
+  const end =
+    match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start > end ||
+    start >= size
+  ) {
+    return new Response(null, {
+      status: 416,
+      headers: { "Content-Range": `bytes */${size}` },
+    });
+  }
+  return { start, end };
+}
+
 /** Cache reads receive validated complete bytes, so range logic trusts their size. */
 function cachedResponse(
   file: CachedFile,
@@ -173,27 +196,13 @@ function cachedResponse(
     output.set("Content-Length", String(file.size));
     return new Response(file.body, { headers: output });
   }
-  const match = /^bytes=(\d*)-(\d*)$/u.exec(range);
-  if (!match || (!match[1] && !match[2])) return undefined;
-  const start = match[1]
-    ? Number(match[1])
-    : Math.max(0, file.size - Number(match[2]));
-  const end =
-    match[1] && match[2]
-      ? Math.min(Number(match[2]), file.size - 1)
-      : file.size - 1;
-  if (
-    !Number.isSafeInteger(start) ||
-    !Number.isSafeInteger(end) ||
-    start > end ||
-    start >= file.size
-  ) {
+  const bounds = byteRange(range, file.size);
+  if (!bounds) return undefined;
+  if (bounds instanceof Response) {
     file.body.cancel().catch(() => {});
-    return new Response(null, {
-      status: 416,
-      headers: { "Content-Range": `bytes */${file.size}` },
-    });
+    return bounds;
   }
+  const { start, end } = bounds;
   output.set("Content-Length", String(end - start + 1));
   output.set("Content-Range", `bytes ${start}-${end}/${file.size}`);
   return new Response(rangeStream(file.body, start, end, signal), {
@@ -209,6 +218,7 @@ export interface MediaCacheStorage {
 }
 
 export class MediaCache {
+  private readonly parts = new MediaParts();
   private writes: Promise<void> = Promise.resolve();
   private readonly fills = new Map<string, Fill>();
   private fillingBytes = 0;
@@ -516,6 +526,7 @@ export class MediaCache {
     refresh: boolean,
     download: boolean,
     observe?: (metric: MediaMetric, started?: number) => void,
+    allowOfflineParts = false,
   ): Promise<Resolution & { offline?: true }> {
     const scope = this.offlineScope;
     const file = scope && mediaFileUrl(href);
@@ -552,7 +563,8 @@ export class MediaCache {
         await saveOfflineMedia(scope, file.base, key, grant, undefined);
       if (!(error instanceof NetworkError)) throw error;
       const info =
-        !forceLink && (await readOfflineMedia(scope, file.base, key));
+        (!forceLink || allowOfflineParts) &&
+        (await readOfflineMedia(scope, file.base, key));
       if (!info)
         throw new MediaAccessError(
           503,
@@ -597,6 +609,7 @@ export class MediaCache {
     cache: MediaCacheStore,
     key: string,
     token: string,
+    size: number,
     signal: AbortSignal,
   ) {
     let repair = this.retries.get(key);
@@ -606,6 +619,18 @@ export class MediaCache {
         maintain(this.cacheName, async () => {
           await cache.delete(key);
           this.forget(key);
+          // A retry after interruption must retain all completed parts.
+          // Only a fully cached object could have failed decoding as a whole.
+          if (!this.offlineScope || size <= firstPartSize) return;
+          const keys = new Set((await cache.keys()).map((item) => item.url));
+          const step = partSize(size);
+          for (let at = 0; at < size; at += step)
+            if (!keys.has(partKey(key, size, at))) return;
+          for (let at = 0; at < size; at += step) {
+            const part = partKey(key, size, at);
+            await cache.delete(part);
+            this.forget(part);
+          }
         }),
       );
       this.writes = done.catch(() => {});
@@ -619,12 +644,96 @@ export class MediaCache {
     }
     await repair.done;
   }
+  // Continue a previously started file only. Do not fetch unrelated history
+  // or turn a seek into an unsolicited download of the beginning of a video.
+  async resumePending(server: string) {
+    const cache = await this.storage.open(this.cacheName);
+    const keys = new Set((await cache.keys()).map((item) => item.url));
+    const checked = new Set<string>();
+    for (const key of [...keys].reverse()) {
+      const file = mediaFileUrl(key);
+      const match = /^\?part=(\d+)-(\d+)$/u.exec(new URL(key).search);
+      if (!file || file.base !== server || file.kind !== "media" || !match)
+        continue;
+      const size = Number(match[1]);
+      if (
+        !Number.isSafeInteger(size) ||
+        size <= firstPartSize ||
+        size > this.policy.bytes
+      )
+        continue;
+      const url = new URL(file.url.pathname, file.url);
+      if (
+        checked.has(url.href) ||
+        keys.has(url.href) ||
+        !keys.has(partKey(url.href, size, 0))
+      )
+        continue;
+      checked.add(url.href);
+      const step = partSize(size);
+      let offset = 0;
+      while (offset < size && keys.has(partKey(url.href, size, offset)))
+        offset += step;
+      if (offset >= size) continue;
+      const end = Math.min(size, offset + 2 * 1024 * 1024) - 1;
+      const request = new Request(url, {
+        headers: { Range: `bytes=${offset}-${end}` },
+      });
+      const response = await this.respond(
+        request,
+        url,
+        () => {},
+        true,
+        undefined,
+        (info) => info.size === size,
+      );
+      if (response.status === 206) await response.arrayBuffer();
+      else await response.body?.cancel();
+      return;
+    }
+  }
+
+  private savePart(
+    cache: MediaCacheStore,
+    key: string,
+    type: string,
+    bytes: Uint8Array<ArrayBuffer>,
+  ) {
+    const work = this.writes
+      .then(() =>
+        maintain(this.cacheName, async () => {
+          if (bytes.length > this.policy.bytes) return;
+          const index = await this.accounting(cache);
+          this.forget(key);
+          await this.evict(cache, index, bytes.length);
+          await cache.put(
+            key,
+            new Response(bytes, {
+              headers: {
+                "Content-Length": String(bytes.length),
+                "Content-Type": type,
+              },
+            }),
+          );
+          this.remember(key, bytes.length);
+          this.touch(key, () => {});
+        }),
+      )
+      .catch((error: unknown) => {
+        this.index = null;
+        ignoreStorageFailure(error);
+      });
+    this.writes = work.catch(() => {});
+    return work;
+  }
+
   async respond(
     request: Request,
     url: URL,
     keepAlive: (work: Promise<void>) => void,
     retry = true,
     observe?: (metric: MediaMetric, started?: number) => void,
+    accept?: (info: Metadata) => boolean,
   ): Promise<Response> {
     const started = observe ? performance.now() : undefined;
     const key = new URL(url.pathname, url);
@@ -648,6 +757,7 @@ export class MediaCache {
           false,
           url.searchParams.get("download") === "true",
           observe,
+          true,
         ),
         request.signal,
       );
@@ -659,7 +769,7 @@ export class MediaCache {
         error instanceof DOMException &&
         error.name === "AbortError"
       )
-        return this.respond(request, url, keepAlive, false, observe);
+        return this.respond(request, url, keepAlive, false, observe, accept);
       if (error instanceof MediaAccessError)
         return new Response(null, { status: error.status });
       throw error;
@@ -670,7 +780,13 @@ export class MediaCache {
       cached?.body?.cancel().catch(() => {});
       cached = undefined;
       try {
-        await this.repair(cache, key.href, token, request.signal);
+        await this.repair(
+          cache,
+          key.href,
+          token,
+          resolution.info.size,
+          request.signal,
+        );
         cached = await cache.match(key.href);
       } catch {
         cache = undefined;
@@ -682,14 +798,37 @@ export class MediaCache {
       cached?.body?.cancel().catch(() => {});
       return new Response(null, { status: 410 });
     }
+    if (accept && !accept(info)) {
+      cached?.body?.cancel().catch(() => {});
+      return new Response(null, { status: 406 });
+    }
     const output = headers(info, url.searchParams.get("download") === "true");
-    const range = request.headers.get("Range");
+    const requestedRange = request.headers.get("Range");
+    // A small media probe and a later full read share a single whole-file fill.
+    const smallRange =
+      requestedRange &&
+      this.offlineScope &&
+      cache &&
+      info.size <= Math.min(firstPartSize, this.policy.bytes)
+        ? byteRange(requestedRange, info.size)
+        : undefined;
+    if (smallRange instanceof Response) {
+      cached?.body?.cancel().catch(() => {});
+      return smallRange;
+    }
+    const range = smallRange ? null : requestedRange;
+    // Persistent workers keep independently usable pieces. Tab-local HTTP
+    // storage and small files retain the single-request streaming path.
+    const segmented =
+      this.offlineScope &&
+      info.size > firstPartSize &&
+      partSize(info.size) <= this.policy.bytes;
     let reservation: Fill | undefined;
     let cancellation: ReturnType<typeof requestAbort> | undefined;
     if (cache) {
       try {
         let saved = await this.read(cache, key.href, info, { saved: cached });
-        if (!saved && !range) {
+        if (!saved && !range && !segmented) {
           // Reserve before the network await so simultaneous misses share the fill.
           // Waiters share one read authorization lease.
           const filling = this.fills.get(key.href);
@@ -697,12 +836,26 @@ export class MediaCache {
             await waitForFill(filling.done, request.signal);
             request.signal.throwIfAborted();
             saved = await this.read(cache, key.href, info);
-          } else if (info.size <= Math.min(byteLimit, this.policy.bytes)) {
+          } else if (this.index?.sizes.has(key.href)) {
+            // The previous writer can finish during the authorization await.
+            saved = await this.read(cache, key.href, info);
+            if (!saved) this.forget(key.href);
+          }
+          if (
+            !saved &&
+            !this.fills.has(key.href) &&
+            info.size <= Math.min(byteLimit, this.policy.bytes)
+          ) {
             reservation = this.reserve(key.href, info.size);
           }
         }
         if (saved) {
-          const hit = cachedResponse(saved, output, range, request.signal);
+          const hit = cachedResponse(
+            saved,
+            output,
+            requestedRange,
+            request.signal,
+          );
           if (hit) {
             observe?.(metric.mediaBytesReused, started);
             this.touch(key.href, keepAlive);
@@ -716,6 +869,58 @@ export class MediaCache {
         reservation = undefined;
         cache = undefined;
         this.index = null;
+      }
+    }
+    if (cache && segmented) {
+      const bounds = range
+        ? byteRange(range, info.size)
+        : { start: 0, end: info.size - 1 };
+      if (bounds instanceof Response) return bounds;
+      if (bounds) {
+        const { start, end } = bounds;
+        const target = cache;
+        if (resolution.offline) {
+          const keys = new Set((await cache.keys()).map((item) => item.url));
+          const step = partSize(info.size);
+          for (let at = start - (start % step); at <= end; at += step)
+            if (!keys.has(partKey(key.href, info.size, at)))
+              return new Response(null, { status: 503 });
+        }
+        const body = this.parts.stream(
+          {
+            cache: target,
+            file: key.href,
+            size: info.size,
+            type: info.content_type,
+            fetch: async (bytes, signal) => {
+              if (resolution.offline) throw new Error("Missing offline bytes.");
+              const response = await this.download(
+                url,
+                bytes,
+                signal,
+                resolution,
+              );
+              observe?.(metric.mediaBytesFetched, started);
+              return response;
+            },
+            save: (part, bytes) =>
+              this.savePart(target, part, info.content_type, bytes),
+            hit: (part) => {
+              observe?.(metric.mediaBytesReused, started);
+              this.touch(part, () => {});
+            },
+          },
+          start,
+          end,
+          request.signal,
+        );
+        output.set("Content-Length", String(end - start + 1));
+        if (range)
+          output.set("Content-Range", `bytes ${start}-${end}/${info.size}`);
+        return new Response(body, {
+          status: range ? 206 : 200,
+          headers: output,
+        });
       }
     }
     try {
@@ -804,6 +1009,16 @@ export class MediaCache {
             deadline?.dispose();
             fill.release();
           }),
+        );
+      }
+      if (smallRange && result.status === 200 && result.body && size > 0) {
+        return (
+          cachedResponse(
+            { body: result.body, size },
+            output,
+            requestedRange,
+            request.signal,
+          ) ?? result
         );
       }
       return result;

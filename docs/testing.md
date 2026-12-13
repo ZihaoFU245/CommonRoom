@@ -343,7 +343,12 @@ rtk cargo test --release --locked permission_lookup_benchmark -- --ignored --noc
 
 `rtk pnpm --dir web test:browser --push-worker` uses an isolated Chrome profile
 to inject a Push API event after closing the chat tab. It checks that the
-worker displays a persistent notification. It also verifies the Install and
+worker displays a persistent notification with Chromium's notification image
+feature enabled and that the reopened chat and repeated pushes reuse the
+cached sticker. Append `--text-only` to disable the feature and verify that
+the initial push skips downloads. The test then loads a partial file and
+checks that a matching session's background sync requests only the missing
+bytes. Both modes count actual bytes served by a local range fixture. It also verifies the Install and
 Uninstall actions with Chrome's PushManager calls stubbed. Rust
 `web_push` tests cover subscription persistence, recipient filtering and payload
 encryption. To verify delivery through a live provider, use a deployment with

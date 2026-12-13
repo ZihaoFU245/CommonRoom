@@ -832,6 +832,18 @@ function isActive(
   return saved?.server === server && Date.now() < saved.expires;
 }
 
+// Resolve the API base from the installed account, never from message text.
+export function pushMediaServer(appScope: string, session: string) {
+  return access(
+    "readonly",
+    (saved) =>
+      saved && saved.sessionId === session && isActive(saved, saved.server)
+        ? saved.server
+        : undefined,
+    appScope,
+  );
+}
+
 export async function offlineMediaAccount(appScope: string, server: string) {
   return access(
     "readonly",

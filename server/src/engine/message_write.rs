@@ -496,6 +496,7 @@ impl Engine {
                     .as_ref()
                     .map(|reply| reply.author_id.clone()),
                 text: append.message.text.clone(),
+                rendered: Default::default(),
                 media: Default::default(),
                 sequence: append.message.sequence,
                 mention_all: append.message.mention_all,

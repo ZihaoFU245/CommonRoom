@@ -858,6 +858,14 @@ and resume replay. The same server filter and mute preference govern Web Push.
 The browser uses its own permission and foreground conversation to decide
 whether to display a live frame.
 
+Both paths use plain text rendered from Markdown, limited to 200 Unicode
+scalar values plus an optional ellipsis. Web Push may include a top-level
+`media_id` for the first managed Markdown image. Image-capable workers use
+the matching active session's server and the regular authorized media cache.
+PNG, JPEG, GIF, WebP and AVIF originals up to 2 MiB qualify. The worker
+renders a static preview up to 640 × 360 and falls back to text if the
+preview is unavailable within 2.5 seconds. Signed links stay out of pushes.
+
 ## Account preference synchronization
 
 `pinned.<stable conversation ID>` stores pin order as a nonnegative safe integer
