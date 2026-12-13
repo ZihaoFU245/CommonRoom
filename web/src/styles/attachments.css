@@ -58,3 +58,30 @@
   padding: 0;
   text-align: start;
 }
+
+.file-drop-hint {
+  position: fixed;
+  inset: 0;
+  /* Cover the navigation toggle (101) while dragging. */
+  z-index: 102;
+  pointer-events: none;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0.75rem;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--paper) 65%, transparent);
+  backdrop-filter: blur(8px);
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.file-plus-icon {
+  display: block;
+  width: 4rem;
+  height: 4rem;
+}
+
+:root[data-theme="dark"] .file-plus-icon {
+  filter: invert(1);
+}

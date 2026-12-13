@@ -1,3 +1,5 @@
+import fileIcon from "../assets/file-plus-alt-svgrepo-com.svg?no-inline";
+import { useFileDrop } from "../hooks/useFileDrop.ts";
 import type { SelectionReply } from "../features/conversation/selectionReply.ts";
 import type { ReplyTarget } from "../features/conversation/submission.ts";
 import type { Hint } from "../features/conversation/completion.ts";
@@ -137,6 +139,11 @@ export function Composer({
       attached: !!mediaUpload.attachment,
       draft,
     });
+  function attach(file: File) {
+    focusControl(input.current, { preventScroll: true });
+    mediaUpload?.start(file).catch(reportUploadFailure);
+  }
+  const dropHint = useFileDrop(input, attachAllowed, attach);
   // A pasted image becomes the attachment the file picker would produce.
   function paste(event: JSX.TargetedClipboardEvent<HTMLTextAreaElement>) {
     if (!mediaUpload || !attachAllowed) return;
@@ -147,6 +154,12 @@ export function Composer({
   }
   return (
     <div class="composer-area">
+      {dropHint && (
+        <div class="file-drop-hint" role="status">
+          <img class="file-plus-icon" src={fileIcon} alt="" draggable={false} />
+          {dropHint}
+        </div>
+      )}
       <div
         class="composer-resize"
         role="separator"
@@ -325,10 +338,7 @@ export function Composer({
                 onChange={(event) => {
                   const file = event.currentTarget.files?.[0];
                   event.currentTarget.value = "";
-                  if (file) {
-                    focusControl(input.current, { preventScroll: true });
-                    mediaUpload.start(file).catch(reportUploadFailure);
-                  }
+                  if (file) attach(file);
                 }}
               />
             </label>

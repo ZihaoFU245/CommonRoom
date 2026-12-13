@@ -22,6 +22,107 @@ import {
 } from "./harness.mjs";
 
 export async function composerRegressions() {
+  await test("file drops follow composer attachment permissions", async () => {
+    const uploads = [];
+    const input = { current: null };
+    function mount(draft) {
+      render(
+        h(
+          "main",
+          { class: "conversation" },
+          h(Composer, {
+            input,
+            draft,
+            canWrite: true,
+            hints: [],
+            activeHint: -1,
+            minimumComposerHeight: 40,
+            actualComposerHeight: 40,
+            mediaUpload: {
+              enabled: true,
+              maxSize: 1024,
+              start: async (file) => uploads.push(file.name),
+            },
+          }),
+        ),
+        tests,
+      );
+    }
+    mount("");
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(["hello"], "note.txt"));
+    function drag(type, target = input.current) {
+      return target.dispatchEvent(
+        new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }),
+      );
+    }
+    check(!drag("dragenter"), "file drag is handled");
+    await sleep(20);
+    const hint = tests.querySelector(".file-drop-hint");
+    const icon = hint.querySelector("img");
+    await icon.decode();
+    check(
+      icon.src.includes("file-plus-alt-svgrepo-com") &&
+        tests.querySelector(".attach-button svg path")?.getAttribute("d") ===
+          "M12 5v14M5 12h14" &&
+        !hint.querySelector("button, [role=button]"),
+      "only the drop hint uses the file-plus SVG and the picker keeps its plus",
+    );
+    const toggle = document.createElement("button");
+    toggle.className = "navigation-toggle";
+    tests.append(toggle);
+    check(
+      Number(getComputedStyle(hint).zIndex) >
+        Number(getComputedStyle(toggle).zIndex),
+      "the blur covers the navigation toggle",
+    );
+    toggle.remove();
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    context.drawImage(icon, 0, 0, 24, 24);
+    check(
+      context.getImageData(0, 0, 1, 1).data[3] === 0 &&
+        context.getImageData(5, 12, 1, 1).data[3] > 0 &&
+        getComputedStyle(icon).backgroundColor === "rgba(0, 0, 0, 0)",
+      "file outline renders on a transparent background",
+    );
+    input.current.dispatchEvent(
+      new DragEvent("dragleave", {
+        bubbles: true,
+        relatedTarget: tests,
+        dataTransfer,
+      }),
+    );
+    await sleep(20);
+    check(
+      !tests.querySelector(".file-drop-hint"),
+      "leaving chat clears the hint",
+    );
+    drag("dragenter");
+    await sleep(20);
+    check(
+      tests.querySelector(".file-drop-hint"),
+      "re-entering restores the hint",
+    );
+    drag("drop", tests.querySelector("main"));
+    await sleep(20);
+    check(
+      !tests.querySelector(".file-drop-hint") && uploads.join() === "note.txt",
+      "drop attaches once and clears hint",
+    );
+    drag("drop", tests);
+    mount("/help");
+    check(!drag("drop"), "blocked drop prevents browser navigation");
+    mount("");
+    dataTransfer.items.add(new File(["two"], "second.txt"));
+    drag("drop");
+    check(
+      uploads.length === 1,
+      "outside, command and multiple drops are ignored",
+    );
+    render(null, tests);
+  });
+
   await test("composer drafts follow conversation identity and acknowledgements", async () => {
     const identity = "composer-draft-browser-fixture";
     const key = `commonroom-composer-drafts:${identity}`;
