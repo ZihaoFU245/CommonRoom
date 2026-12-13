@@ -535,16 +535,8 @@ button:focus-visible {
   width: 32px;
   height: 32px;
 }
-.message-avatar-initial {
-  display: grid;
-  place-items: center;
-  inline-size: 100%;
-  block-size: 100%;
-  border-radius: 50%;
-  background: var(--wash);
-  color: var(--accent-ink);
-  font-size: 0.85714rem;
-  font-weight: 650;
+.message-avatar-trigger:not(:has(.user-avatar:not([hidden]))) {
+  display: none;
 }
 .message-content {
   min-width: 0;

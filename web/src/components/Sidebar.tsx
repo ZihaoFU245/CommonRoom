@@ -477,13 +477,6 @@ export const Sidebar = memo(function Sidebar({
             <Avatar
               url={state.avatars?.[state.username]}
               name={state.username}
-              fallbackContent={
-                <span class="profile-initial" aria-hidden="true">
-                  {chatInitial(
-                    state.display_names?.[state.username] ?? state.username,
-                  ).toUpperCase()}
-                </span>
-              }
             />
             <span class="profile-name">
               <strong>

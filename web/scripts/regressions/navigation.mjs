@@ -123,9 +123,15 @@ export async function navigationRegressions() {
         tests,
       );
       const trigger = tests.querySelector(".settings-toggle");
+      const identity = tests.querySelector(".profile-identity");
       check(
-        !tests.querySelector(".profile-identity button"),
+        !identity.querySelector("button"),
         "the account identity is passive",
+      );
+      check(
+        identity.children.length === 1 &&
+          identity.firstElementChild.matches(".profile-name"),
+        "the sidebar shows only the account name and role without an avatar",
       );
       trigger.click();
       await until(() =>
@@ -1362,6 +1368,20 @@ export async function navigationRegressions() {
 export async function conversationNavigationRegressions() {
   await test("conversation info follows history and saves the selected scope", async () => {
     const url = location.href;
+    const loadImage = httpImageCache.load;
+    const serviceWorker = Object.getOwnPropertyDescriptor(
+      navigator,
+      "serviceWorker",
+    );
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: undefined,
+    });
+    const avatarImage = new Blob(
+      ['<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>'],
+      { type: "image/svg+xml" },
+    );
+    httpImageCache.load = async () => URL.createObjectURL(avatarImage);
     const sidebarWidthKey = "commonroom-sidebar-width";
     const savedSidebarWidth = localStorage.getItem(sidebarWidthKey);
     localStorage.removeItem(sidebarWidthKey);
@@ -1610,6 +1630,17 @@ export async function conversationNavigationRegressions() {
           "the navigation toggle shares the chat header center line",
         );
       const originalChatRoute = location.hash;
+      const avatarTrigger = tests.querySelector(".message-avatar-trigger");
+      check(
+        !avatarTrigger?.checkVisibility(),
+        "a message author without an avatar has no visible avatar trigger",
+      );
+      await until(() => socket);
+      socket.receive({
+        kind: "avatar",
+        username: "sam",
+        url: "/api/avatars/b9ec960f-db81-4442-9cab-b09e96b43539/file",
+      });
       for (const selector of [
         ".message-avatar-trigger",
         ".message-author .contact-info-trigger",
@@ -3032,6 +3063,10 @@ export async function conversationNavigationRegressions() {
       if (savedSidebarWidth === null) localStorage.removeItem(sidebarWidthKey);
       else localStorage.setItem(sidebarWidthKey, savedSidebarWidth);
       window.WebSocket = Socket;
+      httpImageCache.load = loadImage;
+      if (serviceWorker)
+        Object.defineProperty(navigator, "serviceWorker", serviceWorker);
+      else Reflect.deleteProperty(navigator, "serviceWorker");
       api.attachmentShares = originalMedia;
       api.updateRoom = originalUpdateRoom;
       api.previewRoomCleanup = originalPreviewCleanup;

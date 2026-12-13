@@ -741,16 +741,6 @@
   gap: 8px;
   padding: 0 4px;
 }
-.profile-initial {
-  display: grid;
-  flex: none;
-  place-items: center;
-  inline-size: 28px;
-  block-size: 28px;
-  border-radius: 50%;
-  background: var(--paper);
-  color: var(--ink);
-}
 .profile-name {
   min-width: 0;
   flex: 1;

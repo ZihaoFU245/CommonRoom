@@ -229,15 +229,7 @@ export const ConsoleMessage = memo(function ConsoleMessage({
       )}
       {!grouped && (
         <ContactInfoTrigger name={message.from} avatar>
-          <Avatar
-            url={avatar}
-            name={message.from}
-            fallbackContent={
-              <span class="message-avatar-initial" aria-hidden="true">
-                {Array.from(message.from)[0]?.toUpperCase()}
-              </span>
-            }
-          />
+          <Avatar url={avatar} name={message.from} />
         </ContactInfoTrigger>
       )}
       <div class="message-content" data-name-color={authorColor}>
