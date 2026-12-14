@@ -22,7 +22,7 @@ pub enum BotCredential {
 }
 
 impl BotCredential {
-    pub fn from_args(args: CredentialArgs, clear_workers: bool) -> Result<Self> {
+    pub fn from_args(args: CredentialArgs, clear_workers: bool) -> Result<Option<Self>> {
         let issuer_required = || Error::invalid("--clear-workers requires an issuer token");
         if clear_workers
             && (args.worker_token.is_some()
@@ -32,28 +32,28 @@ impl BotCredential {
             return Err(issuer_required());
         }
         let issuer = |token| {
-            Ok(Self::Issuer {
+            Ok(Some(Self::Issuer {
                 token,
                 clear_workers,
-            })
+            }))
         };
         if let Some(token) = args.issuer_token {
             return issuer(token);
         }
         if let Some(token) = args.worker_token {
-            return Ok(Self::Worker(token));
+            return Ok(Some(Self::Worker(token)));
         }
         if let Some(path) = args.issuer_token_file {
             return issuer(read_file(&path)?);
         }
         if let Some(path) = args.worker_token_file {
-            return Ok(Self::Worker(read_file(&path)?));
+            return Ok(Some(Self::Worker(read_file(&path)?)));
         }
         if let Some(fd) = args.issuer_token_fd {
             return issuer(read_fd(fd)?);
         }
         if let Some(fd) = args.worker_token_fd {
-            return Ok(Self::Worker(read_fd(fd)?));
+            return Ok(Some(Self::Worker(read_fd(fd)?)));
         }
 
         let read_env = |name| match std::env::var(name) {
@@ -66,13 +66,12 @@ impl BotCredential {
         match (read_env(ISSUER_ENV)?, read_env(WORKER_ENV)?) {
             (Some(token), None) => issuer(token),
             (None, Some(_)) if clear_workers => Err(issuer_required()),
-            (None, Some(token)) => Ok(Self::Worker(token)),
+            (None, Some(token)) => Ok(Some(Self::Worker(token))),
             (Some(_), Some(_)) => Err(Error::invalid(format!(
                 "set only one of {ISSUER_ENV} and {WORKER_ENV}, or select a credential with a flag"
             ))),
-            (None, None) => Err(Error::invalid(format!(
-                "missing credential: set {ISSUER_ENV} or {WORKER_ENV}, or see chatfsd mount --help"
-            ))),
+            (None, None) if clear_workers => Err(issuer_required()),
+            (None, None) => Ok(None),
         }
     }
 

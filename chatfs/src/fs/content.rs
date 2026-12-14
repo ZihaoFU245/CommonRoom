@@ -505,8 +505,8 @@ impl ChatFs {
             let _ = writeln!(out, "reply: {}", conversation.permissions.reply);
             let _ = writeln!(out, "react: {}", conversation.permissions.react);
             let _ = writeln!(out, "content_revision: {}", conversation.content_revision);
-            if let Some(unread) = &conversation.unread {
-                let _ = writeln!(out, "unread_count: {}", unread.count);
+            if let Some(count) = self.unread_count(&conversation) {
+                let _ = writeln!(out, "unread_count: {count}");
             }
         }
         let _ = writeln!(out, "synced: {}", self.connected());

@@ -216,6 +216,10 @@ impl Filesystem for ChatFs {
     }
 
     fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
+        if let Err(error) = self.require_session() {
+            reply.error(error.errno());
+            return;
+        }
         let Some(node) = self.node(ino.0) else {
             reply.error(Errno::ENOENT);
             return;
@@ -245,6 +249,10 @@ impl Filesystem for ChatFs {
         _kill_suid_gid: bool,
         reply: ReplyOpen,
     ) {
+        if let Err(error) = self.require_session() {
+            reply.error(error.errno());
+            return;
+        }
         let Some(node) = self.node(ino.0) else {
             reply.error(Errno::ENOENT);
             return;
@@ -266,6 +274,7 @@ impl Filesystem for ChatFs {
         }
         let truncate = flags.0 & libc::O_TRUNC != 0;
         let append = flags.0 & libc::O_APPEND != 0;
+        let generation = self.resync_generation();
         let handle = match self.block_on(self.open_node(&node, wants_write, truncate, append)) {
             Ok(handle) => handle,
             Err(error) => {
@@ -284,10 +293,11 @@ impl Filesystem for ChatFs {
             ino: ino.0,
             conversation: conversation.map(str::to_owned),
             kind: handle,
+            generation,
         });
         // The daemon must see new reads to recheck authorization, including
         // reads through handles opened before a permission change.
-        let flags = if conversation.is_some() {
+        let flags = if conversation.is_some() || self.inner.api.is_user() {
             fuser::FopenFlags::FOPEN_DIRECT_IO
         } else {
             fuser::FopenFlags::empty()
@@ -306,12 +316,18 @@ impl Filesystem for ChatFs {
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
     ) {
+        if let Err(error) = self.require_session() {
+            reply.error(error.errno());
+            return;
+        }
+        let generation = self.resync_generation();
         let Some(kind) = self.handle_kind(fh.0, ino.0) else {
             reply.error(Errno::EBADF);
             return;
         };
-        if let Some(conversation) = self.handle_conversation(fh.0, ino.0)
-            && let Err(error) = self.require_conversation_read(&conversation)
+        let conversation = self.handle_conversation(fh.0, ino.0);
+        if let Some(conversation) = conversation.as_deref()
+            && let Err(error) = self.require_conversation_read(conversation)
         {
             reply.error(error.errno());
             return;
@@ -327,6 +343,20 @@ impl Filesystem for ChatFs {
                 self.block_on(self.read_attachment(fh.0, &info, offset, size))
             }
         };
+        if self.inner.api.is_user() {
+            let access = match conversation.as_deref() {
+                Some(conversation) => self.require_conversation_read(conversation),
+                None => self.require_session(),
+            };
+            if let Err(error) = access {
+                reply.error(error.errno());
+                return;
+            }
+            if generation != self.resync_generation() {
+                reply.error(Errno::EBADF);
+                return;
+            }
+        }
         match result {
             Ok(data) => reply.data(&data),
             Err(error) => reply.error(error.errno()),
@@ -367,10 +397,19 @@ impl Filesystem for ChatFs {
             reply.error(Errno::EROFS);
             return;
         }
-        let Some(OpenKind::Setting { mut buffer, .. }) = handle else {
+        let Some(OpenKind::Setting {
+            mut buffer,
+            uncertain,
+            ..
+        }) = handle
+        else {
             reply.error(Errno::EBADF);
             return;
         };
+        if uncertain {
+            reply.error(Errno::EIO);
+            return;
+        }
         if data.is_empty() {
             reply.written(0);
             return;
@@ -478,6 +517,10 @@ impl Filesystem for ChatFs {
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
+        if let Err(error) = self.require_session() {
+            reply.error(error.errno());
+            return;
+        }
         let Some(node) = self.node(ino.0) else {
             reply.error(Errno::ENOENT);
             return;
@@ -738,9 +781,14 @@ impl ChatFs {
     }
 
     async fn flush_file(&self, fh: u64, ino: u64) -> Result<()> {
+        self.require_session()?;
         match self.handle_kind(fh, ino) {
             Some(OpenKind::Body(body)) => body.lock().await.flush(self).await,
-            _ => self.flush_setting(fh, ino).await,
+            Some(OpenKind::Setting { .. }) => self.flush_setting(fh, ino).await,
+            None if self.handle_has_writes(fh, ino) => Err(crate::error::Error::Io(
+                std::io::Error::from_raw_os_error(libc::EBADF),
+            )),
+            _ => Ok(()),
         }
     }
 
@@ -789,6 +837,7 @@ impl ChatFs {
                     // Only bytes actually written make the handle dirty.
                     dirty: false,
                     valid: true,
+                    uncertain: false,
                 })
             }
             NodeKind::Attachment { media_id, .. }

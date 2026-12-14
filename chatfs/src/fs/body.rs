@@ -16,6 +16,7 @@ pub struct BodyHandle {
     append: bool,
     dirty: bool,
     failed: bool,
+    uncertain: bool,
 }
 
 impl BodyHandle {
@@ -61,13 +62,20 @@ impl BodyHandle {
     }
 
     pub async fn flush(&mut self, fs: &ChatFs) -> Result<()> {
+        if self.uncertain {
+            return Err(Error::Uncertain);
+        }
         if self.failed {
             return Err(Error::invalid("a write to this message body failed"));
         }
         if !self.dirty {
             return Ok(());
         }
-        let output = edit_message(fs, &self.conversation, &self.message_id, &self.buffer).await?;
+        let result = edit_message(fs, &self.conversation, &self.message_id, &self.buffer).await;
+        if matches!(result, Err(Error::Uncertain)) {
+            self.uncertain = true;
+        }
+        let output = result?;
         self.dirty = false;
         if output.starts_with("Pending.") {
             return Err(Error::Io(std::io::Error::from_raw_os_error(libc::EAGAIN)));
@@ -105,6 +113,7 @@ impl ChatFs {
                 append,
                 dirty: truncate,
                 failed: false,
+                uncertain: false,
             }))))
         } else {
             Ok(OpenKind::Static { data: buffer })
@@ -154,6 +163,7 @@ mod tests {
             append: false,
             dirty: false,
             failed: false,
+            uncertain: false,
         };
         body.write(2, b"IG").expect("overwrite");
         assert_eq!(body.buffer, b"orIGinal");

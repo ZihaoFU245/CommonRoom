@@ -14,16 +14,24 @@ const MAX_DISPLAY_NAME: usize = 256;
 
 impl ChatFs {
     pub async fn flush_setting(&self, fh: u64, ino: u64) -> Result<()> {
+        let Some(OpenKind::Setting { scope, kind, .. }) = self.handle_kind(fh, ino) else {
+            return Ok(());
+        };
+        let lock = self.setting_lock(format!("{scope:?}/{kind:?}"));
+        let _guard = lock.lock().await;
         let Some(OpenKind::Setting {
-            scope,
-            kind,
             buffer,
             dirty,
             valid,
+            uncertain,
+            ..
         }) = self.handle_kind(fh, ino)
         else {
-            return Ok(());
+            return Err(Error::Io(std::io::Error::from_raw_os_error(libc::EBADF)));
         };
+        if uncertain {
+            return Err(Error::Uncertain);
+        }
         if !dirty {
             return Ok(());
         }
@@ -32,26 +40,34 @@ impl ChatFs {
         }
         let text = std::str::from_utf8(&buffer)
             .map_err(|_| Error::invalid("setting is not valid UTF-8"))?;
-        let key = format!("{scope:?}/{kind:?}");
-        let lock = self.setting_lock(key);
-        let _guard = lock.lock().await;
         let room_id = match &scope {
             Scope::Global => None,
             Scope::Room(conversation) => Some(conversation.as_str()),
         };
-        match kind {
+        if self.inner.api.is_user()
+            && let Some(conversation) = room_id
+        {
+            self.require_conversation_read(conversation)?;
+        } else {
+            self.require_session()?;
+        }
+        let result = match kind {
             SettingKind::Color => {
                 let color = normalize_color(text)?;
-                self.inner.api.set_color(color.as_deref(), room_id).await?;
+                self.inner.api.set_color(color.as_deref(), room_id).await
             }
             SettingKind::DisplayName => {
                 let display_name = normalize_display_name(text)?;
                 self.inner
                     .api
                     .set_display_name(display_name.as_deref(), room_id)
-                    .await?;
+                    .await
             }
+        };
+        if matches!(result, Err(Error::Uncertain)) {
+            self.mark_setting_uncertain(fh);
         }
+        result?;
         let _ = self.refresh_snapshot().await;
         let canonical = self.setting_value(&scope, kind).into_bytes();
         self.update_setting_handle(fh, canonical, false, true);

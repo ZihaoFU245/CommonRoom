@@ -3,7 +3,7 @@ name = "chatfs"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
-description = "A FUSE filesystem client for CommonRoom bots"
+description = "A FUSE filesystem client for CommonRoom"
 license = "MIT"
 
 [[bin]]
@@ -16,11 +16,12 @@ clap = { version = "4", features = ["derive"] }
 time = { version = "0.3", features = ["formatting", "macros", "local-offset"] }
 futures-util = "0.3"
 libc = "0.2"
-nix = { version = "0.31", features = ["fs", "user"] }
+nix = { version = "0.31", features = ["fs", "user", "term"] }
 rustix = { version = "1", features = ["fs", "mount", "process"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 tokio-util = { version = "0.7", features = ["io"] }
@@ -36,9 +37,6 @@ fuser = { version = "0.19", default-features = false }
 # This revision supports macFUSE 5.5's FSKit API. The released 0.19 uses an
 # older mount entry point that macFUSE 5.3 and later no longer implement.
 fuser_macos = { package = "fuser", git = "https://github.com/cberner/fuser.git", rev = "0901b294811eb76529e3fff16570c1bdf4efa489", default-features = false }
-
-[dev-dependencies]
-tempfile = "3"
 
 [lints.rust]
 unsafe_code = "forbid"

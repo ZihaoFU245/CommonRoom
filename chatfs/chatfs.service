@@ -1,0 +1,25 @@
+[Unit]
+Description=CommonRoom filesystem
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=chatfs
+StateDirectory=chatfs
+StateDirectoryMode=0700
+CacheDirectory=chatfs
+CacheDirectoryMode=0700
+Environment=XDG_CACHE_HOME=/var/cache
+Environment=COMMONROOM_SERVER=https://chat.example/chat/
+Environment=COMMONROOM_USERNAME=chatfs
+Environment=COMMONROOM_CREDENTIALS_FILE=/var/lib/chatfs/session.json
+LoadCredential=chatfs-password:/etc/chatfs/password
+Environment=COMMONROOM_PASSWORD_FILE=%d/chatfs-password
+ExecStartPre=/usr/local/bin/chatfsd login --keep-logged-in --non-interactive
+ExecStart=/usr/local/bin/chatfsd mount /mnt/chat
+Restart=on-failure
+RestartSec=30s
+
+[Install]
+WantedBy=multi-user.target

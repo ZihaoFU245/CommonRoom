@@ -71,6 +71,7 @@ impl ChatFs {
     }
 
     pub async fn ensure_children(&self, ino: u64, node: &Node) -> Result<()> {
+        self.require_session()?;
         if let Some(conversation) = node.kind.conversation_id() {
             self.require_conversation_read(conversation)?;
         }
@@ -942,13 +943,7 @@ impl ChatFs {
         let Some(snapshot) = self.snapshot() else {
             return false;
         };
-        if !snapshot
-            .credential_operations()
-            .get("commands")
-            .copied()
-            .unwrap_or(false)
-            || snapshot.conversation(conversation_id).is_none()
-        {
+        if !self.has_operation("commands") || snapshot.conversation(conversation_id).is_none() {
             return false;
         }
         let (command, own_grant, any_grant) = match operation {
@@ -972,7 +967,7 @@ impl ChatFs {
         } else {
             author_id == snapshot.account.id
         };
-        commands.iter().any(|entry| entry.name == command)
+        (self.inner.api.is_user() || commands.iter().any(|entry| entry.name == command))
             && permissions
                 .iter()
                 .any(|grant| grant == any_grant || (own && grant == own_grant))

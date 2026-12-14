@@ -29,6 +29,7 @@ pub(crate) enum BrowserOperation {
     React {
         id: String,
         reaction: String,
+        active: Option<bool>,
     },
     Retract {
         id: String,
@@ -101,6 +102,7 @@ pub(crate) struct BrowserAction {
     command: bool,
     pub(crate) id: String,
     value: String,
+    reaction_active: Option<bool>,
 }
 pub(crate) struct BrowserActionPlan {
     pub(crate) action: BrowserAction,
@@ -181,7 +183,7 @@ impl Engine {
         let (kind, id, value) = match operation {
             BrowserOperation::Reply { id, text } => (Kind::Reply, id, text.as_str()),
             BrowserOperation::Edit { id, text } => (Kind::Edit, id, text.as_str()),
-            BrowserOperation::React { id, reaction } => (Kind::React, id, reaction.as_str()),
+            BrowserOperation::React { id, reaction, .. } => (Kind::React, id, reaction.as_str()),
             BrowserOperation::Retract { id } => (Kind::Retract, id, ""),
             BrowserOperation::Send { .. } => return Err("Invalid message action.".into()),
         };
@@ -191,7 +193,11 @@ impl Engine {
         if kind != Kind::Retract {
             crate::limits::validate_input(value).map_err(EngineError::Invalid)?;
         }
-        self.plan_message_action(Some(user), view, kind, id, value, false)
+        let mut plan = self.plan_message_action(Some(user), view, kind, id, value, false)?;
+        if let BrowserOperation::React { active, .. } = operation {
+            plan.action.reaction_active = *active;
+        }
+        Ok(plan)
     }
 
     fn plan_message_action(
@@ -217,6 +223,7 @@ impl Engine {
                 command,
                 id: id.into(),
                 value: value.into(),
+                reaction_active: None,
             },
             conversation: match context {
                 Scope::Room(id) | Scope::Private(id) => Some(id),
@@ -376,10 +383,14 @@ impl Engine {
                         "Reactions support 1–128 characters without control characters.".into(),
                     );
                 }
-                let active = !original
+                let was_active = original
                     .reactions
                     .get(value)
                     .is_some_and(|users| users.contains(user));
+                let active = action.reaction_active.unwrap_or(!was_active);
+                if active == was_active {
+                    return Ok((None, "Reaction unchanged.".into()));
+                }
                 if active {
                     if !original.reactions.contains_key(value) && original.reactions.len() >= 32 {
                         return Err(EngineError::unavailable(messages::ReactionError::Limit));

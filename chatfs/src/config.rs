@@ -42,6 +42,10 @@ impl Config {
         Self::assemble(parsed.server, parsed.mountpoint, parsed.options)
     }
 
+    pub fn for_server(server: Option<&str>) -> Result<Self, Error> {
+        Self::assemble(server_url(server)?, PathBuf::new(), MountOptions::default())
+    }
+
     fn assemble(server: Url, mountpoint: PathBuf, options: MountOptions) -> Result<Self, Error> {
         if !matches!(server.scheme(), "http" | "https") {
             return Err(Error::invalid(format!(
@@ -112,15 +116,7 @@ fn parse_mount_spec(spec: &str, server_override: Option<&str>) -> Result<ParsedS
     } else {
         (None, spec)
     };
-    let env_server = std::env::var(SERVER_ENV).ok();
-    let server_text = server_override
-        .or(embedded)
-        .or(env_server
-            .as_deref()
-            .filter(|value| !value.trim().is_empty()))
-        .unwrap_or(DEFAULT_SERVER);
-    let server = Url::parse(server_text)
-        .map_err(|error| Error::invalid(format!("invalid server URL: {error}")))?;
+    let server = server_url(server_override.or(embedded))?;
     let (mountpoint_text, option_text) = rest.split_once(',').unwrap_or((rest, ""));
     if mountpoint_text.contains('=') {
         return Err(Error::invalid(
@@ -141,6 +137,16 @@ fn parse_mount_spec(spec: &str, server_override: Option<&str>) -> Result<ParsedS
         mountpoint: expand_home(mountpoint_text),
         options,
     })
+}
+
+fn server_url(server: Option<&str>) -> Result<Url, Error> {
+    let env_server = std::env::var(SERVER_ENV).ok();
+    let value = server
+        .or(env_server
+            .as_deref()
+            .filter(|value| !value.trim().is_empty()))
+        .unwrap_or(DEFAULT_SERVER);
+    Url::parse(value).map_err(|error| Error::invalid(format!("invalid server URL: {error}")))
 }
 
 fn parse_options(text: &str, options: &mut MountOptions) -> Result<(), Error> {
@@ -227,8 +233,11 @@ fn download_cache_dir() -> PathBuf {
 }
 
 pub fn state_directory() -> PathBuf {
-    if let Some(base) = std::env::var_os("XDG_STATE_HOME") {
-        return PathBuf::from(base).join("chatfs");
+    if let Some(base) = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return base.join("chatfs");
     }
     std::env::var_os("HOME")
         .map(|home| PathBuf::from(home).join(".local/state/chatfs"))

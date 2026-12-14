@@ -307,6 +307,18 @@ async fn send(
             "message body and attachment list are both empty",
         ));
     }
+    if fs.inner.api.is_user() {
+        let operation = match reply_to {
+            Some(id) => serde_json::json!({"kind": "reply", "id": id, "text": text}),
+            None => serde_json::json!({"kind": "send", "text": text}),
+        };
+        fs.inner
+            .api
+            .browser_operation(&conversation, operation, true)
+            .await?;
+        fs.invalidate_tail(&conversation).await;
+        return Ok("Sent.\n".to_owned());
+    }
     let key = uuid::Uuid::new_v4().to_string();
     fs.add_pending(Pending {
         key: key.clone(),
@@ -595,14 +607,25 @@ pub(crate) async fn edit_message(
     }
     let command = format!("/edit {} {}", target.id, text);
     let path = fs.message_path(conversation, &target);
-    let output = command_action_text(
-        fs,
-        Some(conversation),
-        command,
-        format!("edit {}", target.id),
-        "Edited.\n",
-    )
-    .await?;
+    let output = if fs.inner.api.is_user() {
+        fs.inner
+            .api
+            .browser_operation(
+                conversation,
+                serde_json::json!({"kind": "edit", "id": target.id, "text": text}),
+                target.markdown,
+            )
+            .await?
+    } else {
+        command_action_text(
+            fs,
+            Some(conversation),
+            command,
+            format!("edit {}", target.id),
+            "Edited.\n",
+        )
+        .await?
+    };
     if output.starts_with("Pending.") {
         return Ok(output);
     }
@@ -621,17 +644,30 @@ async fn delete(fs: &ChatFs, conversation: Option<&str>, message: Option<&str>) 
         .ok_or_else(|| Error::invalid("delete requires a message path"))?;
     let target = fs.message_by_id(&conversation, message).await?;
     if !fs.can_modify_message(&target, "delete", &conversation) {
-        return Err(Error::permission("the bot may not retract this message"));
+        return Err(Error::permission(
+            "the account may not retract this message",
+        ));
     }
     let path = fs.message_path(&conversation, &target);
-    let output = command_action_text(
-        fs,
-        Some(&conversation),
-        format!("/retract {}", target.id),
-        format!("retract {}", target.id),
-        "Retracted.\n",
-    )
-    .await?;
+    let output = if fs.inner.api.is_user() {
+        fs.inner
+            .api
+            .browser_operation(
+                &conversation,
+                serde_json::json!({"kind": "retract", "id": target.id}),
+                false,
+            )
+            .await?
+    } else {
+        command_action_text(
+            fs,
+            Some(&conversation),
+            format!("/retract {}", target.id),
+            format!("retract {}", target.id),
+            "Retracted.\n",
+        )
+        .await?
+    };
     if output.starts_with("Pending.") {
         return Ok(output);
     }
@@ -648,6 +684,18 @@ async fn command_action_text(
     success: &'static str,
 ) -> Result<String> {
     let key = uuid::Uuid::new_v4().to_string();
+    if fs.inner.api.is_user() {
+        let result = fs
+            .inner
+            .api
+            .execute_command(conversation, &command, &key)
+            .await?;
+        return if result.result.trim().is_empty() {
+            Ok(success.to_owned())
+        } else {
+            Ok(format!("{}\n", result.result.trim_end_matches('\n')))
+        };
+    }
     fs.add_pending(Pending {
         key: key.clone(),
         description,
@@ -724,10 +772,18 @@ async fn reaction_action(
     let target = fs.message_by_id(conversation, message).await?;
     let message_id = target.id.clone();
     let path = fs.message_path(conversation, &target);
-    fs.inner
-        .api
-        .set_reaction(conversation, &message_id, emoji, active)
-        .await?;
+    if fs.inner.api.is_user() {
+        fs.inner.api.browser_operation(
+            conversation,
+            serde_json::json!({"kind": "react", "id": message_id, "reaction": emoji, "active": active}),
+            false,
+        ).await?;
+    } else {
+        fs.inner
+            .api
+            .set_reaction(conversation, &message_id, emoji, active)
+            .await?;
+    }
     if let Err(error) = fs.reload_message(conversation, &message_id).await {
         tracing::debug!(%error, "reaction update could not be refreshed");
     }

@@ -126,9 +126,14 @@ async fn dispatch(fs: &ChatFs, request: &Request) -> Result<String> {
 fn status(fs: &ChatFs) -> String {
     let mut out = String::new();
     let snapshot = fs.snapshot();
+    let state = match fs.require_session() {
+        Err(_) => "authentication-required",
+        Ok(()) if fs.connected() => "connected",
+        Ok(()) => "reconnecting",
+    };
     out.push_str(&format!(
-        "connected\t{}\n",
-        if fs.connected() { "yes" } else { "no" }
+        "connected\t{}\nconnection\t{state}\n",
+        if state == "connected" { "yes" } else { "no" }
     ));
     if let Some(snapshot) = snapshot {
         out.push_str(&format!(

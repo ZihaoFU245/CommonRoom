@@ -94,6 +94,7 @@ pub enum OpenKind {
         buffer: Vec<u8>,
         dirty: bool,
         valid: bool,
+        uncertain: bool,
     },
 }
 
@@ -101,6 +102,7 @@ pub struct OpenHandle {
     pub ino: u64,
     pub conversation: Option<String>,
     pub kind: OpenKind,
+    pub generation: u64,
 }
 
 pub struct DownloadState {
@@ -214,7 +216,7 @@ impl ChatFs {
             "{:016x}",
             crate::fs::paths::fnv1a(mountpoint.as_os_str().as_encoded_bytes())
         ));
-        let state_lock = if config.read_only {
+        let state_lock = if config.read_only || api.is_user() {
             None
         } else {
             std::fs::create_dir_all(&state_dir)?;
@@ -236,7 +238,7 @@ impl ChatFs {
                 })?;
             Some(lock)
         };
-        let pending = if config.read_only {
+        let pending = if config.read_only || api.is_user() {
             HashMap::new()
         } else {
             load_pending(&state_dir)?
@@ -354,13 +356,38 @@ impl ChatFs {
                 refresh.clear();
             }
         }
+        if let Some(browser) = &self.inner.api.browser {
+            *browser
+                .snapshot
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&snapshot));
+        }
+        if self.inner.api.is_user()
+            && let Ok(mut counts) = self.inner.unread_counts.lock()
+        {
+            *counts = snapshot
+                .conversations
+                .iter()
+                .filter_map(|conversation| {
+                    Some((conversation.id.clone(), conversation.unread.as_ref()?.count))
+                })
+                .collect();
+        }
         self.set_presence(snapshot.online.clone());
         self.seed_rooms(&snapshot).await;
         self.prune_rooms(&snapshot);
         snapshot
     }
 
+    pub(crate) fn require_session(&self) -> Result<()> {
+        if let Some(browser) = &self.inner.api.browser {
+            browser.require_session()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn require_conversation_read(&self, conversation: &str) -> Result<()> {
+        self.require_session()?;
         let snapshot = self
             .snapshot()
             .ok_or_else(|| Error::unavailable("account snapshot unavailable"))?;
@@ -449,7 +476,7 @@ impl ChatFs {
     /// an upstream reconnect. A reconnect may have missed deletions, edits and
     /// retention gaps; the next read joins a fresh bounded history fetch.
     pub async fn reset_history_cache(&self) {
-        self.inner.resync_generation.fetch_add(1, Ordering::Relaxed);
+        self.inner.resync_generation.fetch_add(1, Ordering::AcqRel);
         let rooms: Vec<Arc<tokio::sync::Mutex<RoomState>>> = self
             .inner
             .rooms
@@ -460,6 +487,20 @@ impl ChatFs {
             .collect();
         for room in rooms {
             room.lock().await.tail = None;
+        }
+        if self.inner.api.is_user() {
+            let mut tree = self.tree_write();
+            let cached: Vec<_> = tree
+                .room_roots()
+                .flat_map(|(_, room)| {
+                    ["messages", "attachments"]
+                        .into_iter()
+                        .filter_map(|name| tree.child(*room, name).map(|child| child.ino))
+                })
+                .collect();
+            for ino in cached {
+                tree.remove_subtree(ino);
+            }
         }
     }
 
@@ -571,7 +612,8 @@ impl ChatFs {
                         .conversations
                         .iter()
                         .find(|conversation| {
-                            snapshot.conversation_name(&conversation.id) == id_or_name
+                            conversation.view == id_or_name
+                                || snapshot.conversation_name(&conversation.id) == id_or_name
                         })
                         .map(|conversation| conversation.id.clone())
                 })
@@ -649,6 +691,22 @@ impl ChatFs {
         Ok(tail_snapshot(state.tail.as_ref()))
     }
 
+    pub async fn invalidate_tail(&self, conversation: &str) {
+        let slot = self.room_state(conversation);
+        if let Some(tail) = slot.lock().await.tail.as_mut() {
+            tail.fetched_at = Instant::now() - self.config().metadata_ttl;
+        }
+    }
+
+    pub fn unread_count(&self, conversation: &Conversation) -> Option<u64> {
+        self.inner
+            .unread_counts
+            .lock()
+            .ok()
+            .and_then(|counts| counts.get(&conversation.id).copied())
+            .or_else(|| conversation.unread.as_ref().map(|unread| unread.count))
+    }
+
     pub async fn fetch_older(&self, conversation_id: &str) -> Result<bool> {
         self.require_conversation_read(conversation_id)?;
         let slot = self.room_state(conversation_id);
@@ -696,7 +754,9 @@ impl ChatFs {
         // mount can be browsed without knowing a message id first. The server
         // API addresses messages by id alone.
         let id = id.rsplit('/').find(|part| !part.is_empty()).unwrap_or(id);
-        if let Some(message) = self.cached_message(conversation_id, id).await {
+        if !self.inner.api.is_user()
+            && let Some(message) = self.cached_message(conversation_id, id).await
+        {
             return Ok(message);
         }
         let located = self
@@ -704,9 +764,14 @@ impl ChatFs {
             .api
             .history_by_message(conversation_id, id)
             .await?;
-        if let Some(message) = located.messages.first() {
+        if let Some(message) = located
+            .messages
+            .into_iter()
+            .find(|message| message.id == id)
+        {
+            self.require_conversation_read(conversation_id)?;
             self.insert_message(conversation_id, message.clone()).await;
-            return Ok(message.clone());
+            return Ok(message);
         }
         Err(Error::not_found(format!("message `{id}` is not visible")))
     }
@@ -995,6 +1060,10 @@ impl ChatFs {
         self.inner.next_fh.fetch_add(1, Ordering::Relaxed)
     }
 
+    pub fn resync_generation(&self) -> u64 {
+        self.inner.resync_generation.load(Ordering::Acquire)
+    }
+
     pub fn store_handle(&self, handle: OpenHandle) -> u64 {
         let fh = self.next_handle();
         if let Ok(mut opens) = self.inner.opens.lock() {
@@ -1006,7 +1075,9 @@ impl ChatFs {
     pub fn handle_kind(&self, fh: u64, ino: u64) -> Option<OpenKind> {
         self.inner.opens.lock().ok().and_then(|opens| {
             opens.get(&fh).and_then(|handle| {
-                if handle.ino != ino {
+                if handle.ino != ino
+                    || (self.inner.api.is_user() && handle.generation != self.resync_generation())
+                {
                     return None;
                 }
                 Some(match &handle.kind {
@@ -1019,14 +1090,33 @@ impl ChatFs {
                         buffer,
                         dirty,
                         valid,
+                        uncertain,
                     } => OpenKind::Setting {
                         scope: scope.clone(),
                         kind: *kind,
                         buffer: buffer.clone(),
                         dirty: *dirty,
                         valid: *valid,
+                        uncertain: *uncertain,
                     },
                 })
+            })
+        })
+    }
+
+    pub fn handle_has_writes(&self, fh: u64, ino: u64) -> bool {
+        self.inner.opens.lock().is_ok_and(|opens| {
+            opens.get(&fh).is_some_and(|handle| {
+                handle.ino == ino
+                    && matches!(
+                        handle.kind,
+                        OpenKind::Body(_)
+                            | OpenKind::Setting { dirty: true, .. }
+                            | OpenKind::Setting {
+                                uncertain: true,
+                                ..
+                            }
+                    )
             })
         })
     }
@@ -1058,6 +1148,15 @@ impl ChatFs {
             *current = buffer;
             *current_dirty = dirty;
             *current_valid = valid;
+        }
+    }
+
+    pub fn mark_setting_uncertain(&self, fh: u64) {
+        if let Ok(mut opens) = self.inner.opens.lock()
+            && let Some(handle) = opens.get_mut(&fh)
+            && let OpenKind::Setting { uncertain, .. } = &mut handle.kind
+        {
+            *uncertain = true;
         }
     }
 
@@ -1225,6 +1324,12 @@ impl ChatFs {
     }
 
     pub fn has_operation(&self, name: &str) -> bool {
+        if self.inner.api.is_user() {
+            return matches!(
+                name,
+                "read" | "send" | "react" | "commands" | "media_upload" | "profile" | "read_ack"
+            );
+        }
         self.operations().get(name).copied().unwrap_or(false)
     }
 

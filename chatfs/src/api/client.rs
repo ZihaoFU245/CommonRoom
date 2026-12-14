@@ -26,6 +26,7 @@ pub struct ApiClient {
     http: reqwest::Client,
     upload_http: reqwest::Client,
     pub(super) auth_headers: HeaderMap,
+    pub(crate) browser: Option<Arc<super::browser::Browser>>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -49,6 +50,11 @@ impl ApiClient {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(45))
+            .redirect(if auth_headers.contains_key(reqwest::header::ORIGIN) {
+                reqwest::redirect::Policy::none()
+            } else {
+                reqwest::redirect::Policy::default()
+            })
             .user_agent(concat!("chatfsd/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|error| Error::unavailable(format!("HTTP client setup failed: {error}")))?;
@@ -63,7 +69,47 @@ impl ApiClient {
             http,
             upload_http,
             auth_headers,
+            browser: None,
         })
+    }
+
+    pub(crate) fn bind_browser(
+        &mut self,
+        file: super::session::SessionFile,
+        saved: super::session::SavedSession,
+    ) {
+        self.browser = Some(Arc::new(super::browser::Browser::new(file, saved)));
+    }
+
+    pub fn is_user(&self) -> bool {
+        self.browser.is_some()
+    }
+
+    pub(super) fn endpoint(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        self.auth(self.http.request(method, self.config.api_url(path)))
+    }
+
+    pub(crate) async fn browser_operation(
+        &self,
+        conversation: &str,
+        operation: Value,
+        markdown: bool,
+    ) -> Result<String, Error> {
+        self.browser
+            .as_ref()
+            .ok_or_else(|| Error::unsupported("browser operation requires a user session"))?
+            .submit(
+                json!({"operation": operation, "markdown": markdown}),
+                Some(conversation),
+            )
+            .await
+    }
+
+    fn history_selector(&self, conversation: &str) -> Result<(&'static str, String), Error> {
+        match &self.browser {
+            Some(browser) => Ok(("view", browser.view(conversation)?)),
+            None => Ok(("conversation_id", conversation.to_owned())),
+        }
     }
 
     fn auth(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -72,13 +118,24 @@ impl ApiClient {
 
     async fn error_from(&self, response: reqwest::Response) -> Error {
         let status = response.status().as_u16();
+        if status == 401 && self.auth_headers.contains_key(reqwest::header::ORIGIN) {
+            if let Some(browser) = &self.browser {
+                browser.revoked.cancel();
+            }
+            return Error::Authentication;
+        }
         let text = response.text().await.unwrap_or_default();
+        let browser_message = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|body| body.get("error")?.as_str().map(str::to_owned));
         let parsed = serde_json::from_str::<ApiErrorEnvelope>(&text)
             .map(|envelope| envelope.error)
             .or_else(|_| serde_json::from_str::<ApiErrorBody>(&text))
             .ok();
         let detail = parsed.unwrap_or_default();
-        let message = if detail.message.trim().is_empty() {
+        let message = if let Some(message) = browser_message {
+            message
+        } else if detail.message.trim().is_empty() {
             let text = text.trim();
             if text.is_empty() {
                 "server returned an empty error".to_owned()
@@ -106,17 +163,24 @@ impl ApiClient {
         }
     }
 
-    async fn json<T: DeserializeOwned>(
+    pub(super) async fn request(
         &self,
         request: reqwest::RequestBuilder,
-    ) -> Result<T, Error> {
-        let response = request
-            .send()
-            .await
-            .map_err(|error| Error::unavailable(format!("request failed: {error}")))?;
+    ) -> Result<reqwest::Response, Error> {
+        let response = request.send().await.map_err(|error| {
+            Error::unavailable(format!("request failed: {}", error.without_url()))
+        })?;
         if !response.status().is_success() {
             return Err(self.error_from(response).await);
         }
+        Ok(response)
+    }
+
+    pub(super) async fn json<T: DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<T, Error> {
+        let response = self.request(request).await?;
         let text = response
             .text()
             .await
@@ -126,14 +190,11 @@ impl ApiClient {
     }
 
     async fn empty(&self, request: reqwest::RequestBuilder) -> Result<(), Error> {
-        let response = request
-            .send()
-            .await
-            .map_err(|error| Error::unavailable(format!("request failed: {error}")))?;
-        if !response.status().is_success() {
-            return Err(self.error_from(response).await);
+        let result = self.request(request).await;
+        match result {
+            Err(Error::Unavailable(_)) if self.is_user() => Err(Error::Uncertain),
+            result => result.map(|_| ()),
         }
-        Ok(())
     }
 
     pub(super) async fn clear_workers(&self) -> Result<usize, Error> {
@@ -164,8 +225,13 @@ impl ApiClient {
         Ok(issued.token)
     }
     pub async fn snapshot(&self) -> Result<Snapshot, Error> {
-        self.json(self.auth(self.http.get(self.config.api_url("api/me"))))
-            .await
+        let mut snapshot = self
+            .json(self.endpoint(reqwest::Method::GET, "api/me"))
+            .await?;
+        if let Some(browser) = &self.browser {
+            browser.project(&mut snapshot)?;
+        }
+        Ok(snapshot)
     }
 
     pub async fn history(
@@ -179,7 +245,8 @@ impl ApiClient {
         let mut url = url::Url::parse(&self.config.api_url("api/history"))?;
         {
             let mut query = url.query_pairs_mut();
-            query.append_pair("conversation_id", conversation_id);
+            let (selector, value) = self.history_selector(conversation_id)?;
+            query.append_pair(selector, &value);
             query.append_pair("limit", &limit.to_string());
             if let Some(before) = before {
                 query.append_pair("before", &before.to_string());
@@ -206,7 +273,8 @@ impl ApiClient {
         let mut url = url::Url::parse(&self.config.api_url("api/history"))?;
         {
             let mut query = url.query_pairs_mut();
-            query.append_pair("conversation_id", conversation_id);
+            let (selector, value) = self.history_selector(conversation_id)?;
+            query.append_pair(selector, &value);
             query.append_pair("limit", &limit.to_string());
             if let Some(start) = start {
                 query.append_pair("start", &start.to_string());
@@ -226,7 +294,8 @@ impl ApiClient {
         let mut url = url::Url::parse(&self.config.api_url("api/history"))?;
         {
             let mut query = url.query_pairs_mut();
-            query.append_pair("conversation_id", conversation_id);
+            let (selector, value) = self.history_selector(conversation_id)?;
+            query.append_pair(selector, &value);
             query.append_pair("message_id", message_id);
             query.append_pair("limit", "1");
         }
@@ -253,14 +322,7 @@ impl ApiClient {
     }
 
     pub async fn download(&self, media_id: &str) -> Result<Vec<u8>, Error> {
-        let response = self
-            .auth(
-                self.http
-                    .get(self.config.api_url(&format!("api/media/{media_id}/file"))),
-            )
-            .send()
-            .await
-            .map_err(|error| Error::unavailable(format!("download failed: {error}")))?;
+        let response = self.media_response(media_id, None).await?;
         if !response.status().is_success() {
             return Err(self.error_from(response).await);
         }
@@ -319,8 +381,9 @@ impl ApiClient {
     }
 
     pub async fn mark_read(&self, conversation_id: &str, through: u64) -> Result<(), Error> {
+        let (selector, value) = self.history_selector(conversation_id)?;
         let body = json!({
-            "conversation_id": conversation_id,
+            (selector): value,
             "through": through,
             "acknowledge_shared_unread": true,
         });
@@ -357,6 +420,9 @@ impl ApiClient {
         &self,
         conversation_id: Option<&str>,
     ) -> Result<Vec<super::types::Command>, Error> {
+        if let Some(browser) = &self.browser {
+            return browser.commands(conversation_id);
+        }
         let mut url = url::Url::parse(&self.config.api_url("api/bot/commands"))?;
         if let Some(id) = conversation_id {
             url.query_pairs_mut().append_pair("conversation_id", id);
@@ -373,6 +439,15 @@ impl ApiClient {
         command: &str,
         key: &str,
     ) -> Result<CommandResult, Error> {
+        if let Some(browser) = &self.browser {
+            let result = browser
+                .submit(json!({"text": command, "markdown": true}), conversation_id)
+                .await?;
+            return Ok(CommandResult {
+                result,
+                ..CommandResult::default()
+            });
+        }
         let body = json!({ "conversation_id": conversation_id, "command": command });
         self.json(
             self.auth(self.http.post(self.config.api_url("api/bot/commands")))
@@ -484,14 +559,8 @@ impl ApiClient {
     ) -> Result<Vec<u8>, Error> {
         let end = offset.saturating_add(length).saturating_sub(1);
         let mut response = self
-            .auth(
-                self.http
-                    .get(self.config.api_url(&format!("api/media/{media_id}/file"))),
-            )
-            .header(RANGE, format!("bytes={offset}-{end}"))
-            .send()
-            .await
-            .map_err(|error| Error::unavailable(format!("download failed: {error}")))?;
+            .media_response(media_id, Some(format!("bytes={offset}-{end}")))
+            .await?;
         let status = response.status();
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
             return Ok(Vec::new());
@@ -534,9 +603,55 @@ impl ApiClient {
         Ok(output)
     }
 
+    async fn media_response(
+        &self,
+        media_id: &str,
+        range: Option<String>,
+    ) -> Result<reqwest::Response, Error> {
+        let url = self.config.api_url(&format!("api/media/{media_id}/file"));
+        let add_range = |request: reqwest::RequestBuilder| match &range {
+            Some(range) => request.header(RANGE, range),
+            None => request,
+        };
+        let response = add_range(self.auth(self.http.get(url)))
+            .send()
+            .await
+            .map_err(|error| {
+                Error::unavailable(format!("download failed: {}", error.without_url()))
+            })?;
+        if !response.status().is_redirection() {
+            return Ok(response);
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| Error::invalid("media redirect did not include a URL"))?;
+        let target = response.url().join(location)?;
+        let response = add_range(self.upload_http.get(target))
+            .send()
+            .await
+            .map_err(|error| {
+                Error::unavailable(format!("download failed: {}", error.without_url()))
+            })?;
+        if !response.status().is_success()
+            && response.status() != reqwest::StatusCode::RANGE_NOT_SATISFIABLE
+        {
+            return Err(Error::unavailable(format!(
+                "attachment storage returned HTTP {}",
+                response.status()
+            )));
+        }
+        Ok(response)
+    }
+
     pub async fn open_socket(&self, resume: Option<&str>) -> Result<Socket, Error> {
         let mut url = self.config.ws_url.clone();
-        url.query_pairs_mut().append_pair("delta", "1");
+        if self.is_user() {
+            url.query_pairs_mut().append_pair("colors", "1");
+        } else {
+            url.query_pairs_mut().append_pair("delta", "1");
+        }
         if let Some(token) = resume {
             url.query_pairs_mut().append_pair("resume", token);
         }
@@ -547,7 +662,15 @@ impl ApiClient {
         request.headers_mut().extend(self.auth_headers.clone());
         let (socket, _) = tokio_tungstenite::connect_async(request)
             .await
-            .map_err(|error| Error::unavailable(format!("websocket connect failed: {error}")))?;
+            .map_err(|error| {
+                if let Some(browser) = &self.browser
+                    && matches!(&error, tokio_tungstenite::tungstenite::Error::Http(response) if response.status().as_u16() == 401)
+                {
+                    browser.revoked.cancel();
+                    return Error::Authentication;
+                }
+                Error::unavailable(format!("websocket connect failed: {error}"))
+            })?;
         Ok(socket)
     }
 
@@ -571,9 +694,15 @@ impl ApiClient {
                     return Ok(Some(frame));
                 }
                 Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(bytes))) => {
-                    let _ = socket
+                    socket
                         .send(tokio_tungstenite::tungstenite::Message::Pong(bytes))
-                        .await;
+                        .await
+                        .map_err(|error| {
+                            Error::unavailable(format!("websocket heartbeat failed: {error}"))
+                        })?;
+                    if self.is_user() {
+                        return Ok(Some(Frame::Unknown));
+                    }
                 }
                 Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) => {
                     return Ok(None);

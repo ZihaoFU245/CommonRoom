@@ -252,13 +252,21 @@ pub fn run_chatctl(args: ChatctlArgs) -> Result<()> {
     Ok(())
 }
 
-pub async fn run(config: Arc<Config>, credential: BotCredential) -> Result<()> {
+pub enum MountCredential {
+    Bot(BotCredential),
+    User(crate::api::session::SessionFile),
+}
+
+pub async fn run(config: Arc<Config>, credential: MountCredential) -> Result<()> {
     init_logging();
     let mountpoint = mount::check_mountpoint(&config.mountpoint, config.allow_stale)?;
     let runtime_dir =
         crate::fs::state::runtime_directory(&mountpoint, rustix::process::geteuid().as_raw());
     let mut sockets = RuntimeSockets::acquire(&runtime_dir)?;
-    let api = credential.connect(Arc::clone(&config)).await?;
+    let api = match credential {
+        MountCredential::Bot(credential) => credential.connect(Arc::clone(&config)).await?,
+        MountCredential::User(file) => file.connect(Arc::clone(&config)).await?,
+    };
     let snapshot = tokio::time::timeout(STARTUP_TIMEOUT, api.snapshot())
         .await
         .map_err(|_| {
@@ -325,8 +333,18 @@ fn spawn_refresh(fs: ChatFs) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(interval).await;
-            if let Err(error) = fs.refresh_snapshot().await {
-                tracing::debug!(%error, "background snapshot refresh failed");
+            let result = if let Some(browser) = &fs.inner.api.browser {
+                let mut saved = browser.saved.lock().await;
+                let result = browser.file.refresh(&fs.inner.api, &mut saved).await;
+                if matches!(result, Err(Error::Authentication)) {
+                    browser.revoked.cancel();
+                }
+                result
+            } else {
+                fs.refresh_snapshot().await.map(|_| ())
+            };
+            if let Err(error) = result {
+                tracing::debug!(%error, "background account refresh failed");
             }
         }
     })

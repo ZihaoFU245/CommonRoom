@@ -5,7 +5,12 @@ use serde::Deserialize;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Snapshot {
+    #[serde(default)]
     pub account: Account,
+    #[serde(default)]
+    pub account_access: Option<ConversationAccess>,
+    #[serde(default)]
+    pub commands: Vec<Command>,
     #[serde(default)]
     pub credential: serde_json::Value,
     #[serde(default)]
@@ -222,6 +227,8 @@ pub struct Conversation {
     pub unread: Option<Unread>,
     #[serde(default)]
     pub content_revision: u64,
+    #[serde(skip)]
+    pub(crate) shared_private: bool,
 }
 
 impl Conversation {
@@ -229,6 +236,9 @@ impl Conversation {
     /// `id` and carries the peer in `view` (`@direct:<peer>`); fixtures and
     /// older projections sometimes put the peer in `id`, so both are accepted.
     pub fn direct_peer(&self, snapshot: &Snapshot) -> Option<String> {
+        if self.shared_private {
+            return None;
+        }
         let from_view = self.view.strip_prefix("@direct:").map(str::to_owned);
         if let Some(peer) = from_view.filter(|peer| !peer.is_empty()) {
             return Some(peer);
@@ -266,10 +276,11 @@ impl Conversation {
     }
 
     pub fn is_direct(&self) -> bool {
-        self.view.starts_with("@direct:")
-            || self.id.starts_with("@direct:")
-            || self.view.starts_with("@private:")
-            || self.id.starts_with("@private:")
+        !self.shared_private
+            && (self.view.starts_with("@direct:")
+                || self.id.starts_with("@direct:")
+                || self.view.starts_with("@private:")
+                || self.id.starts_with("@private:"))
     }
 }
 
@@ -523,10 +534,22 @@ pub struct ApiErrorBody {
 pub enum Frame {
     Snapshot(Box<Snapshot>),
     Error {
+        #[serde(default)]
         error: ApiErrorBody,
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        text: String,
+    },
+    Notice {
+        id: u64,
+        text: String,
     },
     Conversation(Box<ConversationFrame>),
     ConversationDelta(Box<ConversationDeltaFrame>),
+    Read {
+        unread: BTreeMap<String, Unread>,
+    },
     Presence(PresenceFrame),
     Resumed(ResumedFrame),
     Interrupt(InterruptFrame),

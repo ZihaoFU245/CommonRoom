@@ -124,12 +124,17 @@ pub async fn run(fs: ChatFs) -> Result<()> {
         })
         .map_err(|error| Error::Mount(format!("cannot start FUSE thread: {error}")))?;
 
-    let recovery =
-        (!fs.config().read_only).then(|| tokio::spawn(super::actions::recover_pending(fs.clone())));
-    let finished = tokio::select! {
+    let recovery = (!fs.config().read_only && !fs.inner.api.is_user())
+        .then(|| tokio::spawn(super::actions::recover_pending(fs.clone())));
+    let shutdown = tokio::select! {
         result = &mut finished_rx => Ok(result),
-        signal = shutdown_signal() => {
-            tracing::info!(signal, "unmounting chatfs");
+        signal = shutdown_signal() => Err((signal, false)),
+        () = authentication_ended(&fs) => Err(("authentication ended", true)),
+    };
+    let (finished, auth_error) = match shutdown {
+        Ok(result) => (Ok(result), false),
+        Err((reason, auth_error)) => {
+            tracing::info!(reason, "unmounting chatfs");
             if let Err(error) = unmounter.unmount() {
                 tracing::warn!(%error, "session unmount failed");
                 #[cfg(target_os = "linux")]
@@ -141,9 +146,15 @@ pub async fn run(fs: ChatFs) -> Result<()> {
                     unmount(&mountpoint);
                 }
             }
-            tokio::time::timeout(UNMOUNT_JOIN_TIMEOUT, &mut finished_rx)
+            let finished = tokio::time::timeout(UNMOUNT_JOIN_TIMEOUT, &mut finished_rx)
                 .await
-                .map_err(|_| Error::Mount(format!("mountpoint `{}` is still busy after unmount", mountpoint.display())))
+                .map_err(|_| {
+                    Error::Mount(format!(
+                        "mountpoint `{}` is still busy after unmount",
+                        mountpoint.display()
+                    ))
+                });
+            (finished, auth_error)
         }
     };
     if let Some(recovery) = recovery {
@@ -153,9 +164,33 @@ pub async fn run(fs: ChatFs) -> Result<()> {
     thread
         .join()
         .map_err(|_| Error::Mount("FUSE thread panicked".to_owned()))?;
+    if auth_error {
+        return Err(Error::Authentication);
+    }
     finished
         .map_err(|_| Error::Mount("FUSE thread stopped unexpectedly".to_owned()))?
         .map_err(|error| Error::Mount(format!("FUSE session failed: {error}")))
+}
+
+async fn authentication_ended(fs: &ChatFs) {
+    let Some(browser) = &fs.inner.api.browser else {
+        return std::future::pending().await;
+    };
+    let mut expires = browser.expires.subscribe();
+    loop {
+        let remaining = std::time::Duration::from_secs(
+            (*expires.borrow_and_update()).saturating_sub(crate::api::types::unix_seconds()),
+        );
+        if remaining.is_zero() {
+            browser.revoked.cancel();
+            return;
+        }
+        tokio::select! {
+            () = browser.revoked.cancelled() => return,
+            _ = expires.changed() => {}
+            () = tokio::time::sleep(remaining.min(Duration::from_secs(30))) => {}
+        }
+    }
 }
 
 struct FuseMount {

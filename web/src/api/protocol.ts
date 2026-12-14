@@ -220,7 +220,7 @@ export type ServerFrame =
 type MessageOperation =
   | { kind: "send"; text: string; recipient?: string }
   | { kind: "reply" | "edit"; id: string; text: string }
-  | { kind: "react"; id: string; reaction: string }
+  | { kind: "react"; id: string; reaction: string; active?: boolean }
   | { kind: "retract"; id: string };
 
 export type ClientPayload = {

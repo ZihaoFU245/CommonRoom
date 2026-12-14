@@ -92,45 +92,45 @@ pub(crate) async fn history(
                 }
             })
             .await?;
-        if context.is_some() {
-            if input
+        if context.is_some()
+            && input
                 .content_revision
                 .is_some_and(|expected| expected != target.revision)
+        {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "Content revision changed; rescan history.",
+            ));
+        }
+        if let Some(message_id) = input.message_id.as_deref() {
+            if !crate::bots::models::valid_id(message_id) {
+                return Err(error(StatusCode::BAD_REQUEST, "Invalid message ID."));
+            }
+            if range.start.is_some()
+                || range.end.is_some()
+                || range.before.is_some()
+                || range.after.is_some()
+                || range.around.is_some()
             {
                 return Err(error(
-                    StatusCode::CONFLICT,
-                    "Content revision changed; rescan history.",
+                    StatusCode::BAD_REQUEST,
+                    "message_id cannot combine with sequence bounds.",
                 ));
             }
-            if let Some(message_id) = input.message_id.as_deref() {
-                if !crate::bots::models::valid_id(message_id) {
-                    return Err(error(StatusCode::BAD_REQUEST, "Invalid message ID."));
-                }
-                if range.start.is_some()
-                    || range.end.is_some()
-                    || range.before.is_some()
-                    || range.after.is_some()
-                    || range.around.is_some()
-                {
-                    return Err(error(
-                        StatusCode::BAD_REQUEST,
-                        "message_id cannot combine with sequence bounds.",
-                    ));
-                }
-                let (_, message) = store
-                    .locate_async(message_id)
-                    .await
-                    .map_err(crate::engine::EngineError::unavailable)?
-                    .filter(|(id, _)| id == &target.id)
-                    .ok_or_else(|| {
-                        error(
-                            StatusCode::NOT_FOUND,
-                            "Message is not retained in this conversation.",
-                        )
-                    })?;
-                range.around = Some(message.sequence);
-            }
+            let (_, message) = store
+                .locate_async(message_id)
+                .await
+                .map_err(crate::engine::EngineError::unavailable)?
+                .filter(|(id, _)| id == &target.id)
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::NOT_FOUND,
+                        "Message is not retained in this conversation.",
+                    )
+                })?;
+            range.around = Some(message.sequence);
         }
+
         let page = store
             .page_checked_async(&target.id, target.revision, range, &target.view)
             .await;

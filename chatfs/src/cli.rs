@@ -12,6 +12,10 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Establish a saved user session or check its status.
+    Login(LoginArgs),
+    /// Revoke and remove the saved user session.
+    Logout(SessionArgs),
     /// Mount the filesystem and run the daemon in the foreground.
     Mount(MountArgs),
     /// Internal: forward one mounted-file action to the running daemon.
@@ -33,11 +37,44 @@ pub struct MountArgs {
     /// CommonRoom server URL (default: http://127.0.0.1:3000).
     #[arg(long)]
     pub server: Option<String>,
+    /// Saved user session file (env: COMMONROOM_CREDENTIALS_FILE).
+    #[arg(long)]
+    pub credentials_file: Option<PathBuf>,
     /// Revoke all workers for the bot before issuing a replacement. Requires an issuer token.
     #[arg(long)]
     pub clear_workers: bool,
     #[command(flatten)]
     pub credentials: CredentialArgs,
+}
+
+#[derive(clap::Args)]
+pub struct LoginArgs {
+    #[command(flatten)]
+    pub session: SessionArgs,
+    /// Reuse an existing session without prompting for missing credentials.
+    #[arg(long)]
+    pub non_interactive: bool,
+    /// Enable CommonRoom's remembered session renewal.
+    #[arg(long)]
+    pub keep_logged_in: bool,
+    #[command(subcommand)]
+    pub command: Option<LoginCommand>,
+}
+
+#[derive(Subcommand)]
+pub enum LoginCommand {
+    /// Verify the saved session with CommonRoom.
+    Status,
+}
+
+#[derive(clap::Args)]
+pub struct SessionArgs {
+    /// CommonRoom server URL (env: COMMONROOM_SERVER).
+    #[arg(long, global = true)]
+    pub server: Option<String>,
+    /// Saved user session file (env: COMMONROOM_CREDENTIALS_FILE).
+    #[arg(long, global = true)]
+    pub credentials_file: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -100,6 +137,25 @@ pub struct ChatctlArgs {
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_and_status_accept_a_server_url() {
+        let server = "https://chat.example/chat/";
+        let login =
+            Cli::try_parse_from(["chatfsd", "login", "--server", server]).expect("parse login");
+        let status = Cli::try_parse_from(["chatfsd", "login", "status", "--server", server])
+            .expect("parse status");
+        for (cli, is_status) in [(login, false), (status, true)] {
+            let Command::Login(args) = cli.command else {
+                panic!("expected login");
+            };
+            assert_eq!(args.session.server.as_deref(), Some(server));
+            assert_eq!(
+                matches!(args.command, Some(LoginCommand::Status)),
+                is_status
+            );
+        }
+    }
 
     #[test]
     fn parses_plain_mount_spec() {

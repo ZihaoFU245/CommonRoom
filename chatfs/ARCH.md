@@ -14,12 +14,14 @@ the server.
 | `src/fs/` | Inodes, paths, access modes, conversation and attachment caches, and file operations. |
 | `src/config.rs`, `src/cli.rs` | Mount configuration and command-line entry points. |
 
-A future `chatfsd login` can construct an authenticated client with browser
-session headers and adapt the browser snapshot to the account and
-conversation directory ChatFS consumes. Shared endpoints such as
-`/api/history`, `/api/messages`, `/api/reactions`, and `/ws` already accept
-browser and worker sessions. Provisioning and the native command catalogue
-use bot-specific routes.
+User mounts authenticate with CommonRoom's browser session cookie.
+`api/session.rs` checks, renews and revokes sessions and stores them in
+a private file. `api/browser.rs` binds the browser projection to its
+stable account ID and maps mounted conversation IDs to browser views.
+User actions wait for a correlated acknowledgement on the browser
+WebSocket. A disconnect drops in-flight actions with uncertain outcomes
+and the next connection loads a fresh snapshot. Bot mounts use the
+worker projection and keyed HTTP mutations for eligible retries.
 
 ## Mounted tree
 
@@ -77,7 +79,8 @@ scope, which can be overridden with `--in`. Each directory shares a catalogue
 refresh across concurrent lookups. A fresh snapshot invalidates the directory
 cache, which also expires after the metadata TTL. If a refresh temporarily
 fails, the directory serves its last listing and retries after one second.
-Help and execution contact the server in the selected scope.
+User help reads the catalogue from the authorized snapshot, and user commands
+execute in the selected WebSocket scope. Bot help and execution use the bot API.
 
 | Entry | Mode and behavior |
 | --- | --- |

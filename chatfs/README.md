@@ -1,9 +1,9 @@
 # ChatFS
 
 ChatFS exposes CommonRoom as a filesystem on Linux and macOS for agents and shell users.
-A mount currently authenticates as a bot account. The daemon keeps the
-authenticated session and caches. Mounted commands forward requests to it
-over a private Unix socket.
+Sign in with a CommonRoom user account or mount with bot credentials. The
+daemon holds the session and caches. Mounted commands forward requests over
+a private Unix socket.
 
 ## Requirements
 
@@ -14,8 +14,8 @@ over a private Unix socket.
   If macFUSE is missing from the list, see the
   [LaunchServices registration fix](https://github.com/macfuse/macfuse/wiki/Troubleshooting#fskit-file-system-extensions-become-unavailable-after-repeated-mounts).
 - Rust 1.94 or newer to build.
-- A CommonRoom issuer token or scoped worker token. A worker needs `read`
-  and the operations it will use. Workers expire within 24 hours.
+- A CommonRoom user account, bot issuer token, or bot worker token.
+  A worker needs `read` and the operations it will use. Workers expire within 24 hours.
 
 ## Build
 
@@ -31,7 +31,61 @@ Linux uses the released `fuser` 0.19 with its native Rust mount implementation.
 The macOS build pins an upstream `fuser` revision that loads macFUSE's FSKit
 framework at runtime. Both use the same Cargo lockfile.
 
-## Mount
+## Mount a user account
+
+```sh
+export COMMONROOM_SERVER=https://chat.example/chat/
+mkdir -p -m 700 "$HOME/.chatfs-mounts/commonroom"
+chatfsd login --keep-logged-in
+chatfsd login status
+chatfsd mount "$HOME/.chatfs-mounts/commonroom"
+```
+
+Login prompts in the terminal for any missing username or password. Set
+`COMMONROOM_USERNAME` and one of `COMMONROOM_PASSWORD` or
+`COMMONROOM_PASSWORD_FILE` for unattended login, and pass `--non-interactive`
+to disable prompts. A password file contains the password with an optional
+final newline. Login checks the saved session before opening the password file
+or reading the password environment variable.
+
+ChatFS stores the server-issued session in a private file under
+`$XDG_STATE_HOME/chatfs/credentials/`, falling back to
+`~/.local/state/chatfs/credentials/`. The default file is scoped to the
+server URL, including its deployment path. Pass `--credentials-file PATH`
+or set `COMMONROOM_CREDENTIALS_FILE` to choose a file. Use distinct files
+to keep multiple accounts signed in on the same deployment. Pass the same
+server and file to `login`, `login status`, `mount`, and `logout`.
+
+`chatfsd login status` reports the account ID and keep-logged-in setting
+from CommonRoom. It exits with 0 for a valid session, 1 when sign-in is
+required, and 2 when the check fails. `--keep-logged-in` enables
+CommonRoom's remembered sessions. A running mount records activity and saves
+the renewed expiry. `chatfsd logout` revokes the session and removes the
+local file after CommonRoom confirms revocation.
+
+Each mount is bound to the account that opened it. `chatctl status` reports
+the account and live connection state. A temporary outage puts the
+mount into `reconnecting`. After reconnect, ChatFS reloads the authorized
+view and invalidates open file handles so reopening a file reads the new
+view. Expiry or revocation ends access and the daemon unmounts with an
+authentication error.
+
+### Run under systemd
+
+The [example unit](chatfs.service) assumes a regular user named `chatfs`,
+an owned mountpoint at `/mnt/chat`, and the binary installed at
+`/usr/local/bin/chatfsd`. Give the service user access to FUSE and create
+the mountpoint before starting the unit. Place the CommonRoom password in
+the root-owned `/etc/chatfs/password` with mode `0600`. Set the deployment
+URL and CommonRoom username in the unit, install it as
+`/etc/systemd/system/chatfs.service`, then run
+`sudo systemctl daemon-reload` and `sudo systemctl enable --now chatfs`.
+
+systemd provides the password through `LoadCredential=` and stores the
+session in the private `StateDirectory=`. `ExecStartPre` reuses a valid
+session or signs in before starting the foreground mount.
+
+## Mount a bot
 
 For local development, run `./auto/build.sh debug` from the repository root,
 then start `./auto/debug.sh`.
@@ -160,8 +214,12 @@ Use the `author/message-id` reference from `recent` or `read` with the room's
 already knows the target. For either form, pass one quoted text argument or
 pipe or redirect a draft to stdin. Use `--` before text starting with a dash.
 
-On confirmation, `send` and both `reply` forms print the absolute path of the
-new message directory. A pending operation prints a status message instead.
+User sends and replies print `Sent.` once CommonRoom acknowledges the
+action. Bot sends and replies print the absolute path of the new message
+directory on confirmation. When the connection drops before acknowledging a
+user action, the command exits with an uncertain outcome. Inspect the
+conversation before retrying. ChatFS reconnects without replaying the action.
+A pending bot operation prints a status message.
 Server command launchers under `server/commands` default to global scope,
 even when the current directory is inside a conversation. A launcher under
 a room's or direct chat's `commands` directory defaults to that conversation.
@@ -193,8 +251,9 @@ cp /tmp/replacement.txt body
 ChatFS submits a complete replacement on close or `fsync`. The server trims
 outer whitespace and accepts nonempty UTF-8 text up to 4,000 characters.
 Blank or invalid replacements preserve the previous message. If the server
-reply is delayed, close or `fsync` can return `EAGAIN` while the edit is
-pending. Check `chatctl status` for pending operations. Editors that
+reply is delayed on a bot mount, close or `fsync` can return `EAGAIN`
+while the edit is pending. Check `chatctl status` for pending operations.
+On a user mount, a lost acknowledgement is reported as an I/O error. Editors that
 save by creating and renaming a temporary file inside the mount need a
 local draft. Copy the draft into `body` or pass it to `edit`.
 
@@ -246,7 +305,7 @@ Attachment bytes are cached under `$XDG_CACHE_HOME/chatfs/downloads` (or
 `~/.cache/chatfs/downloads`), separated by server, account, instance, and
 mountpoint. Idle files are evicted toward `cache_size` (default `256MiB`).
 
-Writable mounts keep pending send and native command records under
+Writable bot mounts keep pending send and native command records under
 `$XDG_STATE_HOME/chatfs/<instance>/<server>/<account>/pending.json` (or
 `~/.local/state/chatfs/…`). Use a distinct instance for a second writable
 mount of the same account and server. Records survive unmount and are
