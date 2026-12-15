@@ -6,32 +6,57 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
-use crate::api::types::Message;
+use crate::api::types::{CompletedUpload, Message};
 use crate::error::{Error, Result};
 use crate::fs::ChatFs;
 use crate::fs::state::{ACTION_TIMEOUT, MAX_ATTACHMENT, MAX_STDIN, Pending, PendingOperation};
 
 pub const READ_HELP: &str = "usage: read [--before REF] [--after REF] [--around REF] [--from REF] [--through REF] [--limit N]\n\nPrint a bounded room transcript. REF is an author/message-id reference from the transcript.\n";
-pub const SEND_HELP: &str = "usage: send [--attach PATH ...] [--reply REF]\n\nRead the body from stdin and send it to the room. Attachments are uploaded before the message.\n";
+pub const SEND_HELP: &str = "usage: send [--attach PATH]... [--reply REF] [--plain-text] [TEXT]
 
-const REPLY_HELP: &str = "usage: reply [--attach PATH ...] [TEXT]
+Send a message to the room. TEXT is one quoted argument; if omitted, read the
+body from stdin. Messages use Markdown by default; pass --plain-text to send
+text literally. Repeat --attach for each local file. Attachments are uploaded
+before the message and inserted as Markdown references.
+Use `--` before text that starts with a dash.
 
-Reply to this message. Quote text that contains spaces.
-If TEXT is omitted, read the body from stdin.
+  ./send 'Hello'
+  ./send --attach report.txt --attach screenshot.png 'Report attached'
+  ./send --attach report.txt </dev/null
+  ./send --plain-text 'Literal *text*'
+  printf '%s\\n' 'Hello' | ./send
+";
+
+const REPLY_HELP: &str = "usage: reply [--attach PATH]... [--plain-text] [TEXT]
+
+Reply to this message. Replies use Markdown by default; pass --plain-text to
+send text literally. Quote text that contains spaces. Repeat --attach for each
+local file. If TEXT is omitted, read the body from stdin.
 Use `--` before text that starts with a dash.
 
   ./reply 'Looks good'
+  ./reply --plain-text 'Literal *text*'
   ./reply < draft.txt
 ";
-const ROOM_REPLY_HELP: &str = "usage: reply REF [--attach PATH ...] [TEXT]
+const ROOM_REPLY_HELP: &str = "usage: reply REF [--attach PATH]... [--plain-text] [TEXT]
 
 Reply to a message in this conversation. REF is an author/message-id reference
-from recent or read. You can also pass a message ID.
-Quote text that contains spaces. If TEXT is omitted, read the body from stdin.
-Use `--` before text that starts with a dash.
+from recent or read. You can also pass a message ID. Replies use Markdown by
+default; pass --plain-text to send text literally. Quote text that contains
+spaces. Repeat --attach for each local file. If TEXT is omitted, read the body
+from stdin. Use `--` before text that starts with a dash.
 
-  ./reply alice/8421 'Looks good'
-  ./reply alice/8421 < draft.txt
+  ./reply alice/550e8400-e29b-41d4-a716-446655440000 'Looks good'
+  ./reply alice/550e8400-e29b-41d4-a716-446655440000 < draft.txt
+";
+const UPLOAD_HELP: &str = "usage: upload [--] PATH ...
+
+Upload local files to this conversation and print Markdown references.
+Uploads consume quota immediately. Unreferenced files may be cleaned up.
+Include the references in send or reply text to attach the files.
+Use -- before paths that start with a dash.
+
+  ./upload /tmp/report.pdf /tmp/screenshot.png
 ";
 const REACT_HELP: &str = "usage: react add|remove EMOJI
 
@@ -72,6 +97,7 @@ pub async fn execute(
             "send" => SEND_HELP.to_owned(),
             "reply" => REPLY_HELP.to_owned(),
             "room-reply" => ROOM_REPLY_HELP.to_owned(),
+            "upload" => UPLOAD_HELP.to_owned(),
             "react" => REACT_HELP.to_owned(),
             "edit" => EDIT_HELP.to_owned(),
             "delete" => DELETE_HELP.to_owned(),
@@ -98,6 +124,7 @@ pub async fn execute(
             .await
         }
         "read" => read(fs, conversation, argv).await,
+        "upload" => upload(fs, conversation, argv, caller_cwd).await,
         "react" => react(fs, conversation, message, argv).await,
         "edit" => {
             let conversation = conversation_id(fs, conversation)?;
@@ -119,17 +146,18 @@ pub fn read_stdin(action: &str, argv: &[String]) -> Result<Vec<u8>> {
     }
 
     let stdin = std::io::stdin();
-    if matches!(action, "reply" | "room-reply") {
+    if matches!(action, "send" | "reply" | "room-reply") {
+        let reply = action != "send";
         let args = if action == "room-reply" {
             room_reply_args(argv)?.1
         } else {
             argv
         };
-        let options = parse_send_args(args, true)?;
+        let options = parse_send_args(args, reply)?;
         if options.text.is_some() {
             return Ok(Vec::new());
         }
-        if std::io::IsTerminal::is_terminal(&stdin) {
+        if reply && std::io::IsTerminal::is_terminal(&stdin) {
             if options.attachments.is_empty() {
                 return Err(Error::invalid(
                     "reply needs TEXT or redirected stdin. See reply --help",
@@ -188,6 +216,7 @@ struct SendOptions<'a> {
     attachments: Vec<&'a Path>,
     reply_to: Option<String>,
     text: Option<&'a str>,
+    plain_text: bool,
 }
 
 fn room_reply_args(argv: &[String]) -> Result<(&str, &[String])> {
@@ -214,7 +243,7 @@ fn parse_send_args(argv: &[String], reply: bool) -> Result<SendOptions<'_>> {
     let mut positional_only = false;
     while let Some(arg) = args.next() {
         match arg {
-            "--" if reply && !positional_only => positional_only = true,
+            "--" if !positional_only => positional_only = true,
             "--attach" if !positional_only => {
                 let path = args
                     .next()
@@ -227,11 +256,13 @@ fn parse_send_args(argv: &[String], reply: bool) -> Result<SendOptions<'_>> {
                     .ok_or_else(|| Error::invalid("--reply needs a message reference"))?;
                 options.reply_to = Some(reference_id(reference));
             }
-            text if reply && (positional_only || !text.starts_with('-')) => {
+            "--plain-text" if !positional_only => options.plain_text = true,
+            text if positional_only || !text.starts_with('-') => {
                 if options.text.replace(text).is_some() {
-                    return Err(Error::invalid(
-                        "reply accepts one text argument. Quote text that contains spaces",
-                    ));
+                    let command = if reply { "reply" } else { "send" };
+                    return Err(Error::invalid(format!(
+                        "{command} accepts one text argument. Quote text that contains spaces"
+                    )));
                 }
             }
             other => {
@@ -241,6 +272,11 @@ fn parse_send_args(argv: &[String], reply: bool) -> Result<SendOptions<'_>> {
                 )));
             }
         }
+    }
+    if options.plain_text && !options.attachments.is_empty() {
+        return Err(Error::invalid(
+            "--plain-text cannot be combined with attachments; attachments are inserted as Markdown references",
+        ));
     }
     Ok(options)
 }
@@ -265,7 +301,9 @@ async fn send(
         attachments,
         mut reply_to,
         text,
+        plain_text,
     } = parse_send_args(argv, reply)?;
+    let markdown = !plain_text;
     if reply {
         let target = message
             .filter(|id| !id.is_empty())
@@ -281,26 +319,12 @@ async fn send(
             Err(error) => return Err(error),
         },
     };
-    for path in &attachments {
-        let (resolved, size) = attachment_source(path, caller_cwd)?;
-        let filename = resolved.file_name().map_or_else(
-            || "attachment".to_owned(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        let completed = fs
-            .inner
-            .api
-            .upload_file(&conversation, &filename, &resolved, size)
-            .await?;
-        let target = if completed.path.is_empty() {
-            format!("/api/media/{}/file", completed.media_id)
-        } else {
-            completed.path
-        };
+    let references = upload_files(fs, &conversation, attachments.into_iter(), caller_cwd).await?;
+    if !references.is_empty() {
         if !text.is_empty() {
             text.push_str("\n\n");
         }
-        text.push_str(&format!("![{filename}]({target})"));
+        text.push_str(&references.join("\n\n"));
     }
     if text.trim().is_empty() {
         return Err(Error::invalid(
@@ -314,7 +338,7 @@ async fn send(
         };
         fs.inner
             .api
-            .browser_operation(&conversation, operation, true)
+            .browser_operation(&conversation, operation, markdown)
             .await?;
         fs.invalidate_tail(&conversation).await;
         return Ok("Sent.\n".to_owned());
@@ -329,6 +353,7 @@ async fn send(
             conversation: conversation.clone(),
             text: text.clone(),
             reply_to: reply_to.clone(),
+            markdown,
         },
     })?;
     let api = fs.inner.api.clone();
@@ -341,7 +366,7 @@ async fn send(
             &future_conversation,
             &future_text,
             future_reply.as_deref(),
-            true,
+            markdown,
             &future_key,
         )
         .await
@@ -367,7 +392,7 @@ async fn send(
             Ok(format!("{}\n", fs.mountpoint().join(path).display()))
         }
         Ok(Err(error)) if outcome_unknown(&error) => {
-            spawn_send_retry(fs, conversation, text, reply_to, key);
+            spawn_send_retry(fs, conversation, text, reply_to, markdown, key);
             Ok("Pending. Check `chatctl status` for the result.\n".to_owned())
         }
         Ok(Err(error)) => {
@@ -375,7 +400,7 @@ async fn send(
             Err(error)
         }
         Err(_) => {
-            spawn_send_retry(fs, conversation, text, reply_to, key);
+            spawn_send_retry(fs, conversation, text, reply_to, markdown, key);
             Ok("Pending. Check `chatctl status` for the result.\n".to_owned())
         }
     }
@@ -386,13 +411,14 @@ fn spawn_send_retry(
     conversation: String,
     text: String,
     reply_to: Option<String>,
+    markdown: bool,
     key: String,
 ) {
     let api = fs.inner.api.clone();
     let fs = fs.clone();
     tokio::spawn(async move {
         if let Err(error) = api
-            .send_message(&conversation, &text, reply_to.as_deref(), true, &key)
+            .send_message(&conversation, &text, reply_to.as_deref(), markdown, &key)
             .await
         {
             tracing::warn!(%error, %key, "pending send could not be reconciled");
@@ -400,6 +426,118 @@ fn spawn_send_retry(
             fs.remove_pending(&key);
         }
     });
+}
+
+fn attachment_kind(content_type: &str) -> Option<&'static str> {
+    if content_type.starts_with("audio/") {
+        Some("audio")
+    } else if content_type.starts_with("video/") {
+        Some("video")
+    } else if content_type == "text/html" {
+        Some("html")
+    } else if content_type == "image/svg+xml" {
+        Some("svg")
+    } else {
+        None
+    }
+}
+
+fn media_markdown(media: &CompletedUpload, fallback_filename: &str) -> String {
+    let filename = if media.filename.is_empty() {
+        fallback_filename
+    } else {
+        &media.filename
+    };
+    let label: String = filename
+        .chars()
+        .map(|character| {
+            if matches!(character, '\\' | '[' | ']' | '<' | '>' | '\r' | '\n') {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let kind = attachment_kind(&media.content_type);
+    let image = media.content_type.starts_with("image/") && kind != Some("svg");
+    let path = &media.path;
+    let title = kind.map_or_else(String::new, |kind| format!(" \"media:{kind}\""));
+    let prefix = if image { "!" } else { "" };
+    format!("{prefix}[{label}]({path}{title})")
+}
+
+fn upload_paths(argv: &[String]) -> Result<Vec<&str>> {
+    let mut literal = false;
+    let mut paths = Vec::new();
+    for arg in argv {
+        if arg == "--" && !literal {
+            literal = true;
+        } else if literal || !arg.starts_with('-') {
+            paths.push(arg.as_str());
+        } else {
+            return Err(Error::invalid(format!(
+                "unknown upload argument `{arg}`. See upload --help"
+            )));
+        }
+    }
+    if paths.is_empty() {
+        return Err(Error::invalid("upload needs at least one file path"));
+    }
+    Ok(paths)
+}
+
+async fn upload(
+    fs: &ChatFs,
+    conversation: Option<&str>,
+    argv: &[String],
+    caller_cwd: Option<&Path>,
+) -> Result<String> {
+    require_writable(fs)?;
+    let conversation = conversation_id(fs, conversation)?;
+    if !fs.can_upload(&conversation) {
+        return Err(Error::permission(
+            "the account may not upload in this conversation",
+        ));
+    }
+    let paths = upload_paths(argv)?;
+    let references =
+        upload_files(fs, &conversation, paths.iter().map(Path::new), caller_cwd).await?;
+    Ok(format!("{}\n", references.join("\n")))
+}
+
+async fn upload_files<'a>(
+    fs: &ChatFs,
+    conversation: &str,
+    paths: impl Iterator<Item = &'a Path>,
+    caller_cwd: Option<&Path>,
+) -> Result<Vec<String>> {
+    // Check all local paths before reserving any server quota.
+    let sources = paths
+        .map(|path| attachment_source(path, caller_cwd))
+        .collect::<Result<Vec<_>>>()?;
+    let mut references = Vec::new();
+    for (resolved, size) in sources {
+        let filename = resolved.file_name().unwrap_or_default().to_string_lossy();
+        let result = fs
+            .inner
+            .api
+            .upload_file(conversation, &filename, &resolved, size)
+            .await;
+        #[cfg(target_os = "macos")]
+        fs.inner.quota_snapshot.lock().await.take();
+        let completed = match result {
+            Ok(media) => media,
+            Err(error) if references.is_empty() => return Err(error),
+            Err(error) => {
+                return Err(Error::invalid(format!(
+                    "Upload failed for {filename}: {error}\nAlready uploaded:\n{}",
+                    references.join("\n")
+                )));
+            }
+        };
+        references.push(media_markdown(&completed, &filename));
+    }
+    Ok(references)
 }
 
 fn attachment_source(path: &Path, caller_cwd: Option<&Path>) -> Result<(PathBuf, u64)> {
@@ -811,11 +949,12 @@ pub async fn recover_pending(fs: ChatFs) {
                 conversation,
                 text,
                 reply_to,
+                markdown,
             } => {
                 match fs
                     .inner
                     .api
-                    .send_message(&conversation, &text, reply_to.as_deref(), true, &key)
+                    .send_message(&conversation, &text, reply_to.as_deref(), markdown, &key)
                     .await
                 {
                     Ok(_) => fs.remove_pending(&key),
@@ -1080,7 +1219,106 @@ mod tests {
         assert!(!help_requested(&args));
         let options = parse_send_args(&args, true).expect("reply arguments");
         assert_eq!(options.text, Some("--help"));
-        assert_eq!(options.attachments, [Path::new("report.txt")]);
+        let args = ["--plain-text", "--attach", "report.txt"].map(String::from);
+        assert!(parse_send_args(&args, false).is_err());
+        assert!(parse_send_args(&args, true).is_err());
         assert!(parse_send_args(&["unquoted".into(), "words".into()], true).is_err());
+    }
+
+    #[test]
+    fn send_text_is_optional_and_supports_attachments_and_leading_dashes() {
+        let args = ["Hello"].map(String::from);
+        let options = parse_send_args(&args, false).expect("send text");
+        assert_eq!(options.text, Some("Hello"));
+        assert!(!options.plain_text);
+        let args = ["Hello", "world"].map(String::from);
+        assert!(
+            parse_send_args(&args, false).is_err(),
+            "send must reject two text arguments"
+        );
+        let args = ["--attach", "one.txt", "--attach", "two.txt"].map(String::from);
+        let options = parse_send_args(&args, false).expect("send attachments");
+        assert_eq!(
+            options.attachments,
+            [Path::new("one.txt"), Path::new("two.txt")]
+        );
+        let args = ["--plain-text", "--", "--help"].map(String::from);
+        let options = parse_send_args(&args, false).expect("send literal");
+        assert!(options.plain_text);
+        assert_eq!(options.text, Some("--help"));
+        let args = ["--plain-text", "--attach", "report.txt"].map(String::from);
+        assert!(parse_send_args(&args, false).is_err());
+        assert!(parse_send_args(&args, true).is_err());
+        let args = ["--reply", "alice/ID", "Hello"].map(String::from);
+        let options = parse_send_args(&args, false).expect("send reply");
+        assert_eq!(options.reply_to.as_deref(), Some("ID"));
+        assert_eq!(options.text, Some("Hello"));
+        assert!(
+            parse_send_args(&[], false)
+                .expect("send stdin")
+                .text
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn upload_accepts_multiple_paths_and_literal_leading_dashes() {
+        let args = ["one.txt", "two.txt"].map(String::from);
+        assert_eq!(
+            upload_paths(&args).expect("upload paths"),
+            ["one.txt", "two.txt"]
+        );
+        let args = ["--", "-literal.txt"].map(String::from);
+        assert_eq!(upload_paths(&args).expect("literal"), ["-literal.txt"]);
+        assert!(upload_paths(&[]).is_err());
+        assert!(upload_paths(&["--bogus".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn attachment_references_match_the_browser_markdown_shape() {
+        let media = |filename: &str, content_type: &str, path: &str| CompletedUpload {
+            media_id: "id".to_owned(),
+            filename: filename.to_owned(),
+            content_type: content_type.to_owned(),
+            path: path.to_owned(),
+            ..CompletedUpload::default()
+        };
+        assert_eq!(
+            media_markdown(&media("photo.png", "image/png", "/api/media/id/file"), "x"),
+            "![photo.png](/api/media/id/file)"
+        );
+        assert_eq!(
+            media_markdown(
+                &media("report.pdf", "application/pdf", "/api/media/id/file"),
+                "x"
+            ),
+            "[report.pdf](/api/media/id/file)"
+        );
+        assert_eq!(
+            media_markdown(&media("clip.mp4", "video/mp4", "/api/media/id/file"), "x"),
+            "[clip.mp4](/api/media/id/file \"media:video\")"
+        );
+        assert_eq!(
+            media_markdown(&media("page.html", "text/html", "/api/media/id/file"), "x"),
+            "[page.html](/api/media/id/file \"media:html\")"
+        );
+        assert_eq!(
+            media_markdown(
+                &media("vector.svg", "image/svg+xml", "/api/media/id/file"),
+                "x"
+            ),
+            "[vector.svg](/api/media/id/file \"media:svg\")"
+        );
+        assert_eq!(
+            media_markdown(
+                &media("", "image/png", "/api/media/id/file"),
+                "fallback.png"
+            ),
+            "![fallback.png](/api/media/id/file)"
+        );
+        assert_eq!(
+            media_markdown(&media("a[b]\nc", "application/pdf", "/x"), "x"),
+            "[a_b__c](/x)"
+        );
     }
 }

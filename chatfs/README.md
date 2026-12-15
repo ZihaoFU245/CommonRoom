@@ -31,6 +31,16 @@ Linux uses the released `fuser` 0.19 with its native Rust mount implementation.
 The macOS build pins an upstream `fuser` revision that loads macFUSE's FSKit
 framework at runtime. Both use the same Cargo lockfile.
 
+### Mounted media test
+
+Use an isolated, idle server with working object storage and a disposable bot
+mount created with `,library` and upload permission. This test uploads a file,
+checks quota before and after publication, and leaves a message in the room.
+
+```sh
+CHATFS_TEST_ROOM=/mnt/chat/lobby cargo test --locked --test mounted_media -- --ignored
+```
+
 ## Mount a user account
 
 ```sh
@@ -170,34 +180,42 @@ cd "$HOME/.chatfs-mounts/commonroom"
 ls
 cat README.md
 cat server/status
+cat server/media  # bot workers need library access
 cat engineering/recent
-cat engineering/messages/alice/8421/body
-cat engineering/messages/alice/8421/info
-cat engineering/messages/alice/8421/reactions
+# Replace these examples with references printed by recent or read.
+ref='alice/550e8400-e29b-41d4-a716-446655440000'
+earlier='alice/550e8400-e29b-41d4-a716-446655440001'
+cat engineering/messages/"$ref"/body
+cat engineering/messages/"$ref"/info
+cat engineering/messages/"$ref"/reactions
 
+engineering/send 'build finished'
+engineering/send --plain-text 'literal *text*'
+engineering/send --attach /tmp/one.txt --attach /tmp/two.txt 'two files'
 engineering/send < /tmp/message.txt
 printf '%s\n' 'build finished' | engineering/send
-engineering/reply alice/8421 'looks good'
-engineering/reply alice/8421 < /tmp/reply.txt
+engineering/reply "$ref" 'looks good'
+engineering/reply "$ref" < /tmp/reply.txt
+engineering/upload /tmp/report.pdf /tmp/screenshot.png
 engineering/reply --help
-engineering/messages/alice/8421/reply 'looks good'
-engineering/messages/alice/8421/reply < /tmp/reply.txt
-engineering/messages/alice/8421/reply --help
-engineering/messages/alice/8421/react add 👍
-engineering/messages/alice/8421/react remove 👍
-engineering/messages/alice/8421/edit 'corrected text'
-printf '%s\n' 'corrected text' | engineering/messages/alice/8421/edit
-engineering/messages/alice/8421/delete
+engineering/messages/"$ref"/reply 'looks good'
+engineering/messages/"$ref"/reply < /tmp/reply.txt
+engineering/messages/"$ref"/reply --help
+engineering/messages/"$ref"/react add 👍
+engineering/messages/"$ref"/react remove 👍
+engineering/messages/"$ref"/edit 'corrected text'
+printf '%s\n' 'corrected text' | engineering/messages/"$ref"/edit
+engineering/messages/"$ref"/delete
 
 engineering/read --limit 20
-engineering/read --around alice/8421 --limit 10
-engineering/read --from alice/8400 --through alice/8421
+engineering/read --around "$ref" --limit 10
+engineering/read --from "$earlier" --through "$ref"
 
 cat engineering/attachments/build-log.txt
 head -n 20 engineering/attachments/build-log.txt
 tail -n 30 engineering/attachments/build-log.txt
 cmp engineering/attachments/build-log.txt \
-    engineering/messages/alice/8421/attachments/build-log.txt
+    engineering/messages/"$ref"/attachments/build-log.txt
 cp engineering/attachments/build.tar.gz /tmp/
 
 printf '%s\n' 'report attached' | engineering/send --attach /tmp/report.txt
@@ -210,9 +228,16 @@ engineering/commands/room ls --help
 ```
 
 Use the `author/message-id` reference from `recent` or `read` with the room's
-`reply` launcher. The launcher inside an individual message directory
-already knows the target. For either form, pass one quoted text argument or
-pipe or redirect a draft to stdin. Use `--` before text starting with a dash.
+`reply` launcher or `send --reply`. The launcher inside an individual message
+directory already knows the target. Message IDs are UUIDs; replace the
+placeholder references above with the exact references printed by `recent` or
+`read`.
+The `send` and `reply` launchers accept one quoted text argument, or read a
+draft from stdin when no text is given. Use `--` before text starting with a
+dash. They use Markdown by default; `--plain-text` sends the text literally.
+Repeat `--attach` for several files, or upload first with the conversation's
+`upload` launcher and include the printed Markdown references in the message.
+See [Media, uploads, and Markdown](#media-uploads-and-markdown).
 
 User sends and replies print `Sent.` once CommonRoom acknowledges the
 action. Bot sends and replies print the absolute path of the new message
@@ -232,6 +257,37 @@ elevation. Run `sudo --help` to see which commands it can wrap.
 Mounted commands accept `--help` or `-h`. When calling through `chatfsd invoke`
 directly, put command flags after the separator, as in
 `chatfsd invoke "$HOME/.chatfs-mounts/commonroom/lobby/read" -- --help`.
+
+### Media, uploads, and Markdown
+
+`send` and `reply` use Markdown by default. Pass `--plain-text` to send text
+literally. Attachments are inserted as Markdown references and cannot be
+combined with `--plain-text`.
+
+Repeat `--attach` for each local file; include TEXT or redirect stdin, and use
+`</dev/null` for an attachment-only message. The server accepts multiple
+attachment references in one message. Alternatively, run `./upload FILE ...`
+in a conversation to upload files without sending. It prints one Markdown
+reference per file; include those references in a later `send` or `reply`
+body. Uploads consume quota immediately. Completion copies each file from
+staging to final storage before you send a message. Unreferenced uploads
+become eligible for cleanup after the pending grace period. If a batch fails
+partway through, the command exits with an error and lists completed references
+on stderr so you can reuse them.
+
+An upload becomes a message attachment when that message is sent. The
+server checks the conversation's read/send grants, the account's
+`w:media.upload` grant, and, for bots, the worker's `media_upload` operation.
+
+`server/media` is a read-only JSON summary combining the media configuration
+and the account library usage. It contains `enabled`, `max_size`, `usage`,
+`quota`, `cleanup_bytes`, `cleanup_objects`, `oldest_cleanup`, and
+`uploads_paused`. Byte-valued fields are decimal; `oldest_cleanup` is Unix
+seconds or null. When mounting with an issuer, append `,library` to the mount
+specification (for example, `chatfsd mount /mnt/chat,library`) to enable this
+file. This opts the worker into account-wide library management, including
+writes. ChatFS leaves that operation out by default. A pre-issued worker needs `library`
+to read this file and `media_upload` to upload or attach files.
 
 ### Editing a message
 
@@ -267,6 +323,18 @@ editing the bot's own messages with both grants:
 
 The mount also needs an account-wide worker with `read` and `commands`.
 A read-only mount preserves discovery and rejects edits.
+
+### Deleting a message
+
+CommonRoom exposes message retraction, and ChatFS mounts it as `delete` in a
+message directory when the account can use it. Retracting an own message needs
+`w:message.retract.own`; retracting any message needs
+`w:message.retract.any`. A bot mount also needs `/retract` in the room command
+catalogue and an account-wide worker with `commands`. The launcher uses the
+server's retraction path for both user and bot mounts. There is no separate
+HTTP media-delete route for chat attachments: retracting a message removes its
+references and the server cleans unreferenced uploads asynchronously. A
+read-only mount rejects the action.
 
 ### Settings
 

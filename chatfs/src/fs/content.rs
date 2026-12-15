@@ -38,7 +38,10 @@ impl ChatFs {
             NodeKind::EventsLink
             | NodeKind::AuthorLink { .. }
             | NodeKind::MessageAttachmentLink { .. } => 0o777,
-            NodeKind::Readme | NodeKind::Status | NodeKind::OnlineAccounts => 0o444,
+            NodeKind::Readme
+            | NodeKind::Status
+            | NodeKind::OnlineAccounts
+            | NodeKind::MediaQuota => 0o444,
             NodeKind::Launcher { .. } => 0o555,
             NodeKind::Setting {
                 scope,
@@ -183,7 +186,7 @@ impl ChatFs {
 
     pub fn content_size(&self, node: &Node) -> u64 {
         match &node.kind {
-            NodeKind::Readme => paths::README_BODY.len() as u64,
+            NodeKind::Readme => paths::readme_body(self.mountpoint()).len() as u64,
             NodeKind::Launcher {
                 kind,
                 conversation,
@@ -196,6 +199,7 @@ impl ChatFs {
                 SettingFile::Value => self.setting_value(scope, *kind).len() as u64,
             },
             NodeKind::Status => self.status_content().len() as u64,
+            NodeKind::MediaQuota => self.dynamic_size(node),
             NodeKind::OnlineAccounts => self.online_content().len() as u64,
             NodeKind::EventsLink => self.event_socket().as_os_str().len() as u64,
             NodeKind::AuthorLink { target, .. }
@@ -207,7 +211,7 @@ impl ChatFs {
                 ..
             } => self
                 .message_file_size(conversation, message_id, *file)
-                .unwrap_or(DYNAMIC_TEXT_FALLBACK),
+                .unwrap_or_else(|| self.dynamic_size(node)),
             NodeKind::Attachment { media_id, .. } => {
                 self.media_cache_get(media_id).map_or(0, |info| info.size)
             }
@@ -222,16 +226,31 @@ impl ChatFs {
                 RoomFile::Members => self.room_members(conversation).len() as u64,
                 RoomFile::Recent | RoomFile::Mentions => self
                     .cached_room_size(conversation, *file)
-                    .unwrap_or(DYNAMIC_TEXT_FALLBACK),
+                    .unwrap_or_else(|| self.dynamic_size(node)),
             },
             _ => 0,
+        }
+    }
+
+    // FSKit treats a short read before the advertised EOF as an I/O error.
+    // Linux direct I/O can defer fetching the content until open.
+    fn dynamic_size(&self, node: &Node) -> u64 {
+        if cfg!(target_os = "macos") {
+            self.block_on(self.content(node))
+                .map_or(0, |bytes| bytes.len() as u64)
+        } else {
+            DYNAMIC_TEXT_FALLBACK
         }
     }
 
     fn cached_room_size(&self, conversation_id: &str, file: RoomFile) -> Option<u64> {
         let slot = self.room_state(conversation_id);
         let guard = slot.try_lock().ok()?;
-        let messages = &guard.tail.as_ref()?.messages;
+        let tail = guard.tail.as_ref()?;
+        if cfg!(target_os = "macos") && tail.fetched_at.elapsed() >= self.config().metadata_ttl {
+            return None;
+        }
+        let messages = &tail.messages;
         let text = match file {
             RoomFile::Recent => {
                 let start = messages.len().saturating_sub(100);
@@ -272,7 +291,7 @@ impl ChatFs {
 
     pub async fn content(&self, node: &Node) -> Result<Vec<u8>> {
         let bytes = match &node.kind {
-            NodeKind::Readme => paths::README_BODY.as_bytes().to_vec(),
+            NodeKind::Readme => paths::readme_body(self.mountpoint()).into_bytes(),
             NodeKind::Launcher {
                 kind,
                 conversation,
@@ -281,6 +300,7 @@ impl ChatFs {
                 .launcher_script(kind, conversation.as_deref(), message_id.as_deref())
                 .into_bytes(),
             NodeKind::Status => self.status_content().into_bytes(),
+            NodeKind::MediaQuota => self.media_quota_content().await?,
             NodeKind::OnlineAccounts => self.online_content().into_bytes(),
             NodeKind::AccountFile { account, file } => self.account_content(account, *file),
             NodeKind::RoomFile { conversation, file } => {
@@ -352,6 +372,43 @@ impl ChatFs {
         })
         .to_string()
         + "\n"
+    }
+
+    pub async fn media_quota_content(&self) -> Result<Vec<u8>> {
+        if !self.inner.api.is_user() && !self.has_operation("library") {
+            return Err(Error::permission(
+                "media quota requires the `library` worker operation; mount with ,library when using an issuer or supply a worker with library access",
+            ));
+        }
+        // Share the snapshot between FSKit's attribute queries and open.
+        #[cfg(target_os = "macos")]
+        let mut cached = self.inner.quota_snapshot.lock().await;
+        #[cfg(target_os = "macos")]
+        if let Some((at, bytes)) = cached.as_ref()
+            && at.elapsed() < super::TTL
+        {
+            return Ok(bytes.clone());
+        }
+        let config = self.inner.api.media_config().await?;
+        let quota = self.inner.api.media_quota().await?;
+        let mut out = json!({
+            "enabled": config.enabled,
+            "max_size": config.max_size,
+            "usage": quota.usage,
+            "quota": quota.quota,
+            "cleanup_bytes": quota.cleanup_bytes,
+            "cleanup_objects": quota.cleanup_objects,
+            "oldest_cleanup": quota.oldest_cleanup,
+            "uploads_paused": quota.uploads_paused,
+        })
+        .to_string();
+        out.push('\n');
+        let bytes = out.into_bytes();
+        #[cfg(target_os = "macos")]
+        {
+            *cached = Some((std::time::Instant::now(), bytes.clone()));
+        }
+        Ok(bytes)
     }
 
     pub fn online_content(&self) -> String {

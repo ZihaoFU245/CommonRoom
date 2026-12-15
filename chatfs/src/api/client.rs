@@ -13,7 +13,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::types::{
     ApiErrorBody, ApiErrorEnvelope, AttachmentPage, CommandResult, CompletedUpload, Frame, History,
-    MediaConfig, MediaInfo, SendResult, Snapshot, UploadAllocation,
+    MediaConfig, MediaInfo, MediaQuota, SendResult, Snapshot, UploadAllocation,
 };
 use crate::config::Config;
 use crate::error::Error;
@@ -474,6 +474,12 @@ impl ApiClient {
             .await
     }
 
+    pub async fn media_quota(&self) -> Result<MediaQuota, Error> {
+        let mut url = url::Url::parse(&self.config.api_url("api/library"))?;
+        url.query_pairs_mut().append_pair("limit", "1");
+        self.json(self.auth(self.http.get(url))).await
+    }
+
     pub async fn media_info(&self, media_id: &str) -> Result<MediaInfo, Error> {
         self.json(
             self.auth(
@@ -537,17 +543,13 @@ impl ApiClient {
                 "attachment upload did not complete".to_owned(),
             ));
         }
-        let completed: CompletedUpload = self
+        let mut completed: CompletedUpload = self
             .json(self.auth(self.http.post(self.config.api_url(&format!(
                 "api/media/uploads/{}/complete",
                 allocation.media_id
             )))))
             .await?;
-        if completed.media_id.is_empty() && completed.path.is_empty() {
-            return Err(Error::Invalid(
-                "server returned an incomplete upload result".to_owned(),
-            ));
-        }
+        completed.path = verified_upload_path(&self.config, &allocation.media_id, &completed)?;
         Ok(completed)
     }
 
@@ -735,4 +737,49 @@ pub fn credential_operations(value: &Value) -> Option<BTreeMap<String, bool>> {
         _ => return None,
     }
     Some(result)
+}
+
+fn verified_upload_path(
+    config: &Config,
+    id: &str,
+    media: &CompletedUpload,
+) -> Result<String, Error> {
+    if uuid::Uuid::parse_str(id).is_err() || media.media_id != id {
+        return Err(Error::invalid(
+            "upload completion returned an unexpected media ID",
+        ));
+    }
+    let expected = config.api_root.join(&format!("api/media/{id}/file"))?;
+    if !media.path.is_empty() && config.api_root.join(&media.path)? != expected {
+        return Err(Error::invalid(
+            "upload completion returned an unexpected media URL",
+        ));
+    }
+    Ok(expected.path().to_owned())
+}
+
+#[test]
+fn upload_path_respects_origin_id_and_deployment_prefix() -> Result<(), Error> {
+    let config = Config::for_server(Some("https://chat.example/chat/"))?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut media = CompletedUpload {
+        media_id: id.clone(),
+        ..Default::default()
+    };
+    let path = format!("/chat/api/media/{id}/file");
+    assert_eq!(verified_upload_path(&config, &id, &media)?, path);
+    media.path = format!("https://chat.example{path}");
+    assert_eq!(verified_upload_path(&config, &id, &media)?, path);
+    for invalid in [
+        format!("https://other.example{path}"),
+        format!("/api/media/{id}/file"),
+        path.replace(&id, "wrong"),
+    ] {
+        media.path = invalid;
+        assert!(verified_upload_path(&config, &id, &media).is_err());
+    }
+    media.path = path;
+    media.media_id.clear();
+    assert!(verified_upload_path(&config, &id, &media).is_err());
+    Ok(())
 }

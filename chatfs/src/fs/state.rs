@@ -44,6 +44,8 @@ pub struct Inner {
     pub opens: Mutex<HashMap<u64, OpenHandle>>,
     pub next_fh: AtomicU64,
     pub downloads: Mutex<HashMap<String, Arc<tokio::sync::Mutex<DownloadState>>>>,
+    #[cfg(target_os = "macos")]
+    pub quota_snapshot: tokio::sync::Mutex<Option<(Instant, Vec<u8>)>>,
     pub media_meta: Mutex<HashMap<String, MediaInfo>>,
     pub write_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub pending: Mutex<HashMap<String, Pending>>,
@@ -120,6 +122,10 @@ pub struct Pending {
     pub operation: PendingOperation,
 }
 
+fn default_markdown() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PendingOperation {
@@ -130,6 +136,8 @@ pub enum PendingOperation {
         text: String,
         #[serde(default)]
         reply_to: Option<String>,
+        #[serde(default = "default_markdown")]
+        markdown: bool,
     },
     Command {
         conversation: Option<String>,
@@ -260,6 +268,8 @@ impl ChatFs {
             opens: Mutex::new(HashMap::new()),
             next_fh: AtomicU64::new(1),
             downloads: Mutex::new(HashMap::new()),
+            #[cfg(target_os = "macos")]
+            quota_snapshot: tokio::sync::Mutex::new(None),
             media_meta: Mutex::new(HashMap::new()),
             write_locks: Mutex::new(HashMap::new()),
             pending: Mutex::new(pending),
@@ -1327,7 +1337,14 @@ impl ChatFs {
         if self.inner.api.is_user() {
             return matches!(
                 name,
-                "read" | "send" | "react" | "commands" | "media_upload" | "profile" | "read_ack"
+                "read"
+                    | "send"
+                    | "react"
+                    | "commands"
+                    | "media_upload"
+                    | "library"
+                    | "profile"
+                    | "read_ack"
             );
         }
         self.operations().get(name).copied().unwrap_or(false)
@@ -1479,6 +1496,28 @@ pub fn runtime_directory(mountpoint: &Path, uid: u32) -> PathBuf {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_send_markdown_defaults_true_for_older_journals() {
+        let operation: PendingOperation =
+            serde_json::from_str(r#"{"kind":"send","conversation":"/lobby","text":"old"}"#)
+                .expect("old send");
+        assert!(matches!(
+            operation,
+            PendingOperation::Send { markdown: true, .. }
+        ));
+        let operation: PendingOperation = serde_json::from_str(
+            r#"{"kind":"send","conversation":"/lobby","text":"plain","markdown":false}"#,
+        )
+        .expect("plain send");
+        assert!(matches!(
+            operation,
+            PendingOperation::Send {
+                markdown: false,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn only_replays_keyed_operations_inside_the_receipt_window() {

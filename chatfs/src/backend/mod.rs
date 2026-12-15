@@ -172,7 +172,7 @@ fn parse_invocation(mountpoint: &Path, path: &Path) -> Result<PathInvocation> {
                 message: None,
             });
         }
-        [action] if matches!(action.as_str(), "send" | "read") => action.clone(),
+        [action] if matches!(action.as_str(), "send" | "read" | "upload") => action.clone(),
         [action] if action == "reply" => "room-reply".to_owned(),
         [messages, _, message_id, action]
             if messages == "messages"
@@ -447,6 +447,20 @@ mod tests {
                 action: "reply".to_owned(),
                 conversation: Some("/engineering".to_owned()),
                 message: Some("8421".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn parses_conversation_upload_launcher() {
+        let mount = Path::new("/mnt/chatfs");
+        assert_eq!(
+            parse_invocation(mount, Path::new("/mnt/chatfs/engineering/upload"))
+                .expect("room upload"),
+            PathInvocation::Action {
+                action: "upload".to_owned(),
+                conversation: Some("/engineering".to_owned()),
+                message: None,
             }
         );
     }

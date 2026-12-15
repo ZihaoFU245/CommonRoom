@@ -196,6 +196,11 @@ impl ChatFs {
         for (name, kind, allowed) in [
             ("send", LaunchKind::Send, conversation.permissions.send),
             ("reply", LaunchKind::Reply, conversation.permissions.reply),
+            (
+                "upload",
+                LaunchKind::Upload,
+                self.can_upload(conversation_id),
+            ),
         ] {
             if allowed {
                 tree.ensure_child(
@@ -917,6 +922,36 @@ impl ChatFs {
             "send" => conversation.permissions.send,
             _ => false,
         }
+    }
+
+    pub fn can_upload(&self, conversation_id: &str) -> bool {
+        if !self.has_operation("read")
+            || !self.has_operation("send")
+            || !self.has_operation("media_upload")
+        {
+            return false;
+        }
+        let Some(conversation) = self.conversation(conversation_id) else {
+            return false;
+        };
+        if !conversation.permissions.send {
+            return false;
+        }
+        let Some(snapshot) = self.snapshot() else {
+            return false;
+        };
+        let grants = if let Some(room) = snapshot.room(conversation_id) {
+            &room.permissions
+        } else if let Some(access) = snapshot
+            .private_access
+            .values()
+            .find(|access| access.id == conversation_id)
+        {
+            &access.permissions
+        } else {
+            return false;
+        };
+        grants.iter().any(|grant| grant == "w:media.upload")
     }
 
     pub fn can_modify_message(

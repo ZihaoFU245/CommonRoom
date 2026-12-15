@@ -464,6 +464,22 @@ pub struct MediaConfig {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+pub struct MediaQuota {
+    #[serde(default)]
+    pub usage: u64,
+    #[serde(default)]
+    pub quota: u64,
+    #[serde(default)]
+    pub cleanup_bytes: u64,
+    #[serde(default)]
+    pub cleanup_objects: u64,
+    #[serde(default)]
+    pub oldest_cleanup: Option<u64>,
+    #[serde(default)]
+    pub uploads_paused: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct MediaInfo {
     #[serde(default)]
     pub media_id: String,

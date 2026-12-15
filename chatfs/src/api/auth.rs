@@ -82,17 +82,18 @@ impl BotCredential {
                 token,
                 clear_workers,
             } => {
+                let library = config.library;
                 let mut client = ApiClient::new(config, bot_headers(&token)?)?;
                 let worker = if clear_workers {
                     let revoked = client.clear_workers().await.map_err(|error| {
                         Error::invalid(format!("could not confirm worker revocation: {error}"))
                     })?;
                     tracing::info!(revoked, "cleared bot worker credentials");
-                    issue_worker(&client).await.map_err(|error| {
+                    issue_worker(&client, library).await.map_err(|error| {
                         Error::invalid(format!("cleared {revoked} worker credentials but failed to issue a replacement: {error}"))
                     })?
                 } else {
-                    issue_worker(&client).await?
+                    issue_worker(&client, library).await?
                 };
                 client.auth_headers = bot_headers(&worker)?;
                 Ok(client)
@@ -149,7 +150,7 @@ fn read_token(reader: impl Read) -> Result<String> {
     String::from_utf8(data).map_err(|_| Error::invalid("credential is not UTF-8"))
 }
 
-async fn issue_worker(client: &ApiClient) -> Result<String> {
+async fn issue_worker(client: &ApiClient, library: bool) -> Result<String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::invalid("system clock is before the Unix epoch"))?;
@@ -166,6 +167,9 @@ async fn issue_worker(client: &ApiClient) -> Result<String> {
         "profile",
     ];
 
+    if library {
+        operations.push("library");
+    }
     loop {
         match client.issue_worker(&label, expires, &operations).await {
             Ok(token) => return Ok(token),

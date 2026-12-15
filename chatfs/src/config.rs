@@ -22,6 +22,7 @@ pub struct Config {
     pub download_cache: PathBuf,
     pub metadata_ttl: std::time::Duration,
     pub allow_stale: bool,
+    pub library: bool,
     pub foreground: bool,
 }
 
@@ -33,6 +34,7 @@ pub struct MountOptions {
     pub instance: Option<String>,
     pub cache_capacity: Option<usize>,
     pub allow_stale: bool,
+    pub library: bool,
     pub foreground: bool,
 }
 
@@ -86,6 +88,7 @@ impl Config {
             download_cache,
             metadata_ttl: std::time::Duration::from_secs(30),
             allow_stale: options.allow_stale,
+            library: options.library,
             foreground: options.foreground,
         })
     }
@@ -161,6 +164,7 @@ fn parse_options(text: &str, options: &mut MountOptions) -> Result<(), Error> {
             "allow_other" => options.allow_other = true,
             "allow_root" => options.allow_root = true,
             "stale=ok" | "allow_stale" => options.allow_stale = true,
+            "library" => options.library = true,
             "foreground" => options.foreground = true,
             _ => {
                 if let Some(value) = item.strip_prefix("instance=") {
@@ -288,6 +292,13 @@ mod tests {
         assert_eq!(config.mountpoint, PathBuf::from("/tmp/chatfs"));
         assert_eq!(config.instance, "work");
         assert!(config.read_only);
+    }
+
+    #[test]
+    fn library_management_requires_explicit_opt_in() {
+        let config = |spec| Config::from_mount_spec(spec, Some(DEFAULT_SERVER)).expect("mount");
+        assert!(!config("/tmp/chatfs").library);
+        assert!(config("/tmp/chatfs,library").library);
     }
 
     #[test]

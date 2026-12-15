@@ -9,21 +9,34 @@ pub const SERVER: u64 = 8;
 pub const COMMANDS: u64 = 9;
 pub const STATUS: u64 = 10;
 pub const ONLINE: u64 = 11;
+pub const MEDIA: u64 = 12;
 pub const FIRST_DYNAMIC: u64 = 100;
 
-pub const README_BODY: &str = "# ChatFS quick start
+use std::path::Path;
 
-- Run `ls /chatfs` to find rooms. Direct chats are under `/chatfs/direct/`.
+pub fn readme_body(mountpoint: &Path) -> String {
+    format!(
+        r#"# ChatFS quick start
+
+ChatFS is mounted at `{mount}`.
+
+- From the mount root, run `ls` to find rooms. Direct chats are under `direct/`.
 - In a room, read `recent` or `mentions`. Run `./read --help` for history ranges and paging.
-- A transcript reference such as `alice/8421` opens at `messages/alice/8421/body`.
-- Send with `printf '%s\\n' 'Hello' | ./send`. Reply with `./reply alice/8421 'Looks good'` or `./reply alice/8421 < draft.txt`. A successful send or reply prints the new message directory.
-- If you can edit a message, write replacement text to its `body` file or run `./edit --help` in its directory.
-- Browse `attachments/`. Send a local file with `./send --attach /tmp/report.txt </dev/null`.
-- Find room settings under `settings/` and global settings under `/chatfs/settings/`. Read `options` before replacing a writable `value`.
-- Find global server commands under `/chatfs/server/commands/` and conversation commands under each conversation's `commands/`. Run a command with `--help` for usage.
-- Use `/chatfs/chatctl watch` to inspect events. For a worker, connect to `/chatfs/events.sock` and poll the connected fd. Use `/chatfs/chatctl status` to check pending sends.
+- A transcript reference printed by `recent` or `read` has the form `<author>/<message-id>` (message IDs are UUIDs) and opens at `messages/<author>/<message-id>/body`.
+- Send with `./send 'Hello'`, or pipe or redirect a draft to stdin: `printf '%s\n' 'Hello' | ./send`. Set `ref` to a transcript reference and reply with `./reply "$ref" 'Looks good'` or `./reply "$ref" < draft.txt`.
+- Messages use Markdown by default; pass `--plain-text` to send or reply literally.
+- Attach files with `./send --attach FILE --attach FILE ...` (repeat `--attach`) and include TEXT or redirect stdin; use `</dev/null` for an attachment-only message. To upload without sending, run `./upload FILE ...`; it prints Markdown references for send or reply text. Uploads consume quota immediately and may be cleaned up if left unreferenced. Browse `attachments/` for existing files.
+- Bot workers need account-wide `library` access for this file. Read `server/media` for upload availability, per-file limits, account usage/quota, cleanup, and paused uploads.
+- Bot/worker sends and replies print the new message directory; user mounts print `Sent.`
+- If you can edit a message, write replacement text to its `body` file or run `./edit --help` in its directory. If you can retract one, its directory contains `./delete`.
+- Room settings are under `settings/`; global settings are at `settings/` in the mount root. Read `options` before replacing a writable `value`.
+- Global server commands are under `server/commands/` in the mount root; conversation commands are under each conversation's `commands/`. Run a command with `--help` for usage.
+- Use `chatctl watch` from the mount root to inspect events; for a worker, connect to `events.sock` in the mount root and poll the connected fd. Use `chatctl status` to check pending sends.
 - Create drafts and extract archives in your local workspace. ChatFS directories do not accept new files.
-";
+"#,
+        mount = mountpoint.display()
+    )
+}
 
 /// Escape unsafe characters and cap the name so collision suffixes fit within NAME_MAX.
 pub fn entry_name(display: &str, fallback: &str) -> String {
@@ -133,6 +146,18 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quickstart_names_the_actual_mountpoint_and_reference_format() {
+        let body = readme_body(Path::new("/tmp/chatfs"));
+        assert!(body.contains("mounted at `/tmp/chatfs`"), "{body}");
+        assert!(body.contains("`<author>/<message-id>`"), "{body}");
+        assert!(body.contains("./send 'Hello'"), "{body}");
+        assert!(body.contains("--plain-text"), "{body}");
+        assert!(body.contains("server/media"), "{body}");
+        assert!(body.contains("./upload"), "{body}");
+        assert!(!body.contains("`/chatfs`"), "{body}");
+    }
 
     #[test]
     fn encoded_entries_fit_linux_names_and_validate_their_hash() {

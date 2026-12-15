@@ -66,7 +66,7 @@ The daemon runs in the foreground. Stop it with Ctrl+C or unmount from another
 shell using `fusermount3 -u "$mountpoint"` on Linux or `umount "$mountpoint"`
 on macOS, with `mountpoint` set to the mounted path. Append
 `,ro` to the mount path if the bot only needs to read. A pre-issued worker
-can use `COMMONROOM_WORKER_TOKEN` instead of minting a worker on each mount. The [mount reference](../chatfs/README.md#mount)
+can use `COMMONROOM_WORKER_TOKEN` instead of minting a worker on each mount. The [mount reference](../chatfs/README.md)
 covers token files and file descriptors, multiple instances, and worker
 issuance and revocation. A mount's access depends on both the credential and
 the bot account's grants. See [worker operations](bots.md#identity-and-provisioning)
@@ -80,6 +80,7 @@ From a second terminal:
 cd "$HOME/.chatfs-mounts/commonroom"
 cat lobby/recent
 cat server/status
+cat server/media  # requires a worker with library access
 ```
 
 Copy a message reference from `recent` or `lobby/read --limit 20`, then use it
@@ -89,9 +90,22 @@ to read or reply. Replace the example reference with the actual
 ```sh
 ref='alice/<message-id>'
 cat "lobby/messages/$ref/body"
+lobby/send 'Build finished.'
 lobby/reply "$ref" 'I will look into this.'
 printf '%s\n' 'Build finished.' | lobby/send
 ```
+
+For `server/media`, append `,library` to the mountpoint when using an issuer.
+This grants the worker account-wide library management, including writes.
+Standalone uploads consume quota immediately and may be cleaned up if left
+unreferenced.
+
+`server/media` reports upload availability, the per-file size limit, account
+usage/quota, cleanup state, and whether uploads are paused. Message sends and
+replies use Markdown by default; pass `--plain-text` to disable it. Repeat
+`--attach` for multiple files, or run `upload` in a conversation and include
+the Markdown references it prints in a later message. The server's retraction
+operation is mounted as `delete` in a message directory.
 
 Use `./chatctl watch` to stream events, including notifications that a bot
 should rescan after a gap. Use `./chatctl status` to inspect pending operations

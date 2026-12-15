@@ -30,6 +30,23 @@ pub use state::ChatFs;
 
 const TTL: Duration = Duration::from_secs(1);
 
+fn attr_ttl(node: &Node) -> Duration {
+    if cfg!(target_os = "macos")
+        && matches!(
+            node.kind,
+            NodeKind::MediaQuota
+                | NodeKind::RoomFile {
+                    file: tree::RoomFile::Recent | tree::RoomFile::Mentions,
+                    ..
+                }
+        )
+    {
+        Duration::ZERO
+    } else {
+        TTL
+    }
+}
+
 impl Filesystem for ChatFs {
     fn init(&mut self, _req: &Request, config: &mut fuser::KernelConfig) -> std::io::Result<()> {
         // Keep truncation on the same handle as the replacement write.
@@ -90,7 +107,7 @@ impl Filesystem for ChatFs {
             }
         }
         match node {
-            Some(node) => reply.entry(&TTL, &self.attr(&node), Generation(0)),
+            Some(node) => reply.entry(&attr_ttl(&node), &self.attr(&node), Generation(0)),
             None => reply.error(Errno::ENOENT),
         }
     }
@@ -112,7 +129,7 @@ impl Filesystem for ChatFs {
                 None => {}
             }
         }
-        reply.attr(&TTL, &attr);
+        reply.attr(&attr_ttl(&node), &attr);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -297,7 +314,10 @@ impl Filesystem for ChatFs {
         });
         // The daemon must see new reads to recheck authorization, including
         // reads through handles opened before a permission change.
-        let flags = if conversation.is_some() || self.inner.api.is_user() {
+        let flags = if conversation.is_some()
+            || self.inner.api.is_user()
+            || matches!(node.kind, NodeKind::MediaQuota)
+        {
             fuser::FopenFlags::FOPEN_DIRECT_IO
         } else {
             fuser::FopenFlags::empty()

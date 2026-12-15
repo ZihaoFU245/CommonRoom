@@ -33,6 +33,10 @@ pub enum Command {
 #[group(skip)]
 pub struct MountArgs {
     /// Mount specification: [SERVER=][INSTANCE:]MOUNTPOINT[,options].
+    ///
+    /// Options: `ro`, `rw`, `allow_other`, `allow_root`, `stale=ok`
+    /// (or `allow_stale`), `cache_size=SIZE`, `instance=NAME`, `foreground`.
+    /// Add `library` to request account-wide library management for a new bot worker.
     pub spec: String,
     /// CommonRoom server URL (default: http://127.0.0.1:3000).
     #[arg(long)]
@@ -137,6 +141,7 @@ pub struct ChatctlArgs {
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use clap::CommandFactory as _;
 
     #[test]
     fn login_and_status_accept_a_server_url() {
@@ -153,6 +158,34 @@ mod tests {
             assert_eq!(
                 matches!(args.command, Some(LoginCommand::Status)),
                 is_status
+            );
+        }
+    }
+
+    #[test]
+    fn mount_help_lists_supported_options() {
+        let mut out = Vec::new();
+        Cli::command()
+            .find_subcommand_mut("mount")
+            .expect("mount command")
+            .write_long_help(&mut out)
+            .expect("render help");
+        let text = String::from_utf8(out).expect("utf8 help");
+        for option in [
+            "ro",
+            "rw",
+            "allow_other",
+            "allow_root",
+            "stale=ok",
+            "allow_stale",
+            "cache_size",
+            "instance",
+            "foreground",
+            "library",
+        ] {
+            assert!(
+                text.contains(option),
+                "missing {option} in mount help:\n{text}"
             );
         }
     }

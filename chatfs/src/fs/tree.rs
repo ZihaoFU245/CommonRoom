@@ -53,6 +53,7 @@ pub enum LaunchKind {
     Read,
     Send,
     Reply,
+    Upload,
     React,
     Edit,
     Delete,
@@ -86,6 +87,7 @@ pub enum NodeKind {
     Server,
     Commands(Option<String>),
     Status,
+    MediaQuota,
     Launcher {
         kind: LaunchKind,
         conversation: Option<String>,
@@ -266,6 +268,7 @@ impl Tree {
         tree.insert_fixed(paths::SETTINGS, paths::ROOT, "settings", NodeKind::Settings);
         tree.insert_fixed(paths::SERVER, paths::ROOT, "server", NodeKind::Server);
         tree.insert_fixed(paths::STATUS, paths::SERVER, "status", NodeKind::Status);
+        tree.insert_fixed(paths::MEDIA, paths::SERVER, "media", NodeKind::MediaQuota);
         tree.nodes.insert(
             paths::COMMANDS,
             Node {
@@ -466,5 +469,20 @@ mod tests {
                 .iter()
                 .all(|node| !node.name.is_empty())
         );
+    }
+
+    #[test]
+    fn server_media_is_a_regular_file() {
+        let tree = Tree::new();
+        let node = tree.node(paths::MEDIA);
+        assert_eq!(
+            tree.path_for(paths::MEDIA).as_deref(),
+            Some("/server/media")
+        );
+        assert_eq!(
+            node.map(|node| node.kind.file_type()),
+            Some(FileType::RegularFile)
+        );
+        assert_eq!(node.map(|node| node.parent), Some(paths::SERVER));
     }
 }

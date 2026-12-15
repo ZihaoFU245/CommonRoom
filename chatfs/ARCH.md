@@ -38,6 +38,7 @@ worker projection and keyed HTTP mutations for eligible retries.
 │   ├── color/{options,value}
 │   └── display-name/{options,value}
 ├── server/
+│   ├── media
 │   ├── status
 │   └── commands/<command>*
 └── <room>/
@@ -48,6 +49,7 @@ worker projection and keyed HTTP mutations for eligible retries.
     ├── read*
     ├── send*
     ├── reply*
+    ├── upload*
     ├── commands/<command>*
     ├── settings/                     member rooms only
     │   ├── color/{options,value}
@@ -72,6 +74,9 @@ and applicable actions, including a scoped `commands` directory.
 `<author>/<message-id>` path. Message IDs are stable server IDs and history
 paging uses sequences. Message attachment entries link to conversation
 attachments when available and can otherwise serve the authorized download.
+The conversation `upload` launcher requires upload grants and the bot worker's
+`media_upload` operation. `server/media` reports media upload limits, account
+usage/quota and cleanup state from the account library.
 
 The catalogue under `server/commands` uses global grants. Each conversation
 catalogue uses its stable conversation ID. The launcher path selects the
