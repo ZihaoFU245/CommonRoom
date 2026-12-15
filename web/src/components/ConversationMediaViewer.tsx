@@ -2,12 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { lazy, Suspense } from "preact/compat";
 import type { ComponentChildren } from "preact";
 import switchIcon from "../assets/switch-svgrepo-com.svg";
+import { inlinePdf } from "../api/pdfPreview.ts";
+import { requestAbort } from "../api/requestAbort.ts";
 import { api } from "../api/client.ts";
 import type { AttachmentShare } from "../api/attachmentShares.ts";
 import { mediaDownloadUrl } from "../api/mediaFile.ts";
-import { inlinePdf } from "../api/pdfPreview.ts";
 import { errorMessage } from "../api/protocol.ts";
-import { requestAbort } from "../api/requestAbort.ts";
 import { serverBaseUrl } from "../api/server.ts";
 import { lightDismissDialog } from "../features/preferences/lightDismissDialog.ts";
 import {
@@ -19,6 +19,16 @@ import { useFileUrl } from "../hooks/useFileUrl.ts";
 import { Avatar } from "./Avatar.tsx";
 import { DisplayName } from "./DisplayName.tsx";
 import { PickerIcon } from "./PickerIcon.tsx";
+
+const PdfAttachmentPreview = lazy(() =>
+  import("./PdfAttachmentPreview.tsx").catch(() => ({
+    default: () => (
+      <div class="conversation-media-viewer-status" role="status">
+        PDF viewer unavailable. Reconnect and reload to retry.
+      </div>
+    ),
+  })),
+);
 
 const TextAttachmentPreview = lazy(() =>
   import("./TextAttachmentPreview.tsx").then((module) => ({
@@ -93,89 +103,19 @@ export function DocumentPreview<T extends PreviewFile>({
   onOpen: (file: T) => void;
   buttonClass?: string;
 }) {
-  const [error, setError] = useState("");
-  const label = `Preview ${file.filename}`;
-  const pdf = isPdfAttachment(file);
   if (!isPreviewableDocument(file)) return null;
-  const buttonContent = buttonClass ? "Preview" : <PickerIcon name="eye" />;
-  const className =
-    buttonClass ?? "conversation-media-icon conversation-media-doc-preview";
-  const href = mediaHref(file);
-  const preview = mediaDownloadUrl(href, document.baseURI, true);
-  async function openPdf() {
-    const tab = window.open("about:blank", "_blank");
-    if (!tab) {
-      setError("Allow pop-ups to open the PDF preview.");
-      return;
-    }
-    tab.opener = null;
-    const cancellation = requestAbort(60000);
-    try {
-      setError("");
-      let url = preview;
-      if (directMediaRequired()) {
-        const link = await api.fileLink(href, cancellation.signal);
-        const response = await inlinePdf(
-          await fetch(link.url, {
-            cache: "no-store",
-            credentials: "omit",
-            signal: cancellation.signal,
-          }),
-        );
-        if (
-          !response.ok ||
-          response.headers.get("Content-Type") !== "application/pdf"
-        )
-          throw new Error("Unable to preview this PDF.");
-        url = URL.createObjectURL(await response.blob());
-        const blobUrl = url;
-        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-      } else {
-        await ensureMediaCache();
-      }
-      if (!tab.closed) tab.location.replace(url);
-    } catch (cause) {
-      tab.close();
-      setError(errorMessage(cause));
-    } finally {
-      cancellation.dispose();
-    }
-  }
   return (
-    <>
-      {pdf && mediaCacheReady() ? (
-        <a
-          class={className}
-          aria-label={label}
-          href={preview}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          {buttonContent}
-        </a>
-      ) : (
-        <button
-          class={className}
-          type="button"
-          aria-label={label}
-          aria-haspopup={pdf ? undefined : "dialog"}
-          onClick={() => {
-            if (!pdf) onOpen(file);
-            else
-              openPdf().catch((cause: unknown) =>
-                console.error("PDF preview failed", cause),
-              );
-          }}
-        >
-          {buttonContent}
-        </button>
-      )}
-      {error && (
-        <small class="conversation-media-download-error" role="status">
-          {error}
-        </small>
-      )}
-    </>
+    <button
+      class={
+        buttonClass ?? "conversation-media-icon conversation-media-doc-preview"
+      }
+      type="button"
+      aria-label={`Preview ${file.filename}`}
+      aria-haspopup="dialog"
+      onClick={() => onOpen(file)}
+    >
+      {buttonClass ? "Preview" : <PickerIcon name="eye" />}
+    </button>
   );
 }
 
@@ -355,6 +295,83 @@ function ViewerHint({
   );
 }
 
+function OpenPdfInBrowser({ href }: { href: string }) {
+  const [error, setError] = useState("");
+  const label = "Open PDF in new tab";
+  const icon = <span class="reply-icon" aria-hidden="true" />;
+  const preview = mediaDownloadUrl(href, document.baseURI, true);
+  async function openPdf() {
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) {
+      setError("Allow pop-ups to open the PDF preview.");
+      return;
+    }
+    tab.opener = null;
+    const cancellation = requestAbort(60000);
+    try {
+      setError("");
+      let url = preview;
+      if (directMediaRequired()) {
+        const link = await api.fileLink(href, cancellation.signal);
+        const response = await inlinePdf(
+          await fetch(link.url, {
+            cache: "no-store",
+            credentials: "omit",
+            signal: cancellation.signal,
+          }),
+        );
+        if (
+          !response.ok ||
+          response.headers.get("Content-Type") !== "application/pdf"
+        )
+          throw new Error("Unable to preview this PDF.");
+        url = URL.createObjectURL(await response.blob());
+        const blobUrl = url;
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+      } else {
+        await ensureMediaCache();
+      }
+      if (!tab.closed) tab.location.replace(url);
+    } catch (cause) {
+      tab.close();
+      setError(errorMessage(cause));
+    } finally {
+      cancellation.dispose();
+    }
+  }
+  return (
+    <ViewerHint label={label}>
+      {mediaCacheReady() ? (
+        <a
+          class="conversation-media-icon"
+          aria-label={label}
+          href={preview}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {icon}
+        </a>
+      ) : (
+        <button
+          class="conversation-media-icon"
+          type="button"
+          aria-label={label}
+          onClick={() => {
+            openPdf().catch((cause: unknown) => setError(errorMessage(cause)));
+          }}
+        >
+          {icon}
+        </button>
+      )}
+      {error && (
+        <small class="conversation-media-download-error" role="status">
+          {error}
+        </small>
+      )}
+    </ViewerHint>
+  );
+}
+
 export function ConversationMediaViewer({
   file,
   avatar,
@@ -373,7 +390,9 @@ export function ConversationMediaViewer({
   const image = file.content_type.startsWith("image/");
   const video = file.content_type.startsWith("video/");
   const html = file.content_type === "text/html";
+  const pdf = !image && !video && isPdfAttachment(file);
   const markdown =
+    !pdf &&
     isMarkdownAttachment(file) &&
     !html &&
     !image &&
@@ -483,6 +502,7 @@ export function ConversationMediaViewer({
               </button>
             </ViewerHint>
           )}
+          {pdf && <OpenPdfInBrowser href={href} />}
           <ViewerHint label="Download">
             <AttachmentDownload file={file} />
           </ViewerHint>
@@ -512,6 +532,21 @@ export function ConversationMediaViewer({
             Retry
           </button>
         </div>
+      ) : pdf ? (
+        <Suspense fallback={loading}>
+          {source.url ? (
+            <PdfAttachmentPreview
+              key={source.url}
+              source={source.url}
+              direct={!!source.crossOrigin}
+              href={href}
+              size={file.size}
+              onFailure={setFailed}
+            />
+          ) : (
+            loading
+          )}
+        </Suspense>
       ) : text ? (
         <Suspense fallback={loading}>
           {source.url ? (

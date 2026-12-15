@@ -540,8 +540,8 @@ image, video and audio MIME types. `kind=docs` includes other attachments.
 Omitting `kind` (or using `kind=all`) returns both. Current conversation access is
 checked on every request, including ETag revalidation. The browser loads the
 recent media strip in Chat Info and loads documents when the Docs tab is opened.
-The Docs tab opens recognized PDFs in a browser tab through the authorized
-media cache and renders Markdown previews with raw HTML disabled. Recognized
+The Docs tab and transcript open recognized PDFs in the scrollable media
+dialog and render Markdown previews with raw HTML disabled. Recognized
 text, source, and configuration files up to 1 MiB are decoded as UTF-8 and
 displayed literally, including HTML source. For octet-stream uploads the viewer
 uses common text extensions and filenames to offer a preview, then checks the

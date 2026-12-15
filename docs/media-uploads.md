@@ -82,8 +82,15 @@ of inline playback.
 
 Image-only messages display without a Show more control. Mixed messages still
 follow the configured message preview height. SVG attachments display inline as images. Navigation
-to an SVG file still uses attachment disposition. PDF attachments open in the
-browser's PDF viewer in a new tab, with a separate Download action in the chat.
+to an SVG file still uses attachment disposition. PDF previews use PDF.js to
+render visible pages and a small buffer as you scroll in the media dialog.
+The reply icon beside Download opens the PDF in a new browser tab.
+The PWA caches the renderer and worker with the app shell and runs them only
+when a PDF opens. Offline preview requires the requested document bytes to be
+cached and the authorization lease to remain valid.
+Files over 256 KiB use byte ranges when
+available. A server that ignores ranges returns the whole file. Download
+remains available.
 Markdown and text attachments offer Download and Preview. Preview opens the
 same viewer as Media and Docs, with rendered Markdown and a source toggle for
 Markdown files.

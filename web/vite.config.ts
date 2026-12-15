@@ -399,10 +399,13 @@ export default defineConfig({
     rollupOptions: {
       output: {
         // Keep the legacy favicon redirect valid across deployments.
-        assetFileNames: ({ names }) =>
-          names.includes("favicon.svg")
-            ? "favicon.svg"
-            : "assets/[name]-[hash][extname]",
+        assetFileNames: ({ names }) => {
+          if (names.includes("favicon.svg")) return "favicon.svg";
+          // Module workers need a JavaScript MIME type even on hosts without .mjs mappings.
+          if (names.includes("pdf.worker.min.mjs"))
+            return "assets/[name]-[hash].js";
+          return "assets/[name]-[hash][extname]";
+        },
       },
     },
   },

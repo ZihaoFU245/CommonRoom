@@ -1360,3 +1360,22 @@ button.conversation-appearance-action:hover:enabled,
   block-size: 100%;
   object-fit: contain;
 }
+.conversation-media-viewer-actions .reply-icon {
+  width: 22px;
+  height: 22px;
+}
+.pdf-scroll {
+  inline-size: min(900px, calc(100vw - 28px));
+  block-size: calc(100dvh - var(--media-viewer-bar) - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.pdf-scroll > div {
+  position: relative;
+}
+.pdf-scroll canvas {
+  position: absolute;
+  inset-inline-start: 0;
+  inline-size: 100%;
+  object-fit: contain;
+}

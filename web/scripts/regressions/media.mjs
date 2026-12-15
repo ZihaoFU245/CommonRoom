@@ -726,8 +726,10 @@ export async function mediaRegressions() {
     let library;
     let filename;
     let payload;
-    let pdfUrl;
     let popupArgs;
+    let pdfUrl;
+    let pdfBytes = 0;
+    const size = () => (filename?.endsWith(".pdf") ? payload.length : 80);
     let probedRange;
     api.mediaStatus = async () => ({
       media_id: id,
@@ -735,7 +737,7 @@ export async function mediaRegressions() {
       filename,
       content_type: contentType,
       library,
-      size: 80,
+      size: size(),
       expires: null,
       expired: false,
     });
@@ -748,12 +750,23 @@ export async function mediaRegressions() {
       if (String(address) === source) {
         const range = new Headers(options?.headers).get("Range");
         if (range) probedRange = range;
+        if (filename.endsWith(".pdf") && range) {
+          const [start, end] = range.slice(6).split("-").map(Number);
+          pdfBytes += end - start + 1;
+          return new Response(payload.slice(start, end + 1), {
+            status: 206,
+            headers: {
+              "Content-Range": `bytes ${start}-${end}/${payload.length}`,
+            },
+          });
+        }
         return new Response(payload);
       }
       if (!String(address).endsWith("/api/media/resolve"))
         return fetch(address, options);
       return mediaResolution(address, options, {
         filename,
+        size: size(),
         content_type: contentType,
       });
     };
@@ -916,7 +929,30 @@ export async function mediaRegressions() {
         "legacy binary files keep their download link",
       );
 
-      payload = "%PDF-1.7";
+      // A valid cross-reference table lets PDF.js skip the unused middle of the file.
+      const pages = Array.from({ length: 1000 }, (_, i) => `${i + 3} 0 R`);
+      payload = "%PDF-1.7\n";
+      const offsets = [];
+      function object(body) {
+        offsets.push(String(payload.length).padStart(10, "0") + " 00000 n \n");
+        payload += `${offsets.length} 0 obj << ${body} >> endobj\n`;
+      }
+      object("/Type /Catalog /Pages 2 0 R");
+      object(`/Type /Pages /Kids [${pages.join(" ")}] /Count ${pages.length}`);
+      pages.forEach(() =>
+        object(
+          `/Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents ${pages.length + 3} 0 R`,
+        ),
+      );
+      function stream(content) {
+        offsets.push(String(payload.length).padStart(10, "0") + " 00000 n \n");
+        payload += `${offsets.length} 0 obj << /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`;
+      }
+      stream("1 0 0 rg 0 0 200 300 re f");
+      stream(" ".repeat(2 * 1024 * 1024));
+      const xref = payload.length;
+      const count = offsets.length + 1;
+      payload += `xref\n0 ${count}\n0000000000 65535 f \n${offsets.join("")}trailer << /Root 1 0 R /Size ${count} >>\nstartxref\n${xref}\n%%EOF`;
       const longName =
         "Faculty of Science Bachelor level courses for exchange students 2026–2027.pdf";
       draw(longName, "application/octet-stream");
@@ -955,13 +991,54 @@ export async function mediaRegressions() {
       }
       checkFileRow(longName);
       preview().click();
+      const page = (number) =>
+        viewer()?.querySelector(`canvas[aria-label="Page ${number}"]`);
+      const painted = (number) => {
+        const canvas = page(number);
+        if (!canvas || canvas.height <= canvas.width) return false;
+        const [red, green, blue, alpha] = canvas
+          .getContext("2d")
+          .getImageData(1, 1, 1, 1).data;
+        return red === 255 && !green && !blue && alpha === 255;
+      };
+      await until(
+        () => painted(1),
+        () => viewer()?.textContent,
+      );
+      const pdfDialog = viewer();
+      check(
+        !pdfDialog.querySelector(".pdf-controls") &&
+          !pdfDialog.querySelector('[aria-label="Next page"]'),
+        "PDF scrolling uses the full preview without a footer",
+      );
+      const scroller = pdfDialog.querySelector(".pdf-scroll");
+      scroller.scrollTop = scroller.scrollHeight;
+      await until(
+        () => painted(1000),
+        () => pdfDialog.textContent,
+      );
+      check(
+        !popupArgs &&
+          !page(1) &&
+          pdfDialog.querySelectorAll("canvas").length < 8 &&
+          pdfBytes > 0 &&
+          pdfBytes < payload.length,
+        `long PDF: ${pdfBytes} of ${payload.length} bytes, ${pdfDialog.querySelectorAll("canvas").length} canvases, first ${!!page(1)}`,
+      );
+      pdfDialog
+        .querySelector('[aria-label="Open PDF in new tab"] .reply-icon')
+        .click();
       await until(() => pdfUrl);
-      const pdf = await fetch(pdfUrl);
+      const opened = await fetch(pdfUrl);
       check(
         popupArgs[1] === "_blank" &&
-          pdf.headers.get("Content-Type") === "application/pdf",
-        "PDF preview opens an inline PDF in a new tab",
+          opened.headers.get("Content-Type") === "application/pdf" &&
+          pdfDialog.open,
+        "only the reply icon opens the browser PDF viewer",
       );
+      URL.revokeObjectURL(pdfUrl);
+      pdfDialog.querySelector('[aria-label="Close media preview"]').click();
+      await until(() => !pdfDialog.isConnected);
       const htmlName =
         "Long source filename for checking the attached HTML control layout.html";
       payload =
@@ -1040,7 +1117,6 @@ export async function mediaRegressions() {
       api.fileLink = fileLink;
       window.fetch = fetch;
       window.open = open;
-      if (pdfUrl) URL.revokeObjectURL(pdfUrl);
       if (serviceWorker)
         Object.defineProperty(navigator, "serviceWorker", serviceWorker);
       else delete navigator.serviceWorker;
