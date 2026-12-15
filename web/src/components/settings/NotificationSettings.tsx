@@ -94,7 +94,6 @@ export function NotificationDefaults({
     <>
       {!fixedScope && (
         <>
-          <h3>Notification filters</h3>
           <div class="name-color-setting name-color-scope profile-notification-scope">
             <span id="notification-scope-label">Scope</span>
             <ScopePicker
@@ -288,48 +287,55 @@ export function NotificationSettings({
           : "");
   const issueIsError = !!error || incompatible;
   return (
-    <>
-      <div class="notification-device">
-        <div>
-          <strong>Background notifications</strong>
-          {issue && (
-            <p
-              class="notification-device-feedback"
-              role={issueIsError ? "alert" : "status"}
-            >
-              {issue}
+    <div class="security-settings">
+      <div class="security-settings-rows">
+        <div class="notification-device">
+          <div>
+            <strong>Background notifications</strong>
+            {issue && (
+              <p
+                class="notification-device-feedback"
+                role={issueIsError ? "alert" : "status"}
+              >
+                {issue}
+              </p>
+            )}
+            <p class="account-summary">
+              Receive notifications while CommonRoom is in the background.
             </p>
-          )}
-          <p class="account-summary">
-            Receive notifications while CommonRoom is in the background.
-          </p>
-        </div>
-        <button
-          type="button"
-          class={`notification-device-action ${remove ? "account-setting-action" : "primary"}`}
-          aria-busy={!!busy || (!state && !error)}
-          disabled={
-            !!busy ||
-            (!remove && !loadFailed && (!state?.key || !state.manager))
-          }
-          onClick={() => {
-            if (loadFailed) {
-              setError("");
-              setRetry((attempt) => attempt + 1);
-              return;
+          </div>
+          <button
+            type="button"
+            class={`notification-device-action ${remove ? "account-setting-action" : "primary"}`}
+            aria-busy={!!busy || (!state && !error)}
+            disabled={
+              !!busy ||
+              (!remove && !loadFailed && (!state?.key || !state.manager))
             }
-            (remove ? uninstall() : install()).catch((cause: unknown) =>
-              setError(errorMessage(cause)),
-            );
-          }}
-        >
-          {remove ? "Uninstall" : loadFailed ? "Retry" : "Install"}
-        </button>
+            onClick={() => {
+              if (loadFailed) {
+                setError("");
+                setRetry((attempt) => attempt + 1);
+                return;
+              }
+              (remove ? uninstall() : install()).catch((cause: unknown) =>
+                setError(errorMessage(cause)),
+              );
+            }}
+          >
+            {remove ? "Uninstall" : loadFailed ? "Retry" : "Install"}
+          </button>
+        </div>
+        <BackgroundSyncSettings
+          pushInstalled={Boolean(state?.installed && state.matches)}
+        />
       </div>
-      <BackgroundSyncSettings
-        pushInstalled={Boolean(state?.installed && state.matches)}
-      />
-      <NotificationDefaults context={context} />
-    </>
+      <section>
+        <h3 class="security-settings-heading">Notification filters</h3>
+        <div class="security-settings-rows">
+          <NotificationDefaults context={context} />
+        </div>
+      </section>
+    </div>
   );
 }

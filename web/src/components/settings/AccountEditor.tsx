@@ -186,7 +186,7 @@ export function AccountEditor({ state }: Pick<SettingsProps, "state">) {
       });
   }
   return (
-    <div ref={content} class="profile-account-settings">
+    <div ref={content} class="profile-account-settings security-settings-rows">
       <div class="account-setting-row">
         <div class="account-setting-detail">
           <strong>Username</strong>

@@ -172,103 +172,105 @@ export function AppearanceSettings({
     [theme, seeds.base, seeds.accent],
   );
   return (
-    <div class="profile-appearance-settings">
-      <div
-        class="theme-setting"
-        role="group"
-        aria-labelledby="appearance-theme-label"
-      >
-        <span id="appearance-theme-label">Theme</span>
-        <div class="theme-choices">
-          {themes.map((choice) => (
-            <label class="theme-choice" key={choice.value}>
-              <input
-                type="radio"
-                name="theme"
-                value={choice.value}
-                checked={theme === choice.value}
-                onChange={() => onThemeChange(choice.value)}
-              />
-              <span>{choice.label}</span>
-            </label>
-          ))}
-        </div>
-        {theme === "custom" && (
-          <div class="palette-seeds">
-            <SeedField
-              id="palette-base"
-              label="Surface"
-              value={seeds.base}
-              onChange={(base) => onSeedsChange({ base })}
-            />
-            <SeedField
-              id="palette-accent"
-              label="Accent"
-              value={seeds.accent}
-              onChange={(accent) => onSeedsChange({ accent })}
-            />
-            <SeedField
-              id="palette-sidebar"
-              label="Sidebar color"
-              value={seeds.sidebar ?? automaticSidebar}
-              onChange={(sidebar) => onSeedsChange({ sidebar })}
-              onAuto={() => onSeedsChange({ sidebar: "auto" })}
-              automatic={seeds.sidebar === undefined}
-            />
-            <PaletteScale
-              id="palette-text-tone"
-              label="Text tone"
-              value={seeds.textTone}
-              onChange={(textTone) => onSeedsChange({ textTone })}
-            />
-            <PaletteScale
-              id="palette-border-strength"
-              label="Border strength"
-              value={seeds.borderStrength}
-              onChange={(borderStrength) => onSeedsChange({ borderStrength })}
-            />
+    <div class="profile-appearance-settings security-settings">
+      <div class="security-settings-rows">
+        <div
+          class="theme-setting"
+          role="group"
+          aria-labelledby="appearance-theme-label"
+        >
+          <span id="appearance-theme-label">Theme</span>
+          <div class="theme-choices">
+            {themes.map((choice) => (
+              <label class="theme-choice" key={choice.value}>
+                <input
+                  type="radio"
+                  name="theme"
+                  value={choice.value}
+                  checked={theme === choice.value}
+                  onChange={() => onThemeChange(choice.value)}
+                />
+                <span>{choice.label}</span>
+              </label>
+            ))}
           </div>
-        )}
+          {theme === "custom" && (
+            <div class="palette-seeds">
+              <SeedField
+                id="palette-base"
+                label="Surface"
+                value={seeds.base}
+                onChange={(base) => onSeedsChange({ base })}
+              />
+              <SeedField
+                id="palette-accent"
+                label="Accent"
+                value={seeds.accent}
+                onChange={(accent) => onSeedsChange({ accent })}
+              />
+              <SeedField
+                id="palette-sidebar"
+                label="Sidebar color"
+                value={seeds.sidebar ?? automaticSidebar}
+                onChange={(sidebar) => onSeedsChange({ sidebar })}
+                onAuto={() => onSeedsChange({ sidebar: "auto" })}
+                automatic={seeds.sidebar === undefined}
+              />
+              <PaletteScale
+                id="palette-text-tone"
+                label="Text tone"
+                value={seeds.textTone}
+                onChange={(textTone) => onSeedsChange({ textTone })}
+              />
+              <PaletteScale
+                id="palette-border-strength"
+                label="Border strength"
+                value={seeds.borderStrength}
+                onChange={(borderStrength) => onSeedsChange({ borderStrength })}
+              />
+            </div>
+          )}
+        </div>
+        <div class="font-setting">
+          <label for="chat-font-size">Chat font size</label>
+          <output for="chat-font-size">{fonts.chat}px</output>
+          <input
+            id="chat-font-size"
+            type="range"
+            min="14"
+            max="24"
+            step="1"
+            value={fonts.chat}
+            onInput={(event) =>
+              onChange({
+                ...fonts,
+                chat: Number(event.currentTarget.value),
+              })
+            }
+          />
+        </div>
+        <div class="font-setting">
+          <label for="ui-font-size">UI font size</label>
+          <output for="ui-font-size">{fonts.ui}px</output>
+          <input
+            id="ui-font-size"
+            type="range"
+            min="12"
+            max="18"
+            step="1"
+            value={fonts.ui}
+            onInput={(event) =>
+              onChange({
+                ...fonts,
+                ui: Number(event.currentTarget.value),
+              })
+            }
+          />
+        </div>
       </div>
-      <div class="font-setting">
-        <label for="chat-font-size">Chat font size</label>
-        <output for="chat-font-size">{fonts.chat}px</output>
-        <input
-          id="chat-font-size"
-          type="range"
-          min="14"
-          max="24"
-          step="1"
-          value={fonts.chat}
-          onInput={(event) =>
-            onChange({
-              ...fonts,
-              chat: Number(event.currentTarget.value),
-            })
-          }
-        />
-      </div>
-      <div class="font-setting">
-        <label for="ui-font-size">UI font size</label>
-        <output for="ui-font-size">{fonts.ui}px</output>
-        <input
-          id="ui-font-size"
-          type="range"
-          min="12"
-          max="18"
-          step="1"
-          value={fonts.ui}
-          onInput={(event) =>
-            onChange({
-              ...fonts,
-              ui: Number(event.currentTarget.value),
-            })
-          }
-        />
-      </div>
-      <div ref={chatSettings}>
+      <div ref={chatSettings} class="appearance-chat-settings">
         {nameColors && (
-          <div class="name-color-controls">
+          <div class="name-color-controls security-settings-rows">
             <Suspense
               fallback={<p class="account-summary">Loading name colors…</p>}
             >
@@ -280,26 +282,28 @@ export function AppearanceSettings({
           </div>
         )}
         {messageBars && (
-          <div class="font-setting message-bar-opacity-setting">
-            <label for="message-bar-opacity">Bar opacity</label>
-            <output for="message-bar-opacity">{messageBarOpacity}%</output>
-            <input
-              id="message-bar-opacity"
-              type="range"
-              min="0"
-              max="100"
-              step="1"
-              value={messageBarOpacity}
-              aria-valuetext={`${messageBarOpacity}%`}
-              aria-describedby="message-bar-opacity-description"
-              onInput={(event) =>
-                onMessageBarOpacityChange(event.currentTarget.valueAsNumber)
-              }
-            />
-            <p id="message-bar-opacity-description" class="account-summary">
-              Fade the message bar without changing names or reply quotes.
-              Synced across your devices.
-            </p>
+          <div class="security-settings-rows">
+            <div class="font-setting message-bar-opacity-setting">
+              <label for="message-bar-opacity">Bar opacity</label>
+              <output for="message-bar-opacity">{messageBarOpacity}%</output>
+              <input
+                id="message-bar-opacity"
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+                value={messageBarOpacity}
+                aria-valuetext={`${messageBarOpacity}%`}
+                aria-describedby="message-bar-opacity-description"
+                onInput={(event) =>
+                  onMessageBarOpacityChange(event.currentTarget.valueAsNumber)
+                }
+              />
+              <p id="message-bar-opacity-description" class="account-summary">
+                Fade the message bar without changing names or reply quotes.
+                Synced across your devices.
+              </p>
+            </div>
           </div>
         )}
       </div>

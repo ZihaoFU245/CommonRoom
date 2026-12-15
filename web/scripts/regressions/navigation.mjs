@@ -530,6 +530,13 @@ export async function navigationRegressions() {
       await checkEditor(`#account-${input}`, desktop);
       render(null, tests);
     }
+    render(h(AliasSettings, { aliases: {} }), tests);
+    check(
+      tests.querySelector("#alias-name") &&
+        !tests.querySelector(".alias-list") &&
+        !tests.textContent.includes("Saved aliases"),
+      "An empty alias editor shows only the form",
+    );
     render(h(AliasSettings, { aliases: { "/example": "/help" } }), tests);
     const edit = tests.querySelector('[aria-label="Edit /example"]');
     edit.click();
