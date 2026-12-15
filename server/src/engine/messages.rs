@@ -12,13 +12,16 @@ impl std::fmt::Display for ReactionError {
     }
 }
 
-pub(super) fn reply_quote(original: &Message) -> Reply {
+pub(super) fn reply_quote(original: &Message, media_bases: &[String]) -> Reply {
+    let preview = crate::preview::reply(&original.text, original.markdown, media_bases);
     Reply {
         id: original.id.clone(),
         author_id: original.author_id.clone(),
         from: original.from.clone(),
-        text: original.text.chars().take(160).collect(),
+        text: preview.body,
         sequence: original.sequence,
+        media_id: preview.media_id.map(|id| id.to_string()),
+        media_svg: preview.media_svg,
     }
 }
 

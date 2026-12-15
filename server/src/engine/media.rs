@@ -5,6 +5,7 @@ use authorization::{Action, Scope};
 #[derive(Default)]
 pub(super) struct State {
     pub(super) config: crate::config::MediaConfig,
+    pub(super) media_bases: std::sync::Arc<[String]>,
     pub(super) avatar_hosts: BTreeSet<String>,
 }
 
@@ -143,6 +144,15 @@ impl Engine {
                     .map(|chat| chat.id.clone()),
             )
             .collect()
+    }
+
+    pub(crate) fn configure_quote_media(&mut self, config: &crate::config::Config) {
+        self.media.media_bases = config
+            .origins
+            .iter()
+            .filter(|origin| origin.as_str() != "*")
+            .map(|origin| format!("{origin}{}api/media/", config.base_url))
+            .collect();
     }
 
     pub(crate) fn configure_media(&mut self, config: crate::config::MediaConfig) {

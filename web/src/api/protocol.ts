@@ -7,6 +7,9 @@ export interface Reply {
   text: string;
   /** Zero or absent for quotes stored before sequence tracking. */
   sequence?: number;
+  /** First managed image attachment in the quoted message. */
+  media_id?: string;
+  media_svg?: boolean;
 }
 export interface Message {
   edited?: boolean;
@@ -284,7 +287,12 @@ const reply = (v: unknown): v is Reply =>
   typeof v.id === "string" &&
   typeof v.from === "string" &&
   boundedString(v.text) &&
-  (v.sequence === undefined || integer(v.sequence));
+  (v.sequence === undefined || integer(v.sequence)) &&
+  (v.media_svg === undefined || typeof v.media_svg === "boolean") &&
+  (v.media_id === undefined ||
+    (typeof v.media_id === "string" &&
+      v.media_id.length > 0 &&
+      v.media_id.length <= 64));
 export const isMessage = (v: unknown): v is Message =>
   record(v) &&
   (v.markdown === undefined || typeof v.markdown === "boolean") &&

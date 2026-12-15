@@ -462,7 +462,8 @@ impl Engine {
                 }
                 let mut pending =
                     self.prepare_append_at(user, &target, scope, revision, value, markdown)?;
-                pending.message.reply = Some(messages::reply_quote(&original));
+                pending.message.reply =
+                    Some(messages::reply_quote(&original, &self.media.media_bases));
                 if target.starts_with("@private:") {
                     let peer = if original.from == user {
                         original

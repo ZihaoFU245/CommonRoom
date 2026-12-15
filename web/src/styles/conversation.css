@@ -1119,6 +1119,20 @@ body:has(.chat-shell :is(.conversation[inert], .chat-layout[inert]))
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.reply-quote > .reply-quote-media {
+  display: flex;
+  max-width: 100%;
+  margin-top: 4px;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.85714rem;
+}
+.reply-quote-image {
+  display: block;
+  max-width: min(96px, 100%);
+  max-height: 48px;
+  object-fit: contain;
+}
 .selection-reply-drafts {
   display: grid;
   gap: 4px;

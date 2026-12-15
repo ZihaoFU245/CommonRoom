@@ -37,6 +37,27 @@ test("reply quotes may carry the original's sequence", () => {
       false,
     );
 });
+
+test("reply quotes may carry the first quoted image media ID", () => {
+  const media_id = "2b0f3c1a-1234-4abc-9def-0123456789ab";
+  assert.equal(
+    isMessage({ ...message, reply: { ...message.reply, media_id } }),
+    true,
+  );
+  for (const media_svg of [true, false, "svg", 1, null])
+    assert.equal(
+      isMessage({
+        ...message,
+        reply: { ...message.reply, text: "", media_id, media_svg },
+      }),
+      typeof media_svg === "boolean",
+    );
+  for (const value of [null, 1, "", "x".repeat(65)])
+    assert.equal(
+      isMessage({ ...message, reply: { ...message.reply, media_id: value } }),
+      false,
+    );
+});
 const snapshot = {
   kind: "snapshot",
   username: "alice",

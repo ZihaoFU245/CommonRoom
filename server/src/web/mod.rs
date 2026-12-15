@@ -100,10 +100,11 @@ pub struct App {
 }
 impl App {
     pub(crate) fn new(
-        engine: Engine,
+        mut engine: Engine,
         config: Config,
         media: Option<Arc<crate::media::MediaStorage>>,
     ) -> Result<Self, std::num::TryFromIntError> {
+        engine.configure_quote_media(&config);
         let limits = &config.server;
         Ok(Self {
             media,

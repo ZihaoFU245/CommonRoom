@@ -18,6 +18,7 @@ pub(crate) struct PendingMessage {
     mutation: PendingMutation,
     retention: usize,
     library_recent_limit: u64,
+    media_bases: std::sync::Arc<[String]>,
     library_independent: bool,
     new_conversation: Option<String>,
 }
@@ -319,6 +320,7 @@ impl Engine {
             mutation,
             retention: self.max_messages,
             library_recent_limit: self.media.config.library_recent_limit,
+            media_bases: self.media.media_bases.clone(),
             library_independent: true,
             new_conversation: None,
         })
@@ -579,7 +581,7 @@ impl PendingMessage {
                         "Reply target not found in this conversation.",
                     )
                 })?;
-            self.message.reply = Some(messages::reply_quote(&original.1));
+            self.message.reply = Some(messages::reply_quote(&original.1, &self.media_bases));
         }
         Ok(())
     }

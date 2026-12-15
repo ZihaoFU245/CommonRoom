@@ -679,3 +679,100 @@ fn media_download_tickets_recheck_owner_permissions_expiry_and_shared_sql_change
     e.execute(None, None, "/room kick bob #lobby").unwrap();
     assert!(e.validate_media_download("bob", &ticket).is_err());
 }
+
+#[test]
+fn replies_quote_the_first_managed_image() {
+    let mut e = engine();
+    let room = e.data.rooms["lobby"].id.clone();
+    let first = ready(&e, "alice", &room);
+    let second = ready(&e, "alice", &room);
+    e.execute_formatted(
+        Some("alice"),
+        Some("lobby"),
+        &format!(
+            "before ![one](/commonroom/api/media/{}/file) middle ![two](/commonroom/api/media/{}/file)",
+            first.id, second.id
+        ),
+        true,
+    )
+    .unwrap();
+    let original = room_messages(&e, "lobby").back().unwrap().clone();
+    e.execute(
+        Some("bob"),
+        Some("lobby"),
+        &format!("/reply {} answer", original.id),
+    )
+    .unwrap();
+    let messages = room_messages(&e, "lobby");
+    let quote = messages.back().unwrap().reply.as_ref().unwrap();
+    assert_eq!(quote.media_id.as_deref(), Some(first.id.as_str()));
+    assert_eq!(quote.text, "before middle");
+}
+
+#[test]
+fn quote_media_requires_markdown_and_local_targets() {
+    let mut e = engine();
+    let room = e.data.rooms["lobby"].id.clone();
+    let media = ready(&e, "alice", &room);
+    e.execute(Some("alice"), Some("lobby"), &link(&media))
+        .unwrap();
+    let mut original = room_messages(&e, "lobby").back().unwrap().clone();
+    let bases = ["https://example.com/commonroom/api/media/".to_owned()];
+    let plain = messages::reply_quote(&original, &bases);
+    assert_eq!(plain.text, original.text);
+    assert_eq!(plain.media_id, None);
+    original.markdown = true;
+    assert_eq!(messages::reply_quote(&original, &[]).media_id, None);
+    original.text = format!("{} {}", "界".repeat(160), original.text);
+    let quote = messages::reply_quote(&original, &bases);
+    assert_eq!(quote.media_id.as_deref(), Some(media.id.as_str()));
+    assert_eq!(quote.text, "界".repeat(160));
+    original.text.push_str(" extra");
+    let longer = messages::reply_quote(&original, &bases);
+    assert_eq!(longer.text, format!("{}…", "界".repeat(159)));
+}
+
+#[test]
+fn quote_skips_image_labels_and_keeps_following_markdown_text() {
+    let mut e = engine();
+    e.execute(Some("alice"), Some("lobby"), "hello").unwrap();
+    let mut original = room_messages(&e, "lobby").back().unwrap().clone();
+    original.markdown = true;
+    let id = uuid::Uuid::new_v4().to_string();
+    let path = format!("/api/media/{id}/file");
+    for (body, expected, svg) in [
+        (format!("![Bergen.jpg]({path})"), "", false),
+        (
+            format!("![**photo**.jpg]({path}) 1 2 3 **HI**"),
+            "1 2 3 HI",
+            false,
+        ),
+        (
+            format!("[T-Rex.svg]({path} \"media:svg\")\n# Text"),
+            "Text",
+            true,
+        ),
+    ] {
+        original.text = body;
+        let quote = messages::reply_quote(&original, &[]);
+        assert_eq!(quote.media_id.as_deref(), Some(id.as_str()));
+        assert_eq!(quote.media_svg, svg);
+        assert_eq!(quote.text, expected);
+    }
+    for (body, expected) in [
+        (format!("[T-Rex.svg]({path})"), "T-Rex.svg".to_owned()),
+        (
+            format!(r#"[T-Rex.svg](https://other.example{path} "media:svg")"#),
+            "T-Rex.svg".to_owned(),
+        ),
+        (
+            format!(r#"`[T-Rex.svg]({path} "media:svg")`"#),
+            format!(r#"[T-Rex.svg]({path} "media:svg")"#),
+        ),
+    ] {
+        original.text = body;
+        let quote = messages::reply_quote(&original, &[]);
+        assert_eq!(quote.media_id, None);
+        assert_eq!(quote.text, expected);
+    }
+}

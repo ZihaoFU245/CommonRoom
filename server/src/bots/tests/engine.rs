@@ -433,7 +433,8 @@ fn mixed_browser_and_bot_sends_preserve_quotes_retention_and_shared_cursors() {
     let page = e.history("helper", "support").unwrap();
     assert_eq!(page.messages.len(), 2);
     let reply = page.messages.last().unwrap();
-    assert_eq!(reply.reply.as_ref().unwrap().text, answer.text);
+    assert_eq!(page.messages[0].text, "**@admin @human answer**");
+    assert_eq!(reply.reply.as_ref().unwrap().text, "@admin @human answer");
     assert_eq!(reply.mentions, BTreeSet::from(["helper".into()]));
     assert!(reply.markdown);
     assert!(e.mark_read("helper", "support", reply.sequence).unwrap());

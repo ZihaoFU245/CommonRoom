@@ -47,6 +47,12 @@ pub struct Reply {
     /// Quotes saved before this field existed decode as zero (unknown).
     #[serde(default)]
     pub sequence: u64,
+    /// First managed image attachment in the quoted message, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_id: Option<String>,
+    /// SVG links use the same non-raster loading path as in the transcript.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub media_svg: bool,
 }
 #[derive(Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct Room {
@@ -203,6 +209,7 @@ mod tests {
     fn reply_quotes_saved_before_sequence_decode_as_zero() -> Result<(), serde_json::Error> {
         let reply: Reply = serde_json::from_str(r#"{"id":"one","from":"alice","text":"hello"}"#)?;
         assert_eq!(reply.sequence, 0);
+        assert_eq!(reply.media_id, None);
         Ok(())
     }
 }

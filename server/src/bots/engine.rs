@@ -609,7 +609,7 @@ impl Engine {
                     .and_then(|original| {
                         original
                             .filter(|(conversation, _)| conversation == &input.conversation_id)
-                            .map(|(_, m)| messages::reply_quote(&m))
+                            .map(|(_, m)| messages::reply_quote(&m, &self.media.media_bases))
                             .ok_or_else(|| {
                                 Error::new(
                                     Code::NotFound,

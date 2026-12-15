@@ -185,7 +185,7 @@ Password commands recheck sudo authorization after asynchronous hashing.
 The acknowledgement contains the wrapped command's result or error. `/sudo /room join room`
 saves the caller's membership and room user grants and broadcasts updated snapshots.
 
-Each message contains an optional boolean `markdown` (absent means plain text), `id`, `from`, nullable `to`, `text`, UTC epoch seconds in `time`, global monotonic `sequence`, `reactions` (reaction → usernames), nullable reply quote `{id,from,text,sequence}`, and mention usernames. Quotes stored before `sequence` was added report zero for it and cannot be paged to. JavaScript uses `Intl.DateTimeFormat` with the browser timezone for visible dates/times. IDs, mentions, and replies are server-generated/filtered; text remains UTF-8.
+Each message contains an optional boolean `markdown` (absent means plain text), `id`, `from`, nullable `to`, `text`, UTC epoch seconds in `time`, global monotonic `sequence`, `reactions` (reaction → usernames), nullable reply quote `{id,from,text,sequence}` (plus optional `media_id` for the first managed Markdown image in the quoted message), and mention usernames. Quotes stored before `sequence` was added report zero for it and cannot be paged to. JavaScript uses `Intl.DateTimeFormat` with the browser timezone for visible dates/times. IDs, mentions, and replies are server-generated/filtered; text remains UTF-8.
 
 The browser serializes selective replies as Markdown blockquotes and answers in
 one message body with `markdown: true`. Each excerpt starts with an author link
@@ -195,6 +195,15 @@ the links in the current conversation and highlights the matching excerpt.
 The excerpts are plain text snapshots of selected rendered text. The browser
 renders the author from the Markdown link as plain text in the reply header.
 The server populates the top-level `reply` field for whole-message replies.
+New quotes store up to 160 characters of literal text for plain messages or
+rendered plain text for Markdown. Earlier snapshots are preserved.
+Only Markdown originals can supply a quote thumbnail. Managed links titled
+`media:svg` also qualify and set the optional boolean `media_svg` for SVG loading.
+Thumbnail quotes omit image labels and retain surrounding text as plain text.
+A thumbnail without a caption has empty text. An external image alone yields `Image`. The first managed image
+may use a root-relative path or an absolute URL matching an explicit configured
+origin and the deployment base path. Wildcard origins do not qualify. The client
+loads the ID through its selected server and keeps the text if the image fails.
 The optional `mention_all` boolean marks an authorized room-wide mention.
 Individual targets stay in `mentions`.
 Optional `from_bot` and `mentions_bot` booleans record registered bot

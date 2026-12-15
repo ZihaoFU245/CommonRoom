@@ -8,6 +8,7 @@ mod limits;
 mod maintenance;
 mod manual;
 mod media;
+mod preview;
 mod push;
 mod system;
 mod web;

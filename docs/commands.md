@@ -282,7 +282,10 @@ unread message; Jump to unread returns there while browsing. Only visible
 messages in a focused tab advance the read cursor, which syncs across devices.
 
 Hover actions (always shown on touch devices) provide reply, retract, and
-emoji/custom reactions. Replies quote a 160-character preview and jump to the
+emoji/custom reactions. Whole-message replies save up to 160 characters of
+plain text and show a small thumbnail for the first managed Markdown image,
+including SVG uploads. Markdown formatting and image labels are omitted.
+Plain-text messages retain their literal text. Clicking the quote jumps to the
 original, loading its history page when its sequence is known. Older quotes can
 still reveal originals in the loaded history, including unmounted virtual rows.
 Retracting clears retained reply previews; expiring a

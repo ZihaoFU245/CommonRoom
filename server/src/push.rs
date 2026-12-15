@@ -1,5 +1,9 @@
 //! Web Push transport. Push endpoints are bearer capabilities and are never logged.
-use crate::{engine::EngineError, web::App};
+use crate::{
+    engine::EngineError,
+    preview::{Preview, push as render_preview},
+    web::App,
+};
 use axum::http::{Request, Uri, header};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{
@@ -149,119 +153,6 @@ impl Event {
             .get_or_init(|| render_preview(&self.text))
             .body
     }
-}
-
-pub(crate) struct Preview {
-    body: String,
-    media_id: Option<uuid::Uuid>,
-}
-
-fn image_id(target: &str) -> Option<uuid::Uuid> {
-    let path = target.split(['?', '#']).next()?;
-    let (base, file) = path.rsplit_once("/api/media/")?;
-    if !base.split('/').all(|segment| {
-        segment
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-    }) || (!base.is_empty() && !base.starts_with('/'))
-        || target.starts_with("//")
-    {
-        return None;
-    }
-    let id = file.strip_suffix("/file")?;
-    let parsed = uuid::Uuid::parse_str(id).ok()?;
-    (parsed.to_string() == id).then_some(parsed)
-}
-
-const PREVIEW_CHARS: usize = 200;
-fn render_preview(source: &str) -> Preview {
-    let mut media_id = None;
-    use pulldown_cmark::{Event as Markdown, Options, Parser, Tag, TagEnd};
-
-    // Notification bodies are plain text on every platform, so render the
-    // message down to readable prose instead of showing Markdown syntax.
-    let mut text = String::new();
-    for event in Parser::new_ext(
-        source,
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
-    ) {
-        match event {
-            Markdown::Text(value) | Markdown::Code(value) => text.push_str(&value),
-            Markdown::SoftBreak => text.push(' '),
-            Markdown::HardBreak => text.push('\n'),
-            Markdown::Start(Tag::Image { dest_url, .. }) => {
-                if media_id.is_none() {
-                    media_id = image_id(&dest_url);
-                }
-                push_space(&mut text);
-                text.push('📷');
-                text.push(' ');
-            }
-            Markdown::Start(Tag::Item) => {
-                push_space(&mut text);
-                text.push('•');
-                text.push(' ');
-            }
-            Markdown::Start(Tag::TableCell) => {
-                if !text.is_empty() && !text.ends_with('\n') {
-                    text.push_str(" · ");
-                }
-            }
-            Markdown::Start(Tag::Paragraph)
-            | Markdown::End(TagEnd::Paragraph)
-            | Markdown::Start(Tag::Heading { .. })
-            | Markdown::End(TagEnd::Heading(_))
-            | Markdown::Start(Tag::CodeBlock(_))
-            | Markdown::End(TagEnd::CodeBlock) => push_space(&mut text),
-            Markdown::Rule => push_space(&mut text),
-            _ => {}
-        }
-    }
-    Preview {
-        body: truncate_preview(&text),
-        media_id,
-    }
-}
-
-/// Keep one separating space between Markdown blocks.
-fn push_space(text: &mut String) {
-    if !text.is_empty() && !text.ends_with([' ', '\n']) {
-        text.push(' ');
-    }
-}
-
-/// Collapse whitespace and cut to the preview length without splitting a
-/// character.
-fn truncate_preview(text: &str) -> String {
-    let mut collapsed = String::with_capacity(text.len());
-    let mut space = false;
-    let mut newline = false;
-    for character in text.chars() {
-        match character {
-            '\n' => {
-                space = false;
-                if !newline && !collapsed.is_empty() {
-                    collapsed.push('\n');
-                    newline = true;
-                }
-            }
-            _ if character.is_whitespace() => space = true,
-            _ => {
-                if space && !collapsed.is_empty() && !collapsed.ends_with(['\n', ' ']) {
-                    collapsed.push(' ');
-                }
-                space = false;
-                newline = false;
-                collapsed.push(character);
-            }
-        }
-    }
-    let trimmed = collapsed.trim();
-    let mut preview: String = trimmed.chars().take(PREVIEW_CHARS).collect();
-    if trimmed.chars().nth(PREVIEW_CHARS).is_some() {
-        preview.push('…');
-    }
-    preview
 }
 
 #[derive(Clone)]
@@ -718,6 +609,7 @@ async fn delivery_target(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::preview::PUSH_CHARS as PREVIEW_CHARS;
     use web_push_native::p256::{SecretKey, elliptic_curve::sec1::ToSec1Point};
 
     #[tokio::test]
@@ -943,6 +835,8 @@ mod tests {
             render_preview("# Title\n\n- one\n- two").body,
             "Title • one • two"
         );
+        let boundary = render_preview(&"界".repeat(PREVIEW_CHARS + 1));
+        assert!(boundary.body.ends_with('…'));
         let long = "🦀".repeat(300);
         let preview = render_preview(&long).body;
         assert_eq!(preview.chars().count(), PREVIEW_CHARS + 1);
