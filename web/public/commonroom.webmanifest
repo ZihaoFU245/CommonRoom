@@ -5,6 +5,9 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
+  "launch_handler": {
+    "client_mode": ["focus-existing", "navigate-existing"]
+  },
   "theme_color": "#ffffff",
   "background_color": "#ffffff",
   "icons": [
@@ -23,6 +26,60 @@
       "src": "assets/commonroom.svg",
       "sizes": "any",
       "type": "image/svg+xml"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Mute for 1 hour",
+      "short_name": "Mute for 1h",
+      "description": "Silence account alerts and push notifications for one hour.",
+      "url": "./?action=mute-1h",
+      "icons": [
+        {
+          "src": "assets/commonroom-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Mute notifications",
+      "short_name": "Mute",
+      "description": "Mute alerts and push notifications.",
+      "url": "./?action=mute",
+      "icons": [
+        {
+          "src": "assets/commonroom-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Unmute notifications",
+      "short_name": "Unmute",
+      "description": "Allow alerts and push notifications.",
+      "url": "./?action=unmute",
+      "icons": [
+        {
+          "src": "assets/commonroom-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Settings",
+      "short_name": "Settings",
+      "description": "Open Profile & Settings.",
+      "url": "./#profile=index",
+      "icons": [
+        {
+          "src": "assets/commonroom-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     }
   ]
 }

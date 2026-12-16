@@ -307,6 +307,13 @@ New accounts cannot take the username `all`. In rooms with a legacy member
 named `all`, `@all` addresses that account individually.
 
 The profile bell and `/notifications mute|unmute` control alerts for your account.
+On browsers supporting window reuse, launching the installed app focuses its
+most recently used window. Notification shortcuts leave the current chat open.
+The installed app’s shortcut menu opens **Settings**
+or changes alerts with **Mute**, **Mute for 1 hour**, and **Unmute**.
+The one-hour mute applies across devices even when the app is closed. Using it
+again restarts the hour and leaves an indefinite mute in place. **Unmute** ends
+both kinds of mute. Ordinary browser tabs ignore mute shortcuts.
 Mute suppresses alerts in open tabs and prevents Web Push to installed
 subscriptions. A focused tab suppresses alerts for the conversation it is showing.
 `/notifications install|uninstall` opens Settings → Notifications, where the

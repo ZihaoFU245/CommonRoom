@@ -1,3 +1,4 @@
+import { useNotificationMute } from "../hooks/useNotificationMute.ts";
 import { useRef, useState } from "preact/hooks";
 import { useSyncExternalStore } from "preact/compat";
 import type { Snapshot } from "../api/protocol.ts";
@@ -91,10 +92,11 @@ export function NotificationStatus({
           },
         ];
   const rows = [...globalRows, ...overrides];
-  const muted =
-    preferences.notifications_muted === undefined
-      ? preferences.notifications === "false"
-      : preferences.notifications_muted === "true";
+  const { muted, deadline } = useNotificationMute(
+    preferences.notifications_muted,
+    preferences.notifications,
+    preferences.notifications_muted_until,
+  );
   const excludeBots = preferences.notification_exclude_bots !== "false";
   const excludeMentions =
     preferences.notification_exclude_bot_mentions !== "false";
@@ -148,7 +150,15 @@ export function NotificationStatus({
         Notification status
       </h2>
       <p>
-        Alerts are <strong>{muted ? "muted" : "unmuted"}</strong>.
+        Alerts are{" "}
+        <strong>
+          {deadline
+            ? `muted until ${new Date(deadline).toLocaleTimeString()}`
+            : muted
+              ? "muted"
+              : "unmuted"}
+        </strong>
+        .
       </p>
       <p>
         By default globally, unthreaded bot messages{" "}

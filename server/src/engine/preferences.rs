@@ -37,6 +37,9 @@ pub(crate) fn validate(key: &str, value: &str) -> Result<(), EngineError> {
         };
     }
     let valid = match key {
+        "notifications_muted_until" => value
+            .parse::<u64>()
+            .is_ok_and(|seconds| seconds <= 253_402_300_799),
         "theme" => matches!(value, "system" | "light" | "dark" | "custom"),
         "palette.base" | "palette.accent" | "palette.sidebar" => {
             (key == "palette.sidebar" && value == "auto")
@@ -235,6 +238,14 @@ impl Engine {
         values: BTreeMap<String, Option<String>>,
         initialize: bool,
     ) -> Result<Option<metadata_write::PendingMetadata>, EngineError> {
+        let mut values = values;
+        let deadline = "notifications_muted_until";
+        if !initialize && values.contains_key("notifications_muted") {
+            // Explicit mute and unmute supersede any temporary mute.
+            values.insert(deadline.into(), None);
+        } else if values.get(deadline).and_then(Option::as_deref) == Some("1h") {
+            values.insert(deadline.into(), Some((now() + 3600).to_string()));
+        }
         self.prepare_preferences_for(user, values, initialize, None)
     }
 
@@ -250,6 +261,7 @@ impl Engine {
         }
         for (key, value) in &values {
             let sample = match key.as_str() {
+                "notifications_muted_until" => "0",
                 "theme" => "system",
                 "palette.base" | "palette.accent" => "#000000",
                 "palette.sidebar" => "auto",

@@ -59,6 +59,7 @@ import {
   useBotStatus,
   useChatPreferences,
 } from "../hooks/useChatPreferences.ts";
+import { handleAppLaunches } from "../features/preferences/appLaunch.ts";
 import { useChatNotifications } from "../hooks/useChatNotifications.ts";
 import type { useTheme } from "../hooks/useTheme.ts";
 import type { VirtualTimelineHandle } from "../hooks/useVirtualTimeline.ts";
@@ -374,8 +375,18 @@ export function Chat({
     selectedRef,
     atBottom,
   );
-  const { notifications, notificationsRef, toggleNotifications, setMuted } =
-    useChatNotifications(append);
+  const {
+    notifications,
+    notificationsRef,
+    toggleNotifications,
+    setMuted,
+    applyShortcut,
+  } = useChatNotifications(append);
+  const openSettings = useEvent(openProfile);
+  useEffect(
+    () => handleAppLaunches(window, applyShortcut, openSettings),
+    [applyShortcut, openSettings],
+  );
 
   const preferenceSyncError = usePreferenceSync(state);
   const chatListPreferences = useChatListPreferences(state);

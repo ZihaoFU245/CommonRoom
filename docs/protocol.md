@@ -244,6 +244,12 @@ from another account/room require a new preview. The cutoff stays fixed rather
 than advancing with the clock. Deletion, attachment-reference cleanup, and audit
 commit atomically through the existing history-cleanup path.
 
+Send `{"values":{"notifications_muted_until":"1h"}}` to `POST /api/preferences`
+to mute alerts for one hour from server time. The stored value is a decimal
+Unix timestamp in seconds. A past deadline has no effect. A normal write to
+`notifications_muted` clears the deadline, while a timed mute preserves the
+existing indefinite mute setting.
+
 `POST /api/preferences` also accepts `{"values":{},"pin_contact":"alice"}`
 as a separate request. It starts an empty private conversation if needed and saves
 the caller’s pin atomically, including self conversations. The target must be an

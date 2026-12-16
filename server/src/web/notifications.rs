@@ -464,6 +464,28 @@ mod tests {
         }
         assert_eq!(runtime.stats()["recipients"]["muted"], 1);
         assert_eq!(runtime.stats()["recipients"]["connected"], 1);
+        let now = || std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        for values in [
+            json!({"notifications_muted_until":"1"}),
+            json!({"notifications_muted": "false"}),
+        ] {
+            let start = now();
+            let (status, body) = preferences(json!({"notifications_muted_until":"1h"})).await;
+            assert_eq!(status, StatusCode::OK);
+            let deadline = body["values"]["notifications_muted_until"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap();
+            assert!((start + 3600..=now() + 3600).contains(&deadline));
+            assert_eq!(eligible(&dm), None);
+            assert_eq!(
+                app.engine_read().unwrap().notification_view("bob", &dm),
+                None
+            );
+            assert_eq!(preferences(values).await.0, StatusCode::OK);
+            assert_eq!(eligible(&dm).as_deref(), Some("@direct:alice"));
+        }
         let dm_key = format!("notification.{}", dm.conversation);
         for (mode, expected) in [(json!("off"), None), (json!(null), Some("@direct:alice"))] {
             assert_eq!(

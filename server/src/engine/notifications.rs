@@ -143,7 +143,11 @@ impl Engine {
             || pref("preferences.notifications") == Some("false"),
             |value| value == "true",
         );
-        if muted {
+        if muted
+            || pref("preferences.notifications_muted_until")
+                .and_then(|value| value.parse::<u64>().ok())
+                .is_some_and(|until| until > now())
+        {
             return Err(Muted);
         }
         let reply_author = event.reply_author.as_deref().filter(|id| !id.is_empty());
