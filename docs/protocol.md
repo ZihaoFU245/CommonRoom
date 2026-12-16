@@ -165,7 +165,7 @@ within the requesting socket. The server returns one of:
 - Browsers opt into message deltas with `/ws?delta=1`. A `conversation_delta` carries the conversation identity, `base_revision`, current `unread` and name projections, the `removed` sequences, and `upsert` with only new or modified messages. The client sorts the resulting tail by sequence. Clients apply the frame against the matching socket baseline and reconnect for a fresh snapshot on a gap. The server uses a replacement tail if the base is unavailable or the delta would be larger.
 - `{kind:"media",ids?:string[]}`: invalidate the listed media read
   leases/presentation records; omitted IDs invalidate all.
-- `{kind:"bot_commands",conversation_id}`: invalidate the cached command directory; the ID is one currently readable conversation from the changed batch. Fetch all directory pages in the background.
+- `{kind:"bot_commands",conversation_id,empty?}`: invalidate the cached command directory; the ID is one currently readable conversation from the changed batch. When `empty` is `true`, no visible bot commands remain and browsers clear the cache without an HTTP fetch; otherwise fetch all directory pages in the background. Browser WebSocket `snapshot` and `resumed` baselines also include `bot_commands: boolean` so startup skips `/api/bot-commands` when no visible bot commands exist.
 - `{kind:"activity",conversation_id,account_id,username?,state,expires,draft?}`: transient bot progress for current readers. `username` names the sending bot; older servers omit it, so clients fall back to a generic label. `state` is working/idle; optional plain-text draft is provisional, bounded to 4,000 characters, expires after 30 seconds, and is never inserted into history.
 - `{kind:"presence",online}`: authorized online account names; preserves existing message data.
 - `{kind:"read",unread}`: updated unread metadata for the same username's connected devices.
@@ -849,11 +849,15 @@ checks always use current server authority. Bot credential changes can also emit
 compact `bot_commands` invalidations for readable conversations without a baseline.
 
 Browser plugin command discovery uses `GET /api/bot-commands` with session auth.
-It returns `{conversations:[{conversation_id,bots}]}` for accessible conversations,
-with command metadata filtered by current viewer and bot authority. One directory
-request is cached locally and rechecked every 120 seconds; server invalidations
-refresh it earlier. Bot v2 `commands_response` requires `expires_in` (30–3,600
-seconds). The server owns expiry refresh and bounds the cache; see [Bots](bots.md#command-discovery).
+It returns `{conversations:[{conversation_id,bots}],next}` for accessible
+conversations with visible bot commands, filtered by current viewer and bot
+authority. Browser WebSocket `snapshot` and `resumed` baselines carry
+`bot_commands: boolean` so clients skip startup fetches when no visible bot
+commands exist; live `bot_commands` frames drive updates (and `empty: true`
+clears the cache without an HTTP fetch), while idle fallback refreshes wait one
+hour. Bot v2 `commands_response` catalogues stay cached for the worker's socket
+lifetime until disconnect, access loss, or `commands_changed`; see
+[Bots](bots.md#command-discovery).
 
 Browser snapshots may include `bot_credentials:[{id,bot,label,kind}]` for `/bot`
 credential completion. The list contains only credentials the viewer may manage

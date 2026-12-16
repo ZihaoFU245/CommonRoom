@@ -128,6 +128,7 @@ export interface Snapshot {
   admin: boolean;
   users: string[];
   bots?: string[];
+  bot_commands?: boolean;
   bot_credentials?: BotCredentialHint[];
   invite_hints?: Record<string, number>;
   avatars?: Record<string, string>;
@@ -212,12 +213,12 @@ export type ServerFrame =
   | { kind: "media"; ids?: string[] }
   | BotActivity
   | AvatarUpdate
-  | { kind: "bot_commands"; conversation_id: string }
+  | { kind: "bot_commands"; conversation_id: string; empty?: boolean }
   | Snapshot
   | ConversationUpdate
   | ConversationDelta
   | Acknowledgement
-  | { kind: "resumed" }
+  | { kind: "resumed"; bot_commands?: boolean }
   | { kind: "presence"; online: string[] }
   | { kind: "read"; unread: Record<string, Unread> };
 type MessageOperation =
@@ -405,6 +406,7 @@ export const isSnapshot = (v: unknown): v is Snapshot =>
   integer(v.policy_revision) &&
   strings(v.users) &&
   (v.bots === undefined || strings(v.bots)) &&
+  (v.bot_commands === undefined || typeof v.bot_commands === "boolean") &&
   (v.invite_hints === undefined ||
     (record(v.invite_hints) && Object.values(v.invite_hints).every(integer))) &&
   (v.bot_credentials === undefined ||
@@ -509,7 +511,16 @@ export function parseFrame(raw: string): ServerFrame | null {
           body: value.body,
         }
       : null;
-  if (value.kind === "resumed") return { kind: "resumed" };
+  if (value.kind === "resumed") {
+    if (
+      value.bot_commands !== undefined &&
+      typeof value.bot_commands !== "boolean"
+    )
+      return null;
+    return value.bot_commands === undefined
+      ? { kind: "resumed" }
+      : { kind: "resumed", bot_commands: value.bot_commands };
+  }
   if (value.kind === "media") {
     if (value.ids === undefined) return { kind: "media" };
     if (
@@ -557,9 +568,16 @@ export function parseFrame(raw: string): ServerFrame | null {
   }
   if (
     value.kind === "bot_commands" &&
-    typeof value.conversation_id === "string"
+    typeof value.conversation_id === "string" &&
+    (value.empty === undefined || typeof value.empty === "boolean")
   )
-    return { kind: "bot_commands", conversation_id: value.conversation_id };
+    return value.empty === undefined
+      ? { kind: "bot_commands", conversation_id: value.conversation_id }
+      : {
+          kind: "bot_commands",
+          conversation_id: value.conversation_id,
+          empty: value.empty,
+        };
   if (value.kind === "conversation_delta") {
     if (
       typeof value.view !== "string" ||

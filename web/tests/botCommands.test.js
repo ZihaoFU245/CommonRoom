@@ -87,10 +87,25 @@ test("command metadata validates nested shapes and invalidations carry only iden
     parseFrame('{"kind":"bot_commands","conversation_id":"room-id"}'),
     { kind: "bot_commands", conversation_id: "room-id" },
   );
+  assert.deepEqual(
+    parseFrame(
+      '{"kind":"bot_commands","conversation_id":"room-id","empty":true}',
+    ),
+    { kind: "bot_commands", conversation_id: "room-id", empty: true },
+  );
+  assert.equal(
+    parseFrame('{"kind":"bot_commands","conversation_id":"room-id","empty":1}'),
+    null,
+  );
   assert.equal(
     parseFrame('{"kind":"bot_commands","conversation_id":null}'),
     null,
   );
+  assert.deepEqual(parseFrame('{"kind":"resumed","bot_commands":false}'), {
+    kind: "resumed",
+    bot_commands: false,
+  });
+  assert.equal(parseFrame('{"kind":"resumed","bot_commands":"no"}'), null);
 });
 
 test("subcommands descend through three levels and preserve arguments at the caret", () => {

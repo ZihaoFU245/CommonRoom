@@ -127,7 +127,7 @@ export async function profileAppearanceRegressions() {
       },
     };
     let includeOld = false;
-    api.botCommands = async (id) => ({ conversation_id: id, bots: [] });
+    api.botCommands = async () => ({ conversations: [] });
     api.read = async () => ({ ok: true });
     api.me = async (enabled) => wire(state, enabled);
     api.history = async (_view, _signal, range, enabled) => {

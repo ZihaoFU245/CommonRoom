@@ -2233,11 +2233,6 @@
         "id": {
           "$ref": "#/definitions/IdempotencyKey"
         },
-        "expires_in": {
-          "type": "integer",
-          "minimum": 30,
-          "maximum": 3600
-        },
         "commands": {
           "type": "array",
           "maxItems": 64,
@@ -2471,6 +2466,9 @@
         },
         "conversation_id": {
           "$ref": "#/definitions/IdempotencyKey"
+        },
+        "empty": {
+          "type": "boolean"
         }
       },
       "required": [

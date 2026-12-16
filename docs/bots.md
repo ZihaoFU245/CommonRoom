@@ -503,7 +503,10 @@ allowed conversations. The existing account read, send, member visibility and
 operator-only command filters still apply. Use `GET /api/bot/commands` for the native
 server command catalogue.
 
-Command discovery is part of Bot API v2. A worker registers its catalogue
+Command discovery is part of Bot API v2. Workers should define structured
+mention commands (`@bot /command ...`) for user-facing actions and controls and
+publish their supported command catalogue to the server so browsers can offer
+live autocomplete without polling the worker. A worker registers its catalogue
 handler with `{kind:"commands_ready"}` after receiving its baseline snapshot,
 including when it has no commands. Observation-only sockets do not register.
 This needs `read`, with `send`
@@ -518,7 +521,6 @@ readable, writable conversation IDs. Respond on the same socket with:
 {
   "kind": "commands_response",
   "id": "REQUEST_ID",
-  "expires_in": 300,
   "commands": [
     {
       "name": "/model",
@@ -541,12 +543,13 @@ readable, writable conversation IDs. Respond on the same socket with:
 }
 ```
 
-`expires_in` is an optional integer duration from 30 to 3,600 seconds, including
-for empty catalogues. Omitted lifetimes default to 300 seconds for existing v2
-plugins. The shipped workers also use 300 seconds. The server stores the validated catalogue until that
-monotonic deadline and requests a replacement over the existing worker socket.
-Socket maintenance notices expiry within 25 seconds. Expired catalogues are hidden
-from reads until refreshed; unchanged metadata is not continually queried.
+The server caches validated catalogues for the lifetime of the worker's
+authenticated socket until the worker disconnects, loses conversation access,
+or sends `{kind:"commands_changed"}`. There is no per-catalogue TTL or periodic
+re-query while the socket stays online, so publishing commands adds no steady-state
+traffic; when a bot's supported commands change, send `{kind:"commands_changed"}`
+to republish them immediately and notify connected browsers. Current credentials,
+conversation access and operator visibility are still rechecked on every read.
 
 Return an empty array for no commands. Responses contain command metadata only,
 never secrets or requester-specific private information. Set `operator_only:true`
@@ -597,16 +600,19 @@ validates the ordinary message. Bot accounts need explicit private-conversation
 grants for DM discovery and execution, just as for all other Bot API operations.
 
 `GET /api/bot-commands` is the browser-session endpoint. Responses contain
-`{conversations:[{conversation_id,bots:[{account_id,username,commands}]}],next}`.
+`{conversations:[{conversation_id,bots:[{account_id,username,commands}]}],next}`,
+including only conversations with at least one visible bot command.
 Pages contain at most 32 conversations and target 512 KiB of serialized entries;
 a single larger conversation is included for progress, bounded by the existing
 128-publisher and 32-KiB-per-catalogue limits. Request `?after=NEXT` until `next`
 is null to read the complete directory in stable conversation-ID order. Each entry applies live viewer and plugin
 credential permissions; inaccessible conversations and protected commands are
-filtered. Reading the cache does not send a plugin request. The optional legacy
-`?conversation_id=ID` form still returns a single `{conversation_id,bots}`.
-The browser fetches the complete paginated directory on connection, rechecks every 120 seconds, and
-invalidates it on command notifications, membership or policy changes. Switching
+filtered. Reading the cache does not send a plugin request. The optional
+`?conversation_id=ID` form returns a single `{conversation_id,bots}`.
+Browser WebSocket `snapshot` and `resumed` frames advertise `bot_commands` so
+clients skip startup fetches when no visible bot commands exist; live
+`bot_commands` frames drive updates (with `empty:true` clearing the cache
+without an HTTP fetch), and idle fallback refreshes wait one hour. Switching
 conversations and typing reuse local metadata.
 
 ## Errors and limits
@@ -762,7 +768,9 @@ calls without embedding any model runtime in the chat server.
 
 Browser discovery failures retry with 30-second exponential rests capped at five
 minutes, shared across catalogue-version changes within the same authority.
-Successful directories, including empty ones, are cached for 120 seconds.
+Successful directories are cached for one hour (backing off up to four hours when
+unchanged), and WebSocket `bot_commands:false` / `empty:true` hints skip HTTP
+fetches completely while no visible bot commands exist.
 WebSocket catalogue notifications and changed conversation membership invalidate
 the directory without resetting its outage backoff. Typing and ordinary renders
 never bypass failed-request backoff.

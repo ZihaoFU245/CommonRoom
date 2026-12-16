@@ -43,7 +43,8 @@ test("one request covers hundreds of conversations and selection needs no additi
   assert.equal(requests.length, 1);
   cache.stop();
 });
-test("refresh is cached for 120 seconds; catalogue changes invalidate the batch immediately", async (t) => {
+test("refresh is cached for 1 hour; catalogue changes invalidate the batch immediately", async (t) => {
+  assert.equal(BOT_COMMAND_REFRESH_MS, 3_600_000);
   const original = Date.now;
   let now = original();
   Date.now = () => now;
@@ -184,5 +185,55 @@ test("subscriber failures are reported without entering network backoff", async 
     "catalogue invalidation is not suppressed as a network outage",
   );
   assert.equal(reports.mock.calls[0].arguments[1], failure);
+  cache.stop();
+});
+
+test("available=false and empty conversation maps skip fetches and clear cached commands", async () => {
+  const { cache, requests } = fixture();
+  const rooms = new Map([["a", "members"]]);
+  cache.refresh(rooms, new Map(), false);
+  assert.equal(
+    requests.length,
+    0,
+    "server confirming no bot commands skips startup fetch",
+  );
+  cache.refresh(new Map(), new Map(), true);
+  assert.equal(
+    requests.length,
+    0,
+    "empty conversation set does not fetch bot commands",
+  );
+  cache.refresh(rooms, new Map(), true);
+  assert.equal(requests.length, 1);
+  requests[0].resolve(directory("a"));
+  await settle();
+  assert.deepEqual(cache.get("a", "members"), bots);
+  cache.refresh(rooms, new Map(), false);
+  assert.equal(
+    requests.length,
+    1,
+    "clearing on empty signal requires no HTTP fetch",
+  );
+  assert.equal(cache.get("a", "members"), undefined);
+  cache.refresh(rooms, new Map(), true, 1);
+  assert.equal(requests.length, 2, "reconnect generation refreshes once");
+  cache.stop();
+});
+
+test("identical commands notify subscribers when membership changes", async (t) => {
+  const changed = t.mock.fn();
+  const cache = new BotCommandCache(async () => directory("a"), changed);
+  cache.refresh(new Map([["a", "old"]]), new Map());
+  await settle();
+  assert.equal(changed.mock.callCount(), 1);
+  const rooms = new Map([["a", "new"]]);
+  cache.refresh(rooms, new Map());
+  assert.equal(cache.get("a", "new"), undefined);
+  await settle();
+  assert.deepEqual(cache.get("a", "new"), bots);
+  assert.equal(changed.mock.callCount(), 2);
+  cache.refresh(rooms, new Map([["a", 1]]));
+  await settle();
+  assert.equal(changed.mock.callCount(), 2, "unchanged entries stay quiet");
   cache.stop();
 });

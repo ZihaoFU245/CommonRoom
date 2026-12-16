@@ -600,7 +600,6 @@ export class AgentClient {
                     JSON.stringify(
                       validate("ClientFrame", {
                         kind: "commands_response",
-                        expires_in: 300,
                         id: frame.id,
                         commands: [],
                       }),

@@ -555,6 +555,27 @@ pub(super) async fn browser_baseline(
     .await
     .map_err(Into::into)
 }
+pub(super) fn with_bot_commands(frame: Utf8Bytes, has_commands: bool) -> Utf8Bytes {
+    match frame.as_str().strip_suffix('}') {
+        Some(prefix) => format!("{prefix},\"bot_commands\":{has_commands}}}").into(),
+        None => frame,
+    }
+}
+pub(super) async fn has_bot_commands(app: &App, headers: &axum::http::HeaderMap) -> bool {
+    if !app.bot_runtimes.commands.has_any() {
+        return false;
+    }
+    let state = app.clone();
+    let headers = headers.clone();
+    app.inspect_engine(move |engine, config| -> Result<bool, EngineError> {
+        let Some(user) = auth::identity(engine, config, &headers) else {
+            return Ok(false);
+        };
+        state.bot_runtimes.commands.has_visible(engine, &user)
+    })
+    .await
+    .unwrap_or(true)
+}
 /// Subscribe before this capture so later commits also reach the live stream.
 pub(super) async fn resume_browser(
     app: &App,
@@ -564,10 +585,16 @@ pub(super) async fn resume_browser(
     tails: Option<&mut super::deltas::Tails>,
 ) -> Result<Option<Vec<Utf8Bytes>>, EngineError> {
     let replay = prepare_replay(app, headers, token, interests, tails, ReplayMode::Socket).await?;
-    Ok(replay.map(|(mut frames, _)| {
-        frames.push(Utf8Bytes::from_static(r#"{"kind":"resumed"}"#));
-        frames
-    }))
+    let Some((mut frames, _)) = replay else {
+        return Ok(None);
+    };
+    let has_commands = has_bot_commands(app, headers).await;
+    frames.push(Utf8Bytes::from_static(if has_commands {
+        r#"{"kind":"resumed","bot_commands":true}"#
+    } else {
+        r#"{"kind":"resumed","bot_commands":false}"#
+    }));
+    Ok(Some(frames))
 }
 
 /// Replay retained conversation revisions for a machine credential. The

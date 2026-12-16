@@ -122,6 +122,8 @@ export function Chat({
     status,
     socket,
     botCommandVersions,
+    botCommandsAvailable,
+    botCommandsGeneration,
     botActivities,
   } = useConnection(
     initial,
@@ -464,6 +466,27 @@ export function Chat({
       room?.messages,
     ],
   );
+  const botConversationEntries = useMemo(
+    () =>
+      [
+        ...state.rooms.map(
+          (item) => `${item.id}\x1f${item.members.join("\0")}`,
+        ),
+        ...Object.entries(state.private_access).map(
+          ([view, access]) => `${access.id}\x1f${view}`,
+        ),
+      ].join("\x1e"),
+    [state.rooms, state.private_access],
+  );
+  const botConversations = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!botConversationEntries) return map;
+    for (const pair of botConversationEntries.split("\x1e")) {
+      const split = pair.indexOf("\x1f");
+      if (split !== -1) map.set(pair.slice(0, split), pair.slice(split + 1));
+    }
+    return map;
+  }, [botConversationEntries]);
   const commands = useCommands({
     setNotificationsMuted: setMuted,
     openNotificationSettings: () => openProfilePage("notifications"),
@@ -472,20 +495,10 @@ export function Chat({
       room?.id ?? state.private_access[selected]?.id,
       botCommandVersions,
       `${state.account_access.id}:${state.sync?.instance ?? ""}:${state.policy_revision}`,
-      useMemo(
-        () =>
-          new Map([
-            ...state.rooms.map((item): [string, string] => [
-              item.id,
-              item.members.join("\0"),
-            ]),
-            ...Object.entries(state.private_access).map(
-              ([view, access]): [string, string] => [access.id, view],
-            ),
-          ]),
-        [state.rooms, state.private_access],
-      ),
+      botConversations,
       status === "online",
+      botCommandsAvailable,
+      botCommandsGeneration,
     ),
     selected,
     direct,

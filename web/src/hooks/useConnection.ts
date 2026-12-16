@@ -52,6 +52,8 @@ export function useConnection(
   const [botCommandVersions, setBotCommandVersions] = useState(
     new Map<string, number>(),
   );
+  const [botCommandsAvailable, setBotCommandsAvailable] = useState(false);
+  const [botCommandsGeneration, setBotCommandsGeneration] = useState(0);
   const [botActivities, setBotActivities] = useState<BotActivity[]>([]);
   const currentState = useRef(initial);
   const [status, setStatus] = useState<ConnectionStatus>(
@@ -271,7 +273,12 @@ export function useConnection(
           baseline = false;
           readySocket.current = ws;
           setStatus("online");
-          if (reconnecting) recordClientMetric(metric.socketResumed);
+          const hasBotCommands = data.bot_commands === true;
+          setBotCommandsAvailable(hasBotCommands);
+          if (reconnecting) {
+            recordClientMetric(metric.socketResumed);
+            if (hasBotCommands) setBotCommandsGeneration((value) => value + 1);
+          }
           markReady();
           everReady = true;
           attempts = 0;
@@ -305,6 +312,11 @@ export function useConnection(
           return;
         }
         if (data.kind === "bot_commands") {
+          if (data.empty) {
+            setBotCommandsAvailable(false);
+            return;
+          }
+          setBotCommandsAvailable(true);
           setBotCommandVersions((previous) =>
             new Map(previous).set(
               data.conversation_id,
@@ -331,6 +343,10 @@ export function useConnection(
           attempts = 0;
           readySocket.current = ws;
           setStatus("online");
+          const hasBotCommands = data.bot_commands === true;
+          setBotCommandsAvailable(hasBotCommands);
+          if (firstSnapshot && reconnecting && hasBotCommands)
+            setBotCommandsGeneration((value) => value + 1);
           clearTimeout(resumeTimer);
           const ids = new Set([
             ...data.rooms.map((room) => room.id),
@@ -473,6 +489,8 @@ export function useConnection(
     status,
     socket: readySocket,
     botCommandVersions,
+    botCommandsAvailable,
+    botCommandsGeneration,
     botActivities,
   };
 }

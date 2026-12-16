@@ -398,10 +398,8 @@ async fn connection(
                 }
                 if commands.active()
                     && changes.iter().any(|change| {
-                        matches!(
-                            change,
-                            Change::All | Change::Metadata(_) | Change::BotCatalogues(_)
-                        )
+                        matches!(change, Change::All)
+                            || matches!(change, Change::Metadata(notice) if notice.targets(&context.account))
                     })
                     && commands.apply(&app, &context, None).await.is_err()
                 {

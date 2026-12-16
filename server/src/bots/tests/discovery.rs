@@ -47,19 +47,6 @@ fn rejected_catalogue_can_be_corrected_using_the_same_request() {
     runtime.control(&app, &context, Control::Ready).unwrap();
     let query = runtime.next().unwrap();
     let id = query["id"].as_str().unwrap().to_owned();
-    assert!(
-        runtime
-            .control(
-                &app,
-                &context,
-                Control::Response {
-                    id: id.clone(),
-                    commands: catalogue(),
-                    expires_in: 0
-                }
-            )
-            .is_err()
-    );
     let mut invalid = catalogue();
     invalid[0].name = "invalid".into();
     assert!(
@@ -70,7 +57,6 @@ fn rejected_catalogue_can_be_corrected_using_the_same_request() {
                 Control::Response {
                     id: id.clone(),
                     commands: invalid,
-                    expires_in: 300
                 }
             )
             .is_err()
@@ -83,7 +69,6 @@ fn rejected_catalogue_can_be_corrected_using_the_same_request() {
                 Control::Response {
                     id,
                     commands: catalogue(),
-                    expires_in: 300
                 }
             )
             .is_ok()
@@ -99,7 +84,6 @@ fn publish(app: &App, context: &Context, runtime: &mut Runtime) -> String {
             app,
             context,
             Control::Response {
-                expires_in: 120,
                 id,
                 commands: catalogue(),
             },
@@ -193,9 +177,8 @@ fn changed_catalogues_cancel_old_requests_and_responses_cannot_inject_targets() 
                 &app,
                 &context,
                 Control::Response {
-                    expires_in: 120,
                     id: stale,
-                    commands: catalogue()
+                    commands: catalogue(),
                 }
             )
             .is_err()
@@ -206,9 +189,8 @@ fn changed_catalogues_cancel_old_requests_and_responses_cannot_inject_targets() 
                 &app,
                 &context,
                 Control::Response {
-                    expires_in: 120,
                     id: "unsolicited".into(),
-                    commands: catalogue()
+                    commands: catalogue(),
                 }
             )
             .is_err()
@@ -318,7 +300,6 @@ async fn scoped_runtime_discovery_does_not_require_configuration_or_operator_gra
             &app,
             &worker,
             Some(Control::Response {
-                expires_in: 120,
                 id: request["id"].as_str().unwrap().into(),
                 commands: catalogue(),
             }),
@@ -491,7 +472,6 @@ fn private_catalogues_are_visible_only_to_authorized_participants() {
                 &app,
                 &context,
                 Control::Response {
-                    expires_in: 120,
                     id: request["id"].as_str().unwrap().into(),
                     commands: catalogue(),
                 },
@@ -540,7 +520,6 @@ fn operator_catalogues_follow_current_bot_owner_and_admin_membership() {
             &app,
             &context,
             Control::Response {
-                expires_in: 120,
                 id: request["id"].as_str().unwrap().into(),
                 commands,
             },
@@ -595,7 +574,7 @@ fn operator_catalogues_follow_current_bot_owner_and_admin_membership() {
 }
 
 #[test]
-fn metadata_refresh_keeps_unexpired_catalogues_without_requerying_plugins() {
+fn metadata_refresh_keeps_cached_catalogues_without_requerying_plugins() {
     let (app, token) = fixture();
     let context = context(&app, &token);
     let mut runtime = Runtime::default();
@@ -604,7 +583,7 @@ fn metadata_refresh_keeps_unexpired_catalogues_without_requerying_plugins() {
         runtime.refresh(&app, &context).unwrap();
         assert!(
             runtime.next().is_none(),
-            "unexpired catalogues must be reused"
+            "cached catalogues must be reused for the socket lifetime"
         );
     }
     assert_eq!(
@@ -629,7 +608,6 @@ fn metadata_refresh_keeps_unexpired_catalogues_without_requerying_plugins() {
             &app,
             &context,
             Control::Response {
-                expires_in: 120,
                 id: pending["id"].as_str().unwrap().into(),
                 commands: vec![],
             },
@@ -645,60 +623,41 @@ fn metadata_refresh_keeps_unexpired_catalogues_without_requerying_plugins() {
 }
 
 #[test]
-fn command_catalogue_lifetime_defaults_and_remains_bounded() {
-    let (app, token) = fixture();
-    let context = context(&app, &token);
-    let mut runtime = Runtime::default();
-    runtime.control(&app, &context, Control::Ready).unwrap();
-    for expires_in in [0, 29, 3601, u64::MAX, 30, 3600] {
-        runtime.control(&app, &context, Control::Changed).unwrap();
-        let query = runtime.next().unwrap();
-        let id = query["id"].as_str().unwrap().to_owned();
-        let result = runtime.control(
-            &app,
-            &context,
-            Control::Response {
-                id: id.clone(),
-                commands: catalogue(),
-                expires_in,
-            },
-        );
-        assert_eq!(result.is_ok(), (30..=3600).contains(&expires_in));
-        let corrected = runtime.control(
-            &app,
-            &context,
-            Control::Response {
-                id,
-                commands: catalogue(),
-                expires_in: 120,
-            },
-        );
-        assert_eq!(
-            corrected.is_err(),
-            result.is_ok(),
-            "only successful responses consume a request"
-        );
-    }
-    let legacy: Control =
-        serde_json::from_value(json!({"kind":"commands_response","id":"query","commands":[]}))
-            .unwrap();
-    assert!(matches!(
-        legacy,
-        Control::Response {
-            expires_in: 300,
-            ..
-        }
-    ));
+fn commands_response_rejects_removed_expires_in_field() {
+    assert!(
+        serde_json::from_value::<Control>(json!({
+            "kind": "commands_response",
+            "id": "query",
+            "expires_in": 300,
+            "commands": []
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<Control>(json!({
+            "kind": "commands_response",
+            "id": "query",
+            "commands": []
+        }))
+        .is_ok()
+    );
 }
 
 #[tokio::test]
 async fn command_directory_pages_are_bounded_ordered_and_complete() {
-    let (app, _) = fixture();
+    let (app, token) = fixture();
     let expected = {
         let mut engine = app.engine().unwrap();
         for n in 0..60 {
+            let name = format!("page{n}");
             engine
-                .execute(Some("admin"), None, &format!("/new room page{n}"))
+                .execute(Some("admin"), None, &format!("/new room {name}"))
+                .unwrap();
+            engine
+                .execute(Some("admin"), None, &format!("/room add helper #{name}"))
+                .unwrap();
+            engine
+                .execute(Some("admin"), None, &format!("/grant helper user #{name}"))
                 .unwrap();
         }
         engine
@@ -718,6 +677,40 @@ async fn command_directory_pages_are_bounded_ordered_and_complete() {
         ids.sort();
         ids
     };
+    // With no published bot commands, the directory returns empty in one request.
+    let empty_response = web::router(app.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/api/bot-commands")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::COOKIE, "chat_session=directory-pages")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(empty_response.status(), StatusCode::OK);
+    let empty_value: Value =
+        serde_json::from_slice(&to_bytes(empty_response.into_body(), 65536).await.unwrap())
+            .unwrap();
+    assert_eq!(empty_value, json!({"conversations": [], "next": null}));
+
+    // Publish commands across all 61 conversations and verify bounded pagination.
+    let worker = context(&app, &token);
+    let mut runtime = Runtime::default();
+    runtime.control(&app, &worker, Control::Ready).unwrap();
+    while let Some(request) = runtime.next() {
+        runtime
+            .control(
+                &app,
+                &worker,
+                Control::Response {
+                    id: request["id"].as_str().unwrap().into(),
+                    commands: catalogue(),
+                },
+            )
+            .unwrap();
+    }
     let mut after = None;
     let mut actual = Vec::new();
     let mut pages = 0;
@@ -755,6 +748,87 @@ async fn command_directory_pages_are_bounded_ordered_and_complete() {
             break;
         }
     }
-    assert!(pages >= 2);
+    assert_eq!(pages, 2);
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn metadata_refresh_and_empty_catalogues_do_not_spam_browser_invalidations() {
+    let (app, token) = fixture();
+    let context = context(&app, &token);
+    let mut notices = app.changes.subscribe();
+    let mut runtime = Runtime::default();
+    runtime.control(&app, &context, Control::Ready).unwrap();
+    let request = runtime.next().unwrap();
+    let id = request["conversation_id"].as_str().unwrap().to_owned();
+    runtime
+        .control(
+            &app,
+            &context,
+            Control::Response {
+                id: request["id"].as_str().unwrap().into(),
+                commands: vec![],
+            },
+        )
+        .unwrap();
+    assert!(
+        notices.try_recv().is_err(),
+        "empty catalogue publication must not notify browsers"
+    );
+    drop(runtime);
+    assert!(
+        notices.try_recv().is_err(),
+        "disconnecting a bot with empty catalogues must not notify browsers"
+    );
+    let mut runtime = Runtime::default();
+    let published = publish(&app, &context, &mut runtime);
+    assert_eq!(published, id);
+    assert!(matches!(
+        notices.try_recv(),
+        Ok(crate::web::Change::BotCommands(changed)) if changed == id
+    ));
+    for _ in 0..5 {
+        runtime.refresh(&app, &context).unwrap();
+        assert!(
+            notices.try_recv().is_err(),
+            "unchanged metadata refresh must not emit BotCatalogues"
+        );
+    }
+    let headers = {
+        let mut engine = app.engine().unwrap();
+        let hash = engine.data.users["admin"].hash.clone();
+        engine
+            .login("hint-viewer".into(), "admin", &hash, None)
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, "chat_session=hint-viewer".parse().unwrap());
+        headers
+    };
+    let (_, frames) =
+        crate::web::updates::browser(&app, &headers, false, &[crate::web::Change::All]).unwrap();
+    let snapshot: Value = serde_json::from_str(&frames[0]).unwrap();
+    assert_eq!(snapshot["bot_commands"], json!(true));
+    drop(runtime);
+    assert!(matches!(
+        notices.try_recv(),
+        Ok(crate::web::Change::BotCatalogues(ids)) if ids.contains(&id)
+    ));
+    let (_, frames) = crate::web::updates::browser(
+        &app,
+        &headers,
+        false,
+        &[crate::web::Change::BotCatalogues(std::sync::Arc::new(
+            [id.clone()].into(),
+        ))],
+    )
+    .unwrap();
+    let frame: Value = serde_json::from_str(&frames[0]).unwrap();
+    assert_eq!(
+        frame,
+        json!({"kind": "bot_commands", "conversation_id": id, "empty": true})
+    );
+    let (_, frames) =
+        crate::web::updates::browser(&app, &headers, false, &[crate::web::Change::All]).unwrap();
+    let snapshot: Value = serde_json::from_str(&frames[0]).unwrap();
+    assert_eq!(snapshot["bot_commands"], json!(false));
 }

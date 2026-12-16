@@ -1,7 +1,8 @@
 import { ApiError } from "../../api/client.ts";
 import type { BotCommandDirectory, BotCommands } from "../../api/protocol.ts";
 
-export const BOT_COMMAND_REFRESH_MS = 120_000;
+export const BOT_COMMAND_REFRESH_MS = 3_600_000;
+const BOT_COMMAND_MAX_REFRESH_MS = 4 * BOT_COMMAND_REFRESH_MS;
 interface Entry {
   members: string;
   bots: BotCommands[];
@@ -35,17 +36,36 @@ export class BotCommandCache {
     const entry = this.entries.get(id);
     return entry?.members === members ? entry.bots : undefined;
   }
+  clear() {
+    this.request?.controller.abort();
+    this.request = undefined;
+    this.completedKey = undefined;
+    this.nextRefresh = 0;
+    this.signature = "";
+    this.refreshDelay = BOT_COMMAND_REFRESH_MS;
+    if (this.entries.size > 0) {
+      this.entries.clear();
+      this.changed();
+    }
+  }
   refresh(
     conversations: ReadonlyMap<string, string>,
     versions: ReadonlyMap<string, number>,
+    available = true,
+    generation = 0,
   ) {
     if (this.stopped) return;
+    if (!available || conversations.size === 0) {
+      this.clear();
+      return;
+    }
     for (const [id, entry] of this.entries)
       if (conversations.get(id) !== entry.members) this.entries.delete(id);
     const scope = [...conversations].sort(([a], [b]) => a.localeCompare(b));
-    const key = JSON.stringify(
+    const key = JSON.stringify([
+      generation,
       scope.map(([id, members]) => [id, members, versions.get(id) ?? 0]),
-    );
+    ]);
     if (
       this.request?.key === key ||
       (this.completedKey === key && Date.now() < this.nextRefresh) ||
@@ -64,22 +84,31 @@ export class BotCommandCache {
             this.request !== request
           )
             return;
+          // Membership changes can evict entries even when the server
+          // returns the same directory. Notify when those entries return.
+          const previousSize = this.entries.size;
+          const previousSignature = this.signature;
           this.entries.clear();
           for (const { conversation_id: id, bots } of result.conversations) {
             const members = conversations.get(id);
-            if (members !== undefined) this.entries.set(id, { members, bots });
+            if (members !== undefined && bots.length > 0)
+              this.entries.set(id, { members, bots });
           }
           const signature = JSON.stringify(result);
           this.refreshDelay =
-            this.completedKey === key && this.signature === signature
-              ? Math.min(this.refreshDelay * 2, 15 * 60_000)
+            this.completedKey === key && previousSignature === signature
+              ? Math.min(this.refreshDelay * 2, BOT_COMMAND_MAX_REFRESH_MS)
               : BOT_COMMAND_REFRESH_MS;
           this.signature = signature;
           this.completedKey = key;
           this.nextRefresh = Date.now() + this.refreshDelay;
           this.retryAfter = 0;
           this.failures = 0;
-          this.changed();
+          if (
+            previousSize !== this.entries.size ||
+            (this.entries.size > 0 && previousSignature !== signature)
+          )
+            this.changed();
         },
         (error: unknown) => {
           if (

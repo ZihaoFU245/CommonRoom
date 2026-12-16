@@ -48,7 +48,7 @@ enum Plan {
     Avatar(AvatarPlan),
     Conversation(ConversationPlan),
     Read(UnreadPlan),
-    Baseline,
+    Baseline(Option<bool>),
 }
 impl Plan {
     async fn finish(
@@ -59,9 +59,16 @@ impl Plan {
     ) -> Result<Option<Utf8Bytes>, EngineError> {
         match self {
             Self::Ready(frame) => Ok(Some(frame)),
-            Self::Baseline => super::snapshots::value_async(app, headers, bot)
+            Self::Baseline(has_commands) => super::snapshots::value_async(app, headers, bot)
                 .await
-                .map(Some),
+                .map(|frame| {
+                    Some(match has_commands {
+                        Some(has_commands) => {
+                            super::snapshots::with_bot_commands(frame, has_commands)
+                        }
+                        None => frame,
+                    })
+                }),
             Self::Avatar(plan) => match plan.finish_async().await? {
                 Some(frame) => encode(frame).await.map(Some),
                 None => Ok(None),
@@ -126,6 +133,7 @@ pub(crate) async fn browser_with_interests_async(
         }
         let (user, stamp, epoch, ids, presence, plans, refreshed, history) = app
             .inspect_engine({
+                let state = app.clone();
                 let headers = headers.clone();
                 let changes = changes.clone();
                 let interests = interests.clone();
@@ -164,7 +172,10 @@ pub(crate) async fn browser_with_interests_async(
                         .transpose()?;
                     if baseline {
                         ids.extend(refreshed.iter().flatten().cloned());
-                        plans.push(Plan::Baseline);
+                        let has_commands = (!bot)
+                            .then(|| state.bot_runtimes.commands.has_visible(engine, &user))
+                            .transpose()?;
+                        plans.push(Plan::Baseline(has_commands));
                     }
                     for change in changes.iter() {
                         let missing_catalogue = catalogue.is_none();
@@ -239,15 +250,14 @@ pub(crate) async fn browser_with_interests_async(
                     // Every browser fetches the complete paginated directory. One
                     // authorized invalidation represents this whole catalogue batch.
                     if let Some(id) = catalogue {
+                        let empty = !state.bot_runtimes.commands.has_visible(engine, &user)?;
                         ids.insert(id.clone());
-                        plans.insert(
-                            catalogue_position,
-                            Plan::Ready(
-                                serde_json::json!({"kind":"bot_commands","conversation_id":id})
-                                    .to_string()
-                                    .into(),
-                            ),
-                        );
+                        let frame = if empty {
+                            serde_json::json!({"kind":"bot_commands","conversation_id":id,"empty":true})
+                        } else {
+                            serde_json::json!({"kind":"bot_commands","conversation_id":id})
+                        };
+                        plans.insert(catalogue_position, Plan::Ready(frame.to_string().into()));
                     }
                     let stamp = engine.delivery_stamp(&user, &ids, presence)?;
                     let epoch = engine.view_epoch(account);

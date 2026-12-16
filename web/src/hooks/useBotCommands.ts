@@ -7,19 +7,20 @@ import {
 } from "preact/hooks";
 import { api } from "../api/client.ts";
 import type { BotCommands } from "../api/protocol.ts";
-import {
-  BotCommandCache,
-  BOT_COMMAND_REFRESH_MS,
-} from "../features/conversation/botCommandCache.ts";
+import { BotCommandCache } from "../features/conversation/botCommandCache.ts";
+
+const RETRY_CHECK_MS = 15 * 60_000;
 const EMPTY: BotCommands[] = [];
 
-/** Fetch one directory in the background; typing and conversation switching are local. */
+/** Fetch one directory on demand; WebSocket signals drive live updates and idle tabs rest for an hour. */
 export function useBotCommands(
   conversationId: string | undefined,
   versions: ReadonlyMap<string, number>,
   authority: string,
   conversations: ReadonlyMap<string, string>,
   online: boolean,
+  available = true,
+  generation = 0,
 ) {
   const [, render] = useState(0);
   const { cache } = useMemo(
@@ -32,34 +33,47 @@ export function useBotCommands(
     // A changed account, server instance or policy must never reuse private metadata.
     [authority],
   );
-  const latest = useRef({ conversations, versions });
-  latest.current = { conversations, versions };
+  const latest = useRef({ conversations, versions, available, generation });
+  latest.current = { conversations, versions, available, generation };
   const pending = useRef<number | undefined>(undefined);
   const refresh = useCallback(() => {
     if (!document.hidden)
-      cache.refresh(latest.current.conversations, latest.current.versions);
+      cache.refresh(
+        latest.current.conversations,
+        latest.current.versions,
+        latest.current.available,
+        latest.current.generation,
+      );
   }, [cache]);
   useEffect(() => () => cache.stop(), [cache]);
   useEffect(() => {
-    if (!online) return;
-    const retry = window.setInterval(refresh, BOT_COMMAND_REFRESH_MS);
-    const focus = refresh;
-    window.addEventListener("focus", focus);
+    if (!online || !available) return;
+    const retry = window.setInterval(refresh, RETRY_CHECK_MS);
+    const visibility = () => {
+      if (!document.hidden) refresh();
+    };
+    document.addEventListener?.("visibilitychange", visibility);
     return () => {
       window.clearTimeout(pending.current);
       pending.current = undefined;
       window.clearInterval(retry);
-      window.removeEventListener("focus", focus);
+      document.removeEventListener?.("visibilitychange", visibility);
     };
-  }, [cache, online, refresh]);
+  }, [cache, online, available, refresh]);
   useEffect(() => {
+    if (!available || conversations.size === 0) {
+      window.clearTimeout(pending.current);
+      pending.current = undefined;
+      cache.clear();
+      return;
+    }
     if (!online || pending.current !== undefined) return;
     // Coalesce a burst without moving its first scheduled deadline.
     pending.current = window.setTimeout(() => {
       pending.current = undefined;
       refresh();
     }, 100);
-  }, [refresh, versions, conversations, online]);
+  }, [cache, refresh, versions, conversations, online, available, generation]);
   const members = conversationId
     ? conversations.get(conversationId)
     : undefined;

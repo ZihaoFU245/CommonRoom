@@ -79,6 +79,8 @@ async fn snapshot(
     let value = super::snapshots::value_async(app, headers, false).await;
     match value {
         Ok(value) => {
+            let has_commands = super::snapshots::has_bot_commands(app, headers).await;
+            let value = super::snapshots::with_bot_commands(value, has_commands);
             let value = match tails {
                 Some(tails) => tails.encode(value),
                 None => value,

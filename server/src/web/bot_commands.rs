@@ -59,49 +59,65 @@ pub(crate) async fn get_as(
                     return directory(&id);
                 }
                 let mut conversations: Vec<serde_json::Value> = Vec::new();
-                let mut ids: Vec<_> = engine.bot_index.conversations.keys().collect();
-                ids.sort();
+                let ids = state.bot_runtimes.commands.active_conversations()?;
                 let mut bytes = 0;
                 let mut next = None;
                 for id in ids
                     .into_iter()
-                    .filter(|id| input.after.as_ref().is_none_or(|after| *id > after))
+                    .filter(|id| input.after.as_ref().is_none_or(|after| id > after))
                 {
-                    match directory(id) {
-                        Ok(value) => {
-                            let size = serde_json::to_vec(&value)
-                                .map_err(|_| {
-                                    error(
-                                        StatusCode::SERVICE_UNAVAILABLE,
-                                        "Command metadata unavailable.",
-                                    )
-                                })?
-                                .len();
-                            if !conversations.is_empty() && bytes + size > DIRECTORY_PAGE_BYTES {
-                                next = conversations
-                                    .last()
-                                    .and_then(|entry| entry["conversation_id"].as_str())
-                                    .map(str::to_owned);
-                                break;
-                            }
-                            bytes += size;
-                            conversations.push(value);
-                            // Include one large conversation to guarantee forward progress.
-                            // Individual catalogues and the publisher count remain bounded.
-                            if conversations.len() >= DIRECTORY_PAGE_CONVERSATIONS
-                                || bytes >= DIRECTORY_PAGE_BYTES
-                            {
-                                next = Some(id.clone());
-                                break;
-                            }
-                        }
+                    match identity.permit_conversation(engine, &id) {
+                        Ok(()) => {}
                         Err(cause)
                             if matches!(
                                 cause.status,
                                 StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
-                            ) => {}
+                            ) =>
+                        {
+                            continue;
+                        }
                         Err(cause) => return Err(cause),
                     }
+                    let bots =
+                        match state
+                            .bot_runtimes
+                            .commands
+                            .visible(engine, &identity.user, &id)
+                        {
+                            Ok(bots) => bots,
+                            Err(
+                                crate::engine::EngineError::Forbidden(_)
+                                | crate::engine::EngineError::NotFound(_),
+                            ) => {
+                                continue;
+                            }
+                            Err(cause) => return Err(cause.into()),
+                        };
+                    if bots.is_empty() {
+                        continue;
+                    }
+                    let value = json!({"conversation_id":id,"bots":bots});
+                    let size = serde_json::to_vec(&value)
+                        .map_err(|_| {
+                            error(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                "Command metadata unavailable.",
+                            )
+                        })?
+                        .len();
+                    // Include at least one large conversation to guarantee forward progress.
+                    if !conversations.is_empty()
+                        && (conversations.len() >= DIRECTORY_PAGE_CONVERSATIONS
+                            || bytes + size > DIRECTORY_PAGE_BYTES)
+                    {
+                        next = conversations
+                            .last()
+                            .and_then(|entry| entry["conversation_id"].as_str())
+                            .map(str::to_owned);
+                        break;
+                    }
+                    bytes += size;
+                    conversations.push(value);
                 }
                 Ok(json!({"conversations":conversations,"next":next}))
             })

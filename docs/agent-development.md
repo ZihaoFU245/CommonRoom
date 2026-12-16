@@ -126,20 +126,32 @@ require the version header on every machine request.
 
 ## Advertise bot commands
 
-Expose user-facing worker controls as advertised mention commands. A user should
-be able to discover status, configuration and run controls by typing the bot's
-mention in the conversation. Publish only commands the worker implements in
-that conversation, with concise descriptions and usage. Route controls to
-deterministic handlers before model input, and verify the caller's identity and
-worker permissions before making changes.
+Prefer structured mention commands (`@bot /command ...`) for any repeatable bot
+action—help, status, model or configuration controls, run cancellation, and
+domain-specific operations—and publish them to the server. Advertising commands
+gives users instant, zero-latency autocomplete and usage hints in the browser
+composer as soon as they type `@bot `, keeps deterministic actions out of the
+model prompt, and lets the server hide `operator_only` commands from ordinary
+members. Publish only commands the worker actually implements in that
+conversation, with concise descriptions, accurate usage strings, and subcommands
+(up to three levels). Route advertised commands to deterministic handlers before
+model input, and verify the caller's identity and worker permissions before
+making changes.
 
-V2 workers register `commands_ready` on the same socket and answer each
-`commands_request` with `commands_response` using its opaque request ID. Return
-an empty `commands` array when no message commands are implemented (the reference
-worker does this). The optional, separately supplied simpleBot demo returns its
-owner/admin control catalogue, separately from the server
-commands given to the model, and sends `commands_changed` after configuration
-changes. Discovery requires no operator configuration grant. See
+Every interactive v2 worker should register `{kind:"commands_ready"}` on its
+socket after receiving the baseline snapshot and publish its command catalogue
+in each `commands_response` (using the `commands_request` opaque ID). The server
+caches published catalogues for the entire lifetime of the worker's WebSocket
+with no periodic re-queries or `expires_in` TTL, and automatically clears them
+when the worker disconnects. Whenever a worker's supported commands change at
+runtime (for example after configuration, capability, or role changes), send
+`{kind:"commands_changed"}` so the server refreshes its cache and pushes live
+updates to connected browsers immediately. Return an empty `commands` array when
+a conversation has no commands (empty catalogues produce no browser traffic; the
+reference worker does this). The optional, separately supplied simpleBot demo
+publishes its public and owner/admin control catalogue—separately from the
+native server commands given to the model—and sends `commands_changed` after
+configuration changes. Discovery requires no operator configuration grant. See
 [Bots](bots.md#command-discovery) for limits, lifecycle and browser visibility.
 
 ### Interrupt an active run

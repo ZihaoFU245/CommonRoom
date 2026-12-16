@@ -106,7 +106,7 @@ export async function timelineRegressions() {
       api.me = async () => state;
       api.read = async () => ({ ok: true });
       api.mediaConfig = async () => ({ enabled: false, max_size: 0 });
-      api.botCommands = async (id) => ({ conversation_id: id, bots: [] });
+      api.botCommands = async () => ({ conversations: [] });
       window.WebSocket = class {
         static OPEN = 1;
         readyState = 1;
@@ -269,7 +269,7 @@ export async function timelineRegressions() {
       api.me = async () => snapshot;
       api.read = async () => ({ ok: true });
       api.mediaConfig = async () => ({ enabled: false, max_size: 0 });
-      api.botCommands = async (id) => ({ conversation_id: id, bots: [] });
+      api.botCommands = async () => ({ conversations: [] });
       api.history = async (view, _signal, range) => {
         loaded.push(range);
         const { through, revision } = snapshot.unread[view];
@@ -1211,7 +1211,7 @@ export async function timelineRegressions() {
     };
     api.me = async () => state;
     api.read = async () => ({ ok: true });
-    api.botCommands = async (id) => ({ conversation_id: id, bots: [] });
+    api.botCommands = async () => ({ conversations: [] });
     api.mediaConfig = async () => ({ enabled: false, max_size: 0 });
     api.history = async (view) => ({
       view,
@@ -1384,7 +1384,7 @@ export async function timelineRegressions() {
       api.me = async () => state;
       api.read = async () => ({ ok: true });
       api.mediaConfig = async () => ({ enabled: false, max_size: 0 });
-      api.botCommands = async (id) => ({ conversation_id: id, bots: [] });
+      api.botCommands = async () => ({ conversations: [] });
       api.history = async (view, _signal, range) => {
         requests.push({ view, ...range });
         let start = Math.max(0, all.length - 100);
@@ -1906,7 +1906,7 @@ export async function timelineRegressions() {
     api.me = async () => state;
     api.read = async () => ({ ok: true });
     api.mediaConfig = async () => ({ enabled: false, max_size: 0 });
-    api.botCommands = async (id) => ({ conversation_id: id, bots: [] });
+    api.botCommands = async () => ({ conversations: [] });
     api.history = async (view) => ({
       view,
       revision: 1,

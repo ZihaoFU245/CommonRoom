@@ -138,7 +138,7 @@ fn bot_credentials_invalidate_catalogues_without_rebuilding_member_snapshots() {
         .collect();
     assert_eq!(
         frames,
-        vec![serde_json::json!({"kind":"bot_commands","conversation_id":id})]
+        vec![serde_json::json!({"kind":"bot_commands","conversation_id":id,"empty":true})]
     );
     assert_eq!(before, history_work(&app));
 }

@@ -106,17 +106,9 @@ pub(crate) enum Control {
     #[serde(rename = "commands_ready")]
     Ready,
     #[serde(rename = "commands_response")]
-    Response {
-        id: String,
-        commands: Vec<Command>,
-        #[serde(default = "default_catalogue_lifetime")]
-        expires_in: u64,
-    },
+    Response { id: String, commands: Vec<Command> },
     #[serde(rename = "commands_changed")]
     Changed,
-}
-fn default_catalogue_lifetime() -> u64 {
-    300
 }
 
 struct Publisher {
@@ -125,7 +117,6 @@ struct Publisher {
     catalogues: BTreeMap<String, Vec<Command>>,
     bytes: usize,
     sizes: BTreeMap<String, usize>,
-    expires: BTreeMap<String, Instant>,
 }
 #[derive(Clone, Default)]
 pub(crate) struct Hub(Arc<Mutex<BTreeMap<String, Publisher>>>);
@@ -150,7 +141,12 @@ impl Drop for Lease {
         {
             notify_catalogues(
                 &self.changes,
-                publisher.catalogues.keys().cloned().collect(),
+                publisher
+                    .catalogues
+                    .into_iter()
+                    .filter(|(_, commands)| !commands.is_empty())
+                    .map(|(id, _)| id)
+                    .collect(),
             );
         }
     }
@@ -183,7 +179,6 @@ impl Hub {
                 catalogues: BTreeMap::new(),
                 bytes: 0,
                 sizes: BTreeMap::new(),
-                expires: BTreeMap::new(),
             },
         );
         Ok(Lease {
@@ -201,12 +196,16 @@ impl Hub {
         {
             notify_catalogues(
                 &lease.changes,
-                publisher.catalogues.keys().cloned().collect(),
+                publisher
+                    .catalogues
+                    .iter()
+                    .filter(|(_, commands)| !commands.is_empty())
+                    .map(|(id, _)| id.clone())
+                    .collect(),
             );
             publisher.catalogues.clear();
             publisher.bytes = 0;
             publisher.sizes.clear();
-            publisher.expires.clear();
         }
         Ok(())
     }
@@ -216,25 +215,20 @@ impl Hub {
             .get_mut(&lease.account)
             .filter(|p| p.session == lease.session)
         {
-            // Include removed IDs so current readers also discard old suggestions.
-            notify_catalogues(
-                &lease.changes,
-                publisher.catalogues.keys().cloned().collect(),
-            );
+            let removed: BTreeSet<String> = publisher
+                .catalogues
+                .iter()
+                .filter(|(id, commands)| !ids.contains(*id) && !commands.is_empty())
+                .map(|(id, _)| id.clone())
+                .collect();
             publisher.catalogues.retain(|id, _| ids.contains(id));
-            publisher.expires.retain(|id, _| ids.contains(id));
             publisher.sizes.retain(|id, _| ids.contains(id));
             publisher.bytes = publisher.sizes.values().sum();
+            notify_catalogues(&lease.changes, removed);
         }
         Ok(())
     }
-    fn publish(
-        &self,
-        lease: &Lease,
-        id: &str,
-        commands: Vec<Command>,
-        expires_in: u64,
-    ) -> Result<(), Error> {
+    fn publish(&self, lease: &Lease, id: &str, commands: Vec<Command>) -> Result<(), Error> {
         let mut publishers = self.0.lock().map_err(Error::storage)?;
         let total: usize = publishers.values().map(|publisher| publisher.bytes).sum();
         let publisher = publishers
@@ -254,21 +248,59 @@ impl Hub {
                 "Command metadata capacity exceeded.",
             ));
         }
-        let changed = publisher.catalogues.get(id) != Some(&commands)
-            || publisher
-                .expires
-                .get(id)
-                .is_none_or(|at| *at <= Instant::now());
+        let changed = match publisher.catalogues.get(id) {
+            Some(previous) => previous != &commands,
+            None => !commands.is_empty(),
+        };
         publisher.catalogues.insert(id.into(), commands);
         publisher.sizes.insert(id.into(), size);
-        publisher
-            .expires
-            .insert(id.into(), Instant::now() + Duration::from_secs(expires_in));
         publisher.bytes = bytes;
         if changed {
             let _ = lease.changes.send(Change::BotCommands(id.into()));
         }
         Ok(())
+    }
+    pub(crate) fn has_any(&self) -> bool {
+        self.0
+            .lock()
+            .map(|publishers| {
+                publishers.values().any(|publisher| {
+                    publisher
+                        .catalogues
+                        .values()
+                        .any(|commands| !commands.is_empty())
+                })
+            })
+            .unwrap_or(true)
+    }
+    pub(crate) fn active_conversations(
+        &self,
+    ) -> Result<BTreeSet<String>, crate::engine::EngineError> {
+        let publishers = self.0.lock().map_err(|_| {
+            crate::engine::EngineError::Unavailable("Command registry unavailable.".into())
+        })?;
+        let mut ids = BTreeSet::new();
+        for publisher in publishers.values() {
+            for (id, commands) in &publisher.catalogues {
+                if !commands.is_empty() {
+                    ids.insert(id.clone());
+                }
+            }
+        }
+        Ok(ids)
+    }
+    pub(crate) fn has_visible(
+        &self,
+        engine: &Engine,
+        user: &str,
+    ) -> Result<bool, crate::engine::EngineError> {
+        let ids = self.active_conversations()?;
+        for id in ids {
+            if matches!(self.visible(engine, user, &id), Ok(bots) if !bots.is_empty()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
     pub(crate) fn visible(
         &self,
@@ -294,13 +326,6 @@ impl Hub {
             let Some(publisher) = publishers.get(&account) else {
                 continue;
             };
-            if publisher
-                .expires
-                .get(conversation)
-                .is_none_or(|at| *at <= Instant::now())
-            {
-                continue;
-            }
             if publisher
                 .context
                 .permits(
@@ -336,7 +361,7 @@ pub(crate) struct Runtime {
     pending: BTreeMap<String, (String, Instant)>,
     queue: VecDeque<String>,
     attempts: BTreeMap<String, u8>,
-    expires: BTreeMap<String, Instant>,
+    discovered: BTreeSet<String>,
 }
 impl Runtime {
     pub(crate) async fn apply(
@@ -410,9 +435,9 @@ impl Runtime {
         self.pending.retain(|_, (id, _)| ids.contains(id));
         self.queue.retain(|id| ids.contains(id));
         self.attempts.retain(|id, _| ids.contains(id));
-        self.expires.retain(|id, _| ids.contains(id));
+        self.discovered.retain(|id| ids.contains(id));
         for id in ids {
-            if !self.expires.get(&id).is_some_and(|at| *at > Instant::now())
+            if !self.discovered.contains(&id)
                 && !self.pending.values().any(|(pending, _)| pending == &id)
                 && !self.queue.contains(&id)
             {
@@ -423,20 +448,6 @@ impl Runtime {
         Ok(())
     }
     pub(crate) fn next(&mut self) -> Option<serde_json::Value> {
-        self.expires.retain(|id, at| {
-            if *at > Instant::now() {
-                return true;
-            }
-            if let Some(lease) = &self.lease {
-                let _ = lease.changes.send(Change::BotCommands(id.clone()));
-            }
-            if !self.queue.contains(id) && !self.pending.values().any(|(pending, _)| pending == id)
-            {
-                self.attempts.remove(id);
-                self.queue.push_back(id.clone());
-            }
-            false
-        });
         self.pending.retain(|_, (id, at)| {
             if at.elapsed() < REQUEST_TTL {
                 return true;
@@ -497,15 +508,11 @@ impl Runtime {
                 self.pending.clear();
                 self.queue.clear();
                 self.attempts.clear();
-                self.expires.clear();
+                self.discovered.clear();
                 self.refresh_state(app, engine, context)?;
                 Ok(None)
             }
-            Control::Response {
-                id,
-                commands,
-                expires_in,
-            } => {
+            Control::Response { id, commands } => {
                 let (conversation, at) = self
                     .pending
                     .get(&id)
@@ -513,12 +520,6 @@ impl Runtime {
                     .ok_or_else(|| Error::new(Code::NotFound, "Unknown command request."))?;
                 if at.elapsed() >= REQUEST_TTL {
                     return Err(Error::new(Code::NotFound, "Command request expired."));
-                }
-                if !(30..=3600).contains(&expires_in) {
-                    return Err(Error::new(
-                        Code::InvalidRequest,
-                        "Command expiry must be 30 to 3600 seconds.",
-                    ));
                 }
                 validate(&commands)?;
                 let user = context.user(engine)?;
@@ -539,12 +540,9 @@ impl Runtime {
                 })?;
                 app.bot_runtimes
                     .commands
-                    .publish(lease, &conversation, commands, expires_in)?;
+                    .publish(lease, &conversation, commands)?;
                 self.pending.remove(&id);
-                self.expires.insert(
-                    conversation,
-                    Instant::now() + Duration::from_secs(expires_in),
-                );
+                self.discovered.insert(conversation);
                 Ok(Some(id))
             }
         }
@@ -556,7 +554,7 @@ impl Runtime {
 mod tests {
     use super::*;
     #[test]
-    fn cache_expiry_refreshes_without_client_reads_and_limits_are_atomic() {
+    fn socket_lifetime_cache_notifications_and_limits_are_atomic() {
         use axum::http::{HeaderMap, header};
         let mut engine = Engine::open(std::path::Path::new(":memory:")).unwrap();
         engine.execute(None, None, "/room new support").unwrap();
@@ -611,28 +609,31 @@ mod tests {
             subcommands: vec![],
             operator_only: false,
         }];
-        hub.publish(&lease, &id, commands.clone(), 120).unwrap();
+        let mut notifications = changes.subscribe();
+        hub.publish(&lease, &id, vec![]).unwrap();
+        assert!(
+            notifications.try_recv().is_err(),
+            "publishing an empty catalogue for the first time must not notify browsers"
+        );
+        hub.publish(&lease, &id, commands.clone()).unwrap();
         assert_eq!(hub.visible(&engine, "viewer", &id).unwrap().len(), 1);
-        hub.0
-            .lock()
-            .unwrap()
-            .get_mut(&context.account)
-            .unwrap()
-            .expires
-            .insert(id.clone(), Instant::now() - Duration::from_secs(1));
-        assert!(hub.visible(&engine, "viewer", &id).unwrap().is_empty());
+        assert!(matches!(
+            notifications.try_recv(),
+            Ok(Change::BotCommands(changed)) if changed == id
+        ));
+        hub.publish(&lease, &id, commands.clone()).unwrap();
+        assert!(
+            notifications.try_recv().is_err(),
+            "re-publishing unchanged commands must not notify browsers"
+        );
         let mut runtime = Runtime {
-            expires: [(id.clone(), Instant::now() + Duration::from_secs(120))].into(),
+            discovered: [id.clone()].into(),
             ..Default::default()
         };
-        assert!(runtime.next().is_none());
-        runtime
-            .expires
-            .insert(id.clone(), Instant::now() - Duration::from_secs(1));
-        assert_eq!(runtime.next().unwrap()["conversation_id"], id);
-        assert!(runtime.next().is_none());
-        hub.publish(&lease, &id, commands.clone(), 120).unwrap();
-        assert_eq!(hub.visible(&engine, "viewer", &id).unwrap().len(), 1);
+        assert!(
+            runtime.next().is_none(),
+            "published catalogues stay cached for the socket lifetime without expiry churn"
+        );
         // Count and byte limits reject replacements without damaging cached data.
         {
             let mut publishers = hub.0.lock().unwrap();
@@ -641,10 +642,7 @@ mod tests {
                 publisher.catalogues.insert(format!("room-{n}"), vec![]);
             }
         }
-        assert!(
-            hub.publish(&lease, "overflow", commands.clone(), 120)
-                .is_err()
-        );
+        assert!(hub.publish(&lease, "overflow", commands.clone()).is_err());
         let before = hub.0.lock().unwrap()[&context.account].bytes;
         assert!(
             hub.publish(
@@ -654,27 +652,31 @@ mod tests {
                     description: "x".repeat(MAX_PUBLISHER_BYTES),
                     ..commands[0].clone()
                 }],
-                120
             )
             .is_err()
         );
         assert_eq!(hub.0.lock().unwrap()[&context.account].bytes, before);
         assert_eq!(hub.visible(&engine, "viewer", &id).unwrap().len(), 1);
-        let mut notifications = changes.subscribe();
-        let retained = hub.0.lock().unwrap()[&context.account]
+        let retained: BTreeSet<String> = hub.0.lock().unwrap()[&context.account]
             .catalogues
             .keys()
             .cloned()
             .collect();
         hub.retain(&lease, &retained).unwrap();
         assert!(
-            matches!(notifications.try_recv(), Ok(Change::BotCatalogues(ids)) if ids.len() == MAX_CATALOGUES)
+            notifications.try_recv().is_err(),
+            "retaining unchanged conversations must not broadcast"
+        );
+        hub.retain(&lease, &BTreeSet::new()).unwrap();
+        assert!(
+            matches!(notifications.try_recv(), Ok(Change::BotCatalogues(ids)) if ids.len() == 1 && ids.contains(&id)),
+            "only removed non-empty conversations are broadcast"
         );
         assert!(
             notifications.try_recv().is_err(),
-            "one event covers the entire publisher"
+            "one event covers the removed publisher conversations"
         );
-        assert_eq!(hub.0.lock().unwrap()[&context.account].bytes, before);
+        assert_eq!(hub.0.lock().unwrap()[&context.account].bytes, 0);
     }
     #[test]
     fn pending_queries_are_bounded_and_expiry_allows_other_conversations() {

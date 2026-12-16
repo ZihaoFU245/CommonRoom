@@ -28,7 +28,6 @@ async fn contract(engine: Engine, db: crate::engine::database_test::Connection, 
             &app,
             &context,
             Some(Control::Response {
-                expires_in: 120,
                 id: query["id"].as_str().unwrap().into(),
                 commands: vec![],
             }),

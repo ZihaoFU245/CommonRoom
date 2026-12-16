@@ -1285,17 +1285,19 @@ all bot credentials. Bulk worker revocation covers empty request enforcement,
 issuer and account isolation, concurrent issuance, live socket closure,
 persistence, and repeated clears without a metadata change. PostgreSQL transfer
 fixtures include both credential kinds. Browser command-cache tests require one
-logical directory load across 200 conversations, 120-second refresh, immediate
-invalidation and stale-response rejection. Server discovery tests cover catalogue
-expiry, refresh scheduling, per-runtime byte/count limits and aggregate response
-privacy after membership revocation.
+logical directory load across 200 conversations, 1-hour fallback refresh,
+zero fetches when `available` is false or empty, immediate invalidation and
+stale-response rejection. Server discovery tests cover socket-lifetime caching,
+unchanged-refresh silence, empty-catalogue silence, per-runtime byte/count
+limits and aggregate response privacy after membership revocation.
 
 Bot discovery regressions retain registration/catalogues after failed async
-verification, allow corrected responses to reuse a rejected request, and preserve
-responses that omit `expires_in` with a default 300-second lifetime. Hook tests replay changing
+verification, allow corrected responses to reuse a rejected request, and reject
+removed `expires_in` fields on `commands_response`. Hook tests replay changing
 conversation/version maps without postponing initial or periodic refresh timers;
-cache tests require outage backoff across version changes. Directory tests page
-through more than 32 readable conversations in stable order, while the client
+cache tests require outage backoff across version changes. Directory tests omit
+empty conversations, return empty in one request when no bots are active, and
+page through more than 32 active conversations in stable order, while the client
 rejects non-advancing cursors and propagates cancellation. Batched catalogue
 notifications keep unreadable IDs private and emit one directory invalidation per
 worker batch. Staging cleanup tests require exactly four concurrent requests,

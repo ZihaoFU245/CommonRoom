@@ -325,13 +325,15 @@ If rollback recovery cannot reload or validate authoritative metadata, engine
 access fails closed with a restart diagnostic; partially mutated memory is not
 reused by HTTP, socket or console callers.
 
-Bot command completion uses a session-local 32-conversation/512 KiB cache and
-four background reads, prioritizing the selected conversation. Failed discovery
-backs off from 30 seconds to five minutes; focus refreshes rest for one minute
-(five minutes for empty catalogues). Explicit catalogue notifications and membership
-changes bypass those rests. Policy/account/
-server-instance changes replace the cache. Server discovery preserves eligible
-metadata during routine refresh, but explicit worker invalidation clears it.
+Bot command completion uses a session-local directory cache driven by WebSocket
+availability (`bot_commands`) and live invalidation frames, skipping HTTP fetches
+completely when no visible bot commands exist. Failed discovery backs off from
+30 seconds to five minutes. Visible online tabs check every 15 minutes whether
+a retry or refresh is due. Idle safety refreshes wait one hour (backing off up
+to four hours when unchanged). Explicit catalogue notifications and membership
+changes bypass those rests. Policy/account/server-instance changes replace the
+cache. Server discovery caches validated worker catalogues for the lifetime of
+the bot socket until disconnect, access loss, or explicit `commands_changed`.
 Transient bot activity may include provisional plain text; it travels through a
 bounded broadcast and is reauthorized for each browser recipient, independently
 of persistent chat and its unread/history synchronization.

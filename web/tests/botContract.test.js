@@ -107,6 +107,7 @@ test("Bot HTTP and both WebSocket directions have complete named contracts", () 
     { kind: "resumed" },
     { kind: "read", unread: {} },
     { kind: "bot_commands", conversation_id: "conversation-id" },
+    { kind: "bot_commands", conversation_id: "conversation-id", empty: true },
     { kind: "config_ack", id: null },
     { kind: "config_ack", id: "request-id" },
     { kind: "error", id: null, error },
@@ -117,7 +118,6 @@ test("Bot HTTP and both WebSocket directions have complete named contracts", () 
     { kind: "commands_changed" },
     {
       kind: "commands_response",
-      expires_in: 120,
       id: "request-id",
       commands: [],
     },
@@ -189,7 +189,6 @@ test("v2 command discovery has bounded typed request and response contracts", ()
     { kind: "commands_changed" },
     {
       kind: "commands_response",
-      expires_in: 120,
       id: "request-id",
       commands: [
         { name: "/model", usage: "/model", description: "Display settings" },
@@ -200,7 +199,6 @@ test("v2 command discovery has bounded typed request and response contracts", ()
   for (const frame of [
     {
       kind: "commands_response",
-      expires_in: 120,
       id: "request-id",
       commands: new Array(65).fill({
         name: "/a",
@@ -210,12 +208,11 @@ test("v2 command discovery has bounded typed request and response contracts", ()
     },
     {
       kind: "commands_response",
-      expires_in: 120,
       id: "request-id",
       commands: [{ name: "no-slash", usage: "no-slash", description: "a" }],
     },
     { kind: "commands_ready", account_id: "someone-else" },
-    { kind: "commands_response", expires_in: 120, commands: [] },
+    { kind: "commands_response", commands: [] },
   ])
     assert.throws(() => validate("ClientFrame", frame), /Invalid/);
 });
@@ -241,7 +238,6 @@ test("v2 subcommands use bare names with at most three command levels", () => {
   };
   const frame = {
     kind: "commands_response",
-    expires_in: 120,
     id: "request-id",
     commands: [command],
   };
@@ -299,7 +295,6 @@ test("native commands, source context and private bot catalogues have distinct v
   });
   validate("ClientFrame", {
     kind: "commands_response",
-    expires_in: 120,
     id: "query-id",
     commands: [
       {
@@ -415,13 +410,10 @@ test("worker credentials explicitly delegate media uploads and profile changes",
   );
 });
 
-test("v2 plugin command responses allow an omitted lifetime and validate explicit bounds", () => {
+test("v2 plugin command responses are socket-lifetime and reject removed expires_in", () => {
   const frame = { kind: "commands_response", id: "request", commands: [] };
   validate("ClientFrame", frame);
-  for (const expires_in of [30, 120, 3600])
-    validate("ClientFrame", { ...frame, expires_in });
-  for (const expires_in of [0, 29, 3601, -1, 1.5, "120", null])
-    assert.throws(() => validate("ClientFrame", { ...frame, expires_in }));
+  assert.throws(() => validate("ClientFrame", { ...frame, expires_in: 300 }));
 });
 
 test("interruptible activity and the worker interrupt signal have v2 contracts", () => {

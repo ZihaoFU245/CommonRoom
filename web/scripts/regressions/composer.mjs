@@ -1342,7 +1342,7 @@ export async function composerRegressions() {
           this.readyState = 3;
         }
       }
-      api.botCommands = async (id) => ({ conversation_id: id, bots: [] });
+      api.botCommands = async () => ({ conversations: [] });
       api.mediaConfig = async () => ({ enabled: false, max_size: 0 });
       api.read = async () => ({ ok: true });
       api.me = async () => state;
@@ -1860,7 +1860,7 @@ export async function selectionReplyRegressions() {
         this.readyState = 3;
       }
     };
-    api.botCommands = async (id) => ({ conversation_id: id, bots: [] });
+    api.botCommands = async () => ({ conversations: [] });
     api.mediaConfig = async () => ({ enabled: false, max_size: 0 });
     api.read = async () => ({ ok: true });
     api.me = async () => state;
