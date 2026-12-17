@@ -180,6 +180,7 @@ fn populate(e: &mut Engine) -> crate::bots::models::MessageInput {
             expires: crate::bots::now() + 600,
             conversations: Some([e.data.rooms["lobby"].id.clone()].into()),
             operations: ["read".into(), "send".into()].into(),
+            replace: None,
         },
     )
     .unwrap();

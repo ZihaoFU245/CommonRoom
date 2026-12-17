@@ -23,9 +23,7 @@ pub(super) async fn message(
         if app.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Error::new(Code::Unavailable, "Server stopping."));
         }
-        let context = app
-            .inspect_engine(move |engine, _| Context::from_headers(engine, &headers))
-            .await?;
+        let context = Context::authenticate_async(&app, &headers).await?;
         let permit = app.mutations.conversation(input.conversation_id.clone()).await?;
         let mut append: PendingMessage = app
             .with_conversation(&permit, {
@@ -104,9 +102,7 @@ pub(super) async fn reaction(
         if app.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Error::new(Code::Unavailable, "Server stopping."));
         }
-        let context = app
-            .inspect_engine(move |engine, _| Context::from_headers(engine, &headers))
-            .await?;
+        let context = Context::authenticate_async(&app, &headers).await?;
         let permit = app.mutations.conversation(id.clone()).await?;
         let history = app
             .with_conversation(&permit, {

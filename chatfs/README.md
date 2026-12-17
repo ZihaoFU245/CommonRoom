@@ -15,7 +15,9 @@ a private Unix socket.
   [LaunchServices registration fix](https://github.com/macfuse/macfuse/wiki/Troubleshooting#fskit-file-system-extensions-become-unavailable-after-repeated-mounts).
 - Rust 1.94 or newer to build.
 - A CommonRoom user account, bot issuer token, or bot worker token.
-  A worker needs `read` and the operations it will use. Workers expire within 24 hours.
+  A worker needs `read` and the operations it will use. Pre-issued workers
+  expire within 24 hours; mounts started with an issuer token rotate their
+  worker credential automatically before expiry and revoke it on clean unmount.
 
 ## Build
 
@@ -123,8 +125,8 @@ token variables.
 
 Issuer mode creates an account-wide worker for up to 23 hours on each mount
 attempt that reaches issuance. The server counts issuers and workers toward
-the same limit of eight credentials per bot. A daemon stop leaves its worker
-valid until expiry or revocation.
+the same limit of eight credentials per bot. On clean shutdown the daemon tries to
+revoke its worker. After a crash it can remain valid until expiry or revocation.
 
 If the server reports `Credential limit or duplicate label`, list the bot's
 credentials in the server console and revoke an unused worker. Use the ID of
@@ -366,6 +368,40 @@ UUID-based paths; transcript references are for typing convenience.
 `chatctl watch` prints the same stream, `chatctl watch --upstream` shows upstream conversation and interrupt summaries, and `chatctl status`
 reports pending sends and connected state. Read `server/status` for the
 checkpoint.
+
+### Writing bot controls to `events.sock`
+
+`events.sock` is bidirectional for bot mounts. Read-only subscribers continue to
+receive events unchanged (including after closing their write half). A bot may
+write newline-delimited JSON objects (up to 256 KiB per line) to `events.sock`
+and receive `ack\t<id>\tok\t<json>` or `ack\t<id>\terror\t<message>` lines on
+the same connection. Commands execute in order on each connection:
+
+- **Publish mention commands (managed):**
+  `{"kind":"publish_commands","id":"1","commands":[{"name":"/ping","usage":"/ping","description":"Check health"}],"conversations":{"lobby":[...]}}`
+  ChatFS registers `commands_ready`, answers every server `commands_request`
+  automatically (without `expires_in`), emits `commands_changed` on updates, and
+  re-registers across reconnects and worker token rotations. Send
+  `{"kind":"clear_commands","id":"2"}` to clear the advertised catalogue.
+- **Manual command discovery:**
+  Send `{"kind":"commands_ready"}` to handle `commands_request\t<id>\t<path>\t<conversation_id>`
+  events yourself with `{"kind":"commands_response","id":"...","commands":[...]}`
+  and `{"kind":"commands_changed"}`.
+- **Activity and Stop signals:**
+  `{"kind":"activity","id":"3","conversation":"lobby","state":"working","draft":"Running...","run_id":"run-1"}`
+  followed by `state:"idle"` when done. Stop requests arrive as
+  `interrupt\t<path>\t<run_id>\t<requester>`.
+- **Chat actions & verified context:**
+  `send` (`conversation`, `text`, optional `reply_to`, `markdown`),
+  `react` (`conversation`, `message`, `reaction`, `active`),
+  `edit` (`conversation`, `message`, `text`),
+  `delete` (`conversation`, `message`),
+  `read` (`conversation`, `through`, `acknowledge_shared_unread: true`, requires
+  the `read_ack` operation requested automatically by issuer mounts),
+  `message_context` (`conversation`, `message`),
+  `command` (optional `conversation`, `command`), and `status`.
+  Conversation fields accept either mounted paths (such as `lobby` or
+  `direct/alice`) or stable conversation IDs.
 
 ## Daemon state
 

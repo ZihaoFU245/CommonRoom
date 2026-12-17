@@ -533,10 +533,9 @@ async fn connection(
                         } else {
                             async {
                                 context.verify_async(&app).await?;
-                                let ordering = app.mutations.metadata().await?;
-                                app.with_metadata(&ordering, {
+                                app.inspect_engine({
                                     let context = context.clone();
-                                    move |engine| -> Result<_, Error> {
+                                    move |engine, _| -> Result<_, Error> {
                                         context.user(engine)?;
                                         engine.admit_bot_account(&context.account).map_err(
                                             |message| Error::new(Code::RateLimited, message),

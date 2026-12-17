@@ -589,6 +589,7 @@ mod tests {
                     expires: super::super::now() + 600,
                     conversations: Some([id.clone()].into()),
                     operations: ["read".into(), "send".into()].into(),
+                    replace: None,
                 },
             )
             .unwrap();

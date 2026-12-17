@@ -161,6 +161,7 @@ fn socket_batches_preserve_live_credential_scopes_and_skip_unrelated_events() {
                 expires: crate::bots::now() + 100,
                 conversations: Some([visible.clone()].into()),
                 operations: ["send".into()].into(),
+                replace: None,
             },
         )
         .unwrap();

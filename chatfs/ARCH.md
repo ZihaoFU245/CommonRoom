@@ -8,7 +8,7 @@ the server.
 
 | Module | Responsibility |
 | --- | --- |
-| `src/api/auth.rs` | Select explicit issuer or worker credentials. Optionally revoke workers with the issuer before exchanging it, then build session headers. |
+| `src/api/auth.rs` | Select explicit issuer or worker credentials, query issuer capabilities, rotate worker credentials before expiry, revoke on clean unmount, and maintain live session headers. |
 | `src/api/client.rs`, `types.rs` | Shared HTTP and WebSocket transport, response types, and bot-only provisioning and native command calls. The same session headers apply to HTTP and the WebSocket upgrade. |
 | `src/backend/` | FUSE session lifecycle, WebSocket events and reconnects, and local command and event sockets. |
 | `src/fs/` | Inodes, paths, access modes, conversation and attachment caches, and file operations. |
@@ -95,7 +95,7 @@ execute in the selected WebSocket scope. Bot help and execution use the bot API.
 | Launchers | `0555`. The server and daemon recheck mutations when invoked. The tree exposes conversation and message actions according to their projected grants. |
 | Settings | `options` is `0444`. An authorized `value` is `0644`. Values are buffered and submitted at filesystem flush. Invalid values fail without replacing the server value. |
 | Symlinks | `0777`. Access to the target is subject to its own permissions. |
-| Runtime sockets | `0600` in a `0700` directory under `XDG_RUNTIME_DIR` or the system temporary directory. `control.sock` handles commands and `events.sock` streams notifications. |
+| Runtime sockets | `0600` in a `0700` directory under `XDG_RUNTIME_DIR` or the system temporary directory. `control.sock` handles launcher invocations and `events.sock` streams notifications and accepts bidirectional JSON bot commands (`publish_commands`, `activity`, chat mutations, `message_context`, and `status`). |
 
 The default FUSE access policy on Linux admits the mount owner. `allow_root`
 and `allow_other` broaden access. On macOS, `fuser` filters FSKit requests from

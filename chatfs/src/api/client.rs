@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -11,9 +11,11 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+use super::auth::BotSession;
 use super::types::{
-    ApiErrorBody, ApiErrorEnvelope, AttachmentPage, CommandResult, CompletedUpload, Frame, History,
-    MediaConfig, MediaInfo, MediaQuota, SendResult, Snapshot, UploadAllocation,
+    ApiErrorBody, ApiErrorEnvelope, AttachmentPage, CommandResult, CompletedUpload,
+    CredentialCapabilities, Frame, History, MediaConfig, MediaInfo, MediaQuota, SendResult,
+    Snapshot, UploadAllocation,
 };
 use crate::config::Config;
 use crate::error::Error;
@@ -25,13 +27,16 @@ pub struct ApiClient {
     config: Arc<Config>,
     http: reqwest::Client,
     upload_http: reqwest::Client,
-    pub(super) auth_headers: HeaderMap,
+    auth_headers: Arc<RwLock<HeaderMap>>,
     pub(crate) browser: Option<Arc<super::browser::Browser>>,
+    pub(crate) bot: Option<Arc<BotSession>>,
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct IssuedCredential {
-    token: String,
+pub(super) struct IssuedCredential {
+    pub id: String,
+    pub token: String,
+    pub expires: u64,
 }
 
 #[derive(serde::Deserialize)]
@@ -68,9 +73,24 @@ impl ApiClient {
             config,
             http,
             upload_http,
-            auth_headers,
+            auth_headers: Arc::new(RwLock::new(auth_headers)),
             browser: None,
+            bot: None,
         })
+    }
+
+    pub(super) fn set_auth_headers(&self, headers: HeaderMap) {
+        *self
+            .auth_headers
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = headers;
+    }
+
+    fn current_auth_headers(&self) -> HeaderMap {
+        self.auth_headers
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     pub(crate) fn bind_browser(
@@ -81,8 +101,67 @@ impl ApiClient {
         self.browser = Some(Arc::new(super::browser::Browser::new(file, saved)));
     }
 
+    pub(super) fn bind_bot(&mut self, session: BotSession) {
+        self.bot = Some(Arc::new(session));
+    }
+
     pub fn is_user(&self) -> bool {
         self.browser.is_some()
+    }
+
+    pub fn can_renew_bot(&self) -> bool {
+        self.bot.as_ref().is_some_and(|bot| bot.has_issuer())
+    }
+
+    pub(crate) async fn renew_bot_worker(&self) -> Result<(), Error> {
+        let Some(bot) = &self.bot else {
+            return Err(Error::Authentication);
+        };
+        let Some(issuer_headers) = bot.issuer_headers() else {
+            bot.revoked.cancel();
+            return Err(Error::Authentication);
+        };
+        let _guard = bot.renew_lock.lock().await;
+        let previous = bot.worker_id();
+        match super::auth::issue_worker(self, &issuer_headers, bot.library(), previous.as_deref())
+            .await
+        {
+            Ok(issued) => {
+                let headers = super::auth::bot_headers(&issued.token)?;
+                self.set_auth_headers(headers);
+                bot.set_worker(issued.id, issued.expires);
+                bot.rotated.notify_waiters();
+                tracing::info!(expires = issued.expires, "rotated bot worker credential");
+                Ok(())
+            }
+            Err(error @ (Error::Authentication | Error::Forbidden(_))) => {
+                bot.revoked.cancel();
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) async fn revoke_current_worker_best_effort(&self) {
+        let Some(bot) = &self.bot else {
+            return;
+        };
+        let (Some(issuer_headers), Some(worker_id)) = (bot.issuer_headers(), bot.worker_id())
+        else {
+            return;
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.revoke_worker(&issuer_headers, &worker_id),
+        )
+        .await;
+        match result {
+            Ok(Ok(())) => tracing::info!(worker_id, "revoked ephemeral worker on unmount"),
+            Ok(Err(error)) => {
+                tracing::debug!(%error, worker_id, "ephemeral worker cleanup skipped")
+            }
+            Err(_) => tracing::debug!(worker_id, "ephemeral worker cleanup timed out"),
+        }
     }
 
     pub(super) fn endpoint(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -113,14 +192,26 @@ impl ApiClient {
     }
 
     fn auth(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        builder.headers(self.auth_headers.clone())
+        builder.headers(self.current_auth_headers())
     }
 
     async fn error_from(&self, response: reqwest::Response) -> Error {
         let status = response.status().as_u16();
-        if status == 401 && self.auth_headers.contains_key(reqwest::header::ORIGIN) {
-            if let Some(browser) = &self.browser {
-                browser.revoked.cancel();
+        if status == 401 {
+            if self
+                .current_auth_headers()
+                .contains_key(reqwest::header::ORIGIN)
+            {
+                if let Some(browser) = &self.browser {
+                    browser.revoked.cancel();
+                }
+                return Error::Authentication;
+            }
+            if let Some(bot) = &self.bot {
+                if !bot.has_issuer() {
+                    bot.revoked.cancel();
+                }
+                return Error::Authentication;
             }
             return Error::Authentication;
         }
@@ -197,32 +288,80 @@ impl ApiClient {
         }
     }
 
-    pub(super) async fn clear_workers(&self) -> Result<usize, Error> {
+    pub(super) async fn clear_workers(&self, issuer_headers: &HeaderMap) -> Result<usize, Error> {
         let response: ClearedCredentials = self
-            .json(self.auth(self.http.delete(self.config.api_url("api/bot/credentials"))))
+            .json(
+                self.http
+                    .delete(self.config.api_url("api/bot/credentials"))
+                    .headers(issuer_headers.clone()),
+            )
             .await?;
         Ok(response.revoked.len())
     }
 
+    pub(super) async fn issuer_capabilities(
+        &self,
+        issuer_headers: &HeaderMap,
+    ) -> Result<CredentialCapabilities, Error> {
+        self.json(
+            self.http
+                .get(self.config.api_url("api/bot/credentials/capabilities"))
+                .headers(issuer_headers.clone()),
+        )
+        .await
+    }
+
+    pub(super) async fn revoke_worker(
+        &self,
+        issuer_headers: &HeaderMap,
+        id: &str,
+    ) -> Result<(), Error> {
+        self.empty(
+            self.http
+                .delete(self.config.api_url(&format!("api/bot/credentials/{id}")))
+                .headers(issuer_headers.clone()),
+        )
+        .await
+    }
+
     pub(super) async fn issue_worker(
         &self,
+        issuer_headers: &HeaderMap,
         label: &str,
         expires: u64,
         operations: &[&str],
-    ) -> Result<String, Error> {
-        let body = json!({
+        replace: Option<&str>,
+    ) -> Result<IssuedCredential, Error> {
+        let mut body = json!({
             "label": label,
             "expires": expires,
             "conversations": Value::Null,
             "operations": operations,
         });
-        let issued: IssuedCredential = self
-            .json(
-                self.auth(self.http.post(self.config.api_url("api/bot/credentials")))
-                    .json(&body),
-            )
-            .await?;
-        Ok(issued.token)
+        if let Some(replace) = replace {
+            body["replace"] = json!(replace);
+        }
+        self.json(
+            self.http
+                .post(self.config.api_url("api/bot/credentials"))
+                .headers(issuer_headers.clone())
+                .json(&body),
+        )
+        .await
+    }
+
+    pub async fn message_context(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+    ) -> Result<Value, Error> {
+        let mut url = url::Url::parse(&self.config.api_url("api/bot/message-context"))?;
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("conversation_id", conversation_id);
+            query.append_pair("message_id", message_id);
+        }
+        self.json(self.auth(self.http.get(url))).await
     }
     pub async fn snapshot(&self) -> Result<Snapshot, Error> {
         let mut snapshot = self
@@ -661,14 +800,22 @@ impl ApiClient {
             .as_str()
             .into_client_request()
             .map_err(|error| Error::unavailable(format!("websocket request failed: {error}")))?;
-        request.headers_mut().extend(self.auth_headers.clone());
+        request.headers_mut().extend(self.current_auth_headers());
         let (socket, _) = tokio_tungstenite::connect_async(request)
             .await
             .map_err(|error| {
-                if let Some(browser) = &self.browser
-                    && matches!(&error, tokio_tungstenite::tungstenite::Error::Http(response) if response.status().as_u16() == 401)
-                {
-                    browser.revoked.cancel();
+                if matches!(
+                    &error,
+                    tokio_tungstenite::tungstenite::Error::Http(response)
+                        if response.status().as_u16() == 401
+                ) {
+                    if let Some(browser) = &self.browser {
+                        browser.revoked.cancel();
+                    } else if let Some(bot) = &self.bot
+                        && !bot.has_issuer()
+                    {
+                        bot.revoked.cancel();
+                    }
                     return Error::Authentication;
                 }
                 Error::unavailable(format!("websocket connect failed: {error}"))
@@ -702,9 +849,7 @@ impl ApiClient {
                         .map_err(|error| {
                             Error::unavailable(format!("websocket heartbeat failed: {error}"))
                         })?;
-                    if self.is_user() {
-                        return Ok(Some(Frame::Unknown));
-                    }
+                    return Ok(Some(Frame::Unknown));
                 }
                 Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) => {
                     return Ok(None);

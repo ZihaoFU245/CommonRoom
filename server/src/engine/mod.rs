@@ -129,7 +129,7 @@ pub struct Engine {
     media: media::State,
     store: storage::Store,
     pub(crate) bot_index: crate::bots::models::Index,
-    bot_budgets: BTreeMap<String, (std::time::Instant, u32)>,
+    bot_budgets: std::sync::Mutex<BTreeMap<String, (std::time::Instant, u32)>>,
     authorization: authorization::CompiledPolicy,
     pub(crate) push: Option<crate::push::Runtime>,
     push_sessions_by_account: BTreeMap<String, Vec<String>>,

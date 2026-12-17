@@ -173,24 +173,54 @@ pub async fn run(fs: ChatFs) -> Result<()> {
 }
 
 async fn authentication_ended(fs: &ChatFs) {
-    let Some(browser) = &fs.inner.api.browser else {
-        return std::future::pending().await;
-    };
-    let mut expires = browser.expires.subscribe();
-    loop {
-        let remaining = std::time::Duration::from_secs(
-            (*expires.borrow_and_update()).saturating_sub(crate::api::types::unix_seconds()),
-        );
-        if remaining.is_zero() {
-            browser.revoked.cancel();
-            return;
-        }
-        tokio::select! {
-            () = browser.revoked.cancelled() => return,
-            _ = expires.changed() => {}
-            () = tokio::time::sleep(remaining.min(Duration::from_secs(30))) => {}
+    if let Some(browser) = &fs.inner.api.browser {
+        let mut expires = browser.expires.subscribe();
+        loop {
+            let remaining = std::time::Duration::from_secs(
+                (*expires.borrow_and_update()).saturating_sub(crate::api::types::unix_seconds()),
+            );
+            if remaining.is_zero() {
+                browser.revoked.cancel();
+                return;
+            }
+            tokio::select! {
+                () = browser.revoked.cancelled() => return,
+                _ = expires.changed() => {}
+                () = tokio::time::sleep(remaining.min(Duration::from_secs(30))) => {}
+            }
         }
     }
+    if let Some(bot) = &fs.inner.api.bot {
+        let mut expires = bot.expires.subscribe();
+        loop {
+            if bot.revoked.is_cancelled() {
+                return;
+            }
+            let current_expiry = *expires.borrow_and_update();
+            if !bot.has_issuer()
+                && let Some(expiry) = current_expiry
+            {
+                let remaining = std::time::Duration::from_secs(
+                    expiry.saturating_sub(crate::api::types::unix_seconds()),
+                );
+                if remaining.is_zero() {
+                    bot.revoked.cancel();
+                    return;
+                }
+                tokio::select! {
+                    () = bot.revoked.cancelled() => return,
+                    _ = expires.changed() => {}
+                    () = tokio::time::sleep(remaining.min(Duration::from_secs(30))) => {}
+                }
+                continue;
+            }
+            tokio::select! {
+                () = bot.revoked.cancelled() => return,
+                _ = expires.changed() => {}
+            }
+        }
+    }
+    std::future::pending().await
 }
 
 struct FuseMount {

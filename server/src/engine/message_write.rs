@@ -498,6 +498,8 @@ impl Engine {
                     .as_ref()
                     .map(|reply| reply.author_id.clone()),
                 text: append.message.text.clone(),
+                markdown: append.message.markdown,
+                media_bases: self.media.media_bases.clone(),
                 rendered: Default::default(),
                 media: Default::default(),
                 sequence: append.message.sequence,

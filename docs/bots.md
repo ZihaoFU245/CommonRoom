@@ -43,8 +43,11 @@ deletion removes tokens and retry receipts. Name reuse restores no old authority
 
 Tokens are shown once, hashed at rest and individually revocable, with at most
 eight unique labels per account across both credential kinds. `/bot token new`
-creates an **issuer** token. It can call `POST /api/bot/credentials` to issue
-worker tokens and `DELETE /api/bot/credentials` to clear them; it cannot read
+creates an **issuer** token. It can call `GET /api/bot/credentials/capabilities`
+to inspect account-wide worker operations and active slot usage,
+`POST /api/bot/credentials` to issue or atomically replace worker tokens,
+`DELETE /api/bot/credentials/{id}` to revoke one worker token, and
+`DELETE /api/bot/credentials` to clear all worker tokens; it cannot read
 chat, change profiles, upload media or open a socket. Keep it with a trusted
 plugin supervisor. The supervisor requests a **worker** token:
 
@@ -87,6 +90,14 @@ Permission revocation therefore applies before token expiry. Own appearance is
 self-service through explicit `profile` delegation. Personal library management
 is self-service through explicit `library` delegation, subject to the library
 service’s normal ownership, quota, source and administrator checks.
+
+A supervisor that owns a single worker session can rotate it atomically by
+passing `replace` set to the old worker ID on `POST /api/bot/credentials` (which
+frees its slot and label in the same transaction, even at the eight-credential
+limit), or revoke one worker with an empty `DELETE /api/bot/credentials/{id}`.
+`GET /api/bot/credentials/capabilities` returns
+`{"operations":[...],"credentials":{"used":N,"limit":8}}` so supervisors can
+intersect desired account-wide operations without trial-and-error requests.
 
 A supervisor that owns all of a bot's worker sessions can clear them at startup
 by sending an empty `DELETE /api/bot/credentials` request with the issuer
@@ -144,7 +155,9 @@ unnecessary. See [Deployment](deployment.md#explicit-direct-bot-http).
 | Method and endpoint | Payload / result |
 | --- | --- |
 | `GET /api/me` | Filtered browser `Snapshot` plus `account`, `credential` and a compact `conversations` summary |
-| `POST /api/bot/credentials` | `{label,expires,conversations,operations}`; `{id,token,expires}` (secret shown once) |
+| `GET /api/bot/credentials/capabilities` | Issuer-only; `{operations,credentials:{used,limit}}` for account-wide worker issuance |
+| `POST /api/bot/credentials` | `{label,expires,conversations,operations,replace?}`; `{id,token,expires}` (secret shown once) |
+| `DELETE /api/bot/credentials/{id}` | No body; revokes one worker credential by ID; `{ok:true}` (issuer credentials cannot be revoked) |
 | `DELETE /api/bot/credentials` | No body; revokes every worker credential, including expired ones; `{revoked:[id]}` (issuer credentials are retained) |
 | `POST /api/bot/conversations` | `{kind:"room",name}` or `{kind:"direct",username}`; `{conversation_id}` |
 | `GET /api/bot/commands` | Native server command catalogue under the bot account’s grants. Add `?conversation_id=ID` for a room or direct chat. |
@@ -185,14 +198,15 @@ mean member-list access is absent. The optional `policy_revision` is the current
 workers may share native command catalogue reads until it or the credential
 changes. `server_instance` changes on server restart and also invalidates that
 cache. Snapshots without `policy_revision` require live catalogue reads.
-The snapshot carries no message tails,
-command catalogue or browser settings.
+The snapshot carries filtered browser rooms, direct tails and permitted commands
+so socket deltas share the exact browser baseline, while excluding browser-only
+settings and out-of-scope directories.
 
 Use the **conversation ID** in every operation. IDs are opaque strings of 1–128 ASCII letters, digits, dots, underscores, colons or hyphens;
 never derive them from names. Rename preserves an ID. Delete/recreate uses a
 new ID, so an old request cannot be redirected into a replacement conversation.
 Existing private conversations work the same way; their participants remain
-fixed. `POST /conversations` requires an account-wide worker with the `create` operation and existing
+fixed. `POST /api/bot/conversations` requires an account-wide worker with the `create` operation and existing
 account permissions. Rooms require `/room` and `w:room.create`; direct conversations
 require `/tell`, private send access, and `w:private.create` when the pair does not
 already exist. Creation does not grant authority that the account lacks. Existing
@@ -282,7 +296,7 @@ require current conversation read access and an attached, available object;
 
 The returned `path` is the canonical browser media path used in message Markdown,
 e.g. `/api/media/ID/file` (including the configured base path). Send that path in
-`POST /messages`; do not replace stored Markdown links with bot-specific URLs.
+`POST /api/messages`; do not replace stored Markdown links with bot-specific URLs.
 For machine retrieval, request `/api/media/ID/info` or `/api/media/ID/file` instead.
 Downloads return a presigned bucket URL in Location, valid for at most 60 seconds
 and shortened to remaining retention. Follow it without forwarding the bot bearer
@@ -300,7 +314,7 @@ asset, put its canonical `/api/media/{id}/file` path in the message Markdown,
 including the configured base path. The destination conversation’s send and
 media authorization checks still apply.
 
-`POST /media/resolve` accepts 1–32 items with `kind` (`media` or `avatars`),
+`POST /api/media/resolve` accepts 1–32 items with `kind` (`media` or `avatars`),
 canonical UUID `id`, and optional `link` and `download` booleans. Items are
 returned in request order, with `status`, either `info` and `lease_seconds` or
 an item-level `error` string, and an optional `link:{url,expires_in}`.
@@ -314,10 +328,10 @@ UUID supports allocation retries. PUT and complete as above. Completion validate
 PNG/JPEG/WebP and selects the avatar atomically. Avatar `path` values retain the
 canonical `/api/avatars/ID/file` form; machine downloads use the same file route with a bearer credential.
 Avatar uploads are self-service and do not require `w:media.upload`, but retain
-account quota and allocation limits. `POST /avatars` sets an allowed external
+account quota and allocation limits. `POST /api/avatars` sets an allowed external
 HTTPS URL with `{url}` or clears it with `{url:null}`; `avatar_hosts` still applies.
 
-`POST /color` accepts `{color,room?}`. Color is one of the fixed palette names or
+`POST /api/color` accepts `{color,room?}`. Color is one of the fixed palette names or
 null to clear; room is a stable room ID, omitted/null for the global default.
 Global own-color updates need no color grant; room updates require the existing
 own-color permission. These routes cannot edit another account's profile or

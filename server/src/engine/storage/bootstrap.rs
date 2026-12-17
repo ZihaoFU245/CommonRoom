@@ -98,7 +98,7 @@ impl Engine {
             bot_index: crate::bots::models::Index::build(&data),
             authorization,
             presence: Default::default(),
-            bot_budgets: BTreeMap::new(),
+            bot_budgets: std::sync::Mutex::new(BTreeMap::new()),
             push: None,
             push_sessions_by_account: Self::indexed_push_sessions(&data),
             data,

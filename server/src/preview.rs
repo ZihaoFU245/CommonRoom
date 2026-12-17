@@ -41,8 +41,15 @@ enum Surface {
     Reply,
 }
 
-pub(crate) fn push(source: &str) -> Preview {
-    render(source, Surface::Push, &[])
+pub(crate) fn push(source: &str, markdown: bool, media_bases: &[String]) -> Preview {
+    if !markdown {
+        return Preview {
+            body: truncate_preview(source, Surface::Push),
+            media_id: None,
+            media_svg: false,
+        };
+    }
+    render(source, Surface::Push, media_bases)
 }
 
 pub(crate) fn reply(source: &str, markdown: bool, media_bases: &[String]) -> Preview {
@@ -231,5 +238,22 @@ mod tests {
         assert_eq!(reply(&text, true, &[]).body, expected);
         assert_eq!(reply(&format!("**{text}**"), true, &[]).body, expected);
         assert_eq!(reply(&text, false, &[]).body, "界".repeat(REPLY_CHARS));
+    }
+
+    #[test]
+    fn push_keeps_plain_text_literal_and_matches_configured_media_bases() {
+        let id = "2b0f3c1a-1234-4abc-9def-0123456789ab";
+        let bases = vec!["https://chat.example/chat/api/media/".to_owned()];
+        let source = format!("**Literal** ![photo](https://chat.example/chat/api/media/{id}/file)");
+        let plain = push(&source, false, &bases);
+        assert_eq!(plain.body, source);
+        assert_eq!(plain.media_id, None);
+
+        let markdown = push(&source, true, &bases);
+        assert_eq!(markdown.body, "Literal 📷 photo");
+        assert_eq!(
+            markdown.media_id.map(|id| id.to_string()).as_deref(),
+            Some(id)
+        );
     }
 }

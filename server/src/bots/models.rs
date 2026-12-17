@@ -106,6 +106,7 @@ pub(crate) fn conversation_summaries(snapshot: &crate::engine::Snapshot) -> Vec<
                 view.strip_prefix("@private:").map(|pair| {
                     pair.split(':')
                         .find(|name| *name != snapshot.username)
+                        .or_else(|| pair.split(':').next())
                         .unwrap_or_default()
                         .to_owned()
                 })
@@ -290,6 +291,8 @@ pub(crate) struct CredentialInput {
     #[serde(deserialize_with = "required_scope")]
     pub conversations: Option<std::collections::BTreeSet<String>>,
     pub operations: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub replace: Option<String>,
 }
 // Serde normally treats a missing Option as None; this adapter requires the key
 // while still accepting an explicit null for account-wide delegation.

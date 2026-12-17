@@ -72,6 +72,7 @@ fn test_credentials(engine: &mut Engine, name: &str, label: &str) -> (String, St
                     .iter()
                     .map(|s| (*s).into())
                     .collect(),
+                replace: None,
             },
         )
         .unwrap();

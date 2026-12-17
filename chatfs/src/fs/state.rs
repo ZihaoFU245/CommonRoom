@@ -383,6 +383,9 @@ impl ChatFs {
                 })
                 .collect();
         }
+        if let Some(bot) = &self.inner.api.bot {
+            bot.observe_snapshot(&snapshot);
+        }
         self.set_presence(snapshot.online.clone());
         self.seed_rooms(&snapshot).await;
         self.prune_rooms(&snapshot);
@@ -393,6 +396,9 @@ impl ChatFs {
         if let Some(browser) = &self.inner.api.browser {
             browser.require_session()?;
         }
+        if let Some(bot) = &self.inner.api.bot {
+            bot.require_session()?;
+        }
         Ok(())
     }
 
@@ -401,11 +407,20 @@ impl ChatFs {
         let snapshot = self
             .snapshot()
             .ok_or_else(|| Error::unavailable("account snapshot unavailable"))?;
-        if snapshot
-            .credential
-            .get("expires")
-            .and_then(serde_json::Value::as_u64)
-            .is_some_and(|expires| expires <= unix_seconds())
+        let live_expires = self
+            .inner
+            .api
+            .bot
+            .as_ref()
+            .and_then(|bot| *bot.expires.borrow())
+            .or_else(|| {
+                snapshot
+                    .credential
+                    .get("expires")
+                    .and_then(serde_json::Value::as_u64)
+            });
+        if !self.inner.api.can_renew_bot()
+            && live_expires.is_some_and(|expires| expires <= unix_seconds())
         {
             return Err(Error::permission("worker credential has expired"));
         }
@@ -680,16 +695,17 @@ impl ChatFs {
         state.loading = false;
         let history = result?;
         self.require_conversation_read(conversation_id)?;
+        let incoming_revision = history.content_revision.max(history.revision);
         let merged = match &state.tail {
-            Some(tail) if history.revision == tail.revision => {
+            Some(tail) if incoming_revision == tail.revision => {
                 merge_messages(&tail.messages, &history.messages)
             }
             _ => history.messages.clone(),
         };
-        let revision = if history.revision == 0 {
+        let revision = if incoming_revision == 0 {
             state.tail.as_ref().map_or(0, |tail| tail.revision)
         } else {
-            history.revision
+            incoming_revision
         };
         self.prune_message_entries(conversation_id, &history.messages, history.has_before);
         state.tail = Some(Tail {
@@ -705,6 +721,22 @@ impl ChatFs {
         let slot = self.room_state(conversation);
         if let Some(tail) = slot.lock().await.tail.as_mut() {
             tail.fetched_at = Instant::now() - self.config().metadata_ttl;
+        }
+    }
+
+    pub async fn tail_revision(&self, conversation: &str) -> Option<u64> {
+        let slot = self.room_state(conversation);
+        let state = slot.lock().await;
+        state.tail.as_ref().map(|tail| tail.revision)
+    }
+
+    pub async fn set_tail_revision(&self, conversation: &str, revision: u64) {
+        if revision == 0 {
+            return;
+        }
+        let slot = self.room_state(conversation);
+        if let Some(tail) = slot.lock().await.tail.as_mut() {
+            tail.revision = revision;
         }
     }
 
@@ -997,6 +1029,9 @@ impl ChatFs {
             .downloads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if downloads.len() >= 4096 {
+            downloads.retain(|_, slot| Arc::strong_count(slot) > 1);
+        }
         Ok(Arc::clone(
             downloads.entry(info.media_id.clone()).or_insert(state),
         ))
@@ -1008,14 +1043,14 @@ impl ChatFs {
         let Ok(entries) = std::fs::read_dir(&self.inner.download_dir) else {
             return;
         };
-        let downloads = self
+        let mut downloads = self
             .inner
             .downloads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let slots: HashMap<_, _> = downloads
             .iter()
-            .map(|(id, slot)| (download_filename(id), slot))
+            .map(|(id, slot)| (download_filename(id), (id.clone(), Arc::clone(slot))))
             .collect();
         let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = entries
             .flatten()
@@ -1044,8 +1079,9 @@ impl ChatFs {
             if path == keep {
                 continue;
             }
-            let _slot = match path.file_name().and_then(|name| slots.get(name)) {
-                Some(slot) => match slot.try_lock() {
+            let matched = path.file_name().and_then(|name| slots.get(name));
+            let _slot = match matched {
+                Some((_, slot)) => match slot.try_lock() {
                     Ok(guard) => Some(guard),
                     Err(_) => continue,
                 },
@@ -1053,6 +1089,12 @@ impl ChatFs {
             };
             if std::fs::remove_file(&path).is_ok() {
                 total = total.saturating_sub(size);
+                drop(_slot);
+                if let Some((media_id, slot)) = matched
+                    && Arc::strong_count(slot) <= 2
+                {
+                    downloads.remove(media_id);
+                }
             }
         }
     }
@@ -1063,6 +1105,9 @@ impl ChatFs {
             .write_locks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if locks.len() >= 1024 && !locks.contains_key(&key) {
+            locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        }
         Arc::clone(locks.entry(key).or_default())
     }
 

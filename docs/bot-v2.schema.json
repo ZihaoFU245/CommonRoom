@@ -838,6 +838,9 @@
         "code": {
           "enum": [
             "invalid_request",
+            "missing_version",
+            "invalid_version",
+            "unsupported_version",
             "unauthorized",
             "forbidden",
             "not_found",
@@ -1690,6 +1693,19 @@
               "library"
             ]
           }
+        },
+        "replace": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9._:-]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1697,6 +1713,54 @@
         "expires",
         "conversations",
         "operations"
+      ],
+      "additionalProperties": false
+    },
+    "CredentialCapabilitiesResponse": {
+      "type": "object",
+      "properties": {
+        "operations": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "read",
+              "send",
+              "react",
+              "read_ack",
+              "activity",
+              "config",
+              "commands",
+              "media_upload",
+              "profile",
+              "create",
+              "library"
+            ]
+          }
+        },
+        "credentials": {
+          "type": "object",
+          "properties": {
+            "used": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 8
+            },
+            "limit": {
+              "type": "integer",
+              "const": 8
+            }
+          },
+          "required": [
+            "used",
+            "limit"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "operations",
+        "credentials"
       ],
       "additionalProperties": false
     },

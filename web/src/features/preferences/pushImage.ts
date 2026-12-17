@@ -67,7 +67,7 @@ export async function pushImage(
   try {
     // Shared cache fills may outlive this notification's display deadline.
     return await Promise.race([
-      load(),
+      load().catch(() => undefined),
       new Promise<undefined>((resolve) =>
         signal.addEventListener("abort", () => resolve(undefined), {
           once: true,

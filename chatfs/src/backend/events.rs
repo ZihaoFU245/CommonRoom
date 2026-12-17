@@ -12,7 +12,9 @@ use crate::api::types::Frame;
 use crate::error::{Error, Result};
 use crate::fs::ChatFs;
 
-const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+const INITIAL_RECONNECT_DELAY: Duration = Duration::from_secs(1);
+const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn spawn(
     fs: ChatFs,
@@ -30,13 +32,18 @@ async fn run(
     mut ready: Option<tokio::sync::oneshot::Sender<crate::error::Result<()>>>,
 ) {
     let mut recovered = false;
+    let mut backoff = INITIAL_RECONNECT_DELAY;
     loop {
+        let mut connected_in_attempt = false;
         let session_result = if fs.inner.api.is_user() {
-            browser_session(&fs, recovered, &mut ready).await
+            browser_session(&fs, recovered, &mut ready, &mut connected_in_attempt).await
         } else {
-            session(&fs, recovered, &mut ready).await
+            session(&fs, recovered, &mut ready, &mut connected_in_attempt).await
         };
         fs.set_connected(false);
+        if connected_in_attempt {
+            backoff = INITIAL_RECONNECT_DELAY;
+        }
         if let Some(browser) = &fs.inner.api.browser {
             *browser
                 .actions
@@ -49,12 +56,59 @@ async fn run(
                 return;
             }
         }
+        if let Some(bot) = &fs.inner.api.bot {
+            *bot.ws_tx
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            if bot.revoked.is_cancelled() {
+                if let Some(sender) = ready.take() {
+                    let _ = sender.send(Err(Error::Authentication));
+                }
+                return;
+            }
+        }
+        let mut immediate_reconnect = false;
         match session_result {
-            Ok(()) => {
+            Ok(SessionExit::Rotated) => {
+                immediate_reconnect = true;
+                backoff = INITIAL_RECONNECT_DELAY;
+            }
+            Ok(SessionExit::Closed) => {
                 if let Some(sender) = ready.take() {
                     let _ = sender.send(Err(crate::error::Error::unavailable(
                         "event socket closed before it became ready".to_owned(),
                     )));
+                    return;
+                }
+            }
+            Err(Error::Authentication) if fs.inner.api.bot.is_some() => {
+                if fs.inner.api.can_renew_bot() {
+                    match fs.inner.api.renew_bot_worker().await {
+                        Ok(()) => {
+                            immediate_reconnect = true;
+                            backoff = INITIAL_RECONNECT_DELAY;
+                        }
+                        Err(error @ (Error::Authentication | Error::Forbidden(_))) => {
+                            if let Some(sender) = ready.take() {
+                                let _ = sender.send(Err(error));
+                            }
+                            return;
+                        }
+                        Err(error) => {
+                            if let Some(sender) = ready.take() {
+                                let _ = sender.send(Err(error));
+                                return;
+                            }
+                            tracing::warn!(%error, "bot credential renewal after 401 failed");
+                        }
+                    }
+                } else {
+                    if let Some(bot) = &fs.inner.api.bot {
+                        bot.revoked.cancel();
+                    }
+                    if let Some(sender) = ready.take() {
+                        let _ = sender.send(Err(Error::Authentication));
+                    }
                     return;
                 }
             }
@@ -67,9 +121,17 @@ async fn run(
             }
         }
         recovered = true;
-        fs.publish_event("disconnected\n".to_owned());
-        tokio::time::sleep(RECONNECT_DELAY).await;
+        if !immediate_reconnect {
+            fs.publish_event("disconnected\n".to_owned());
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(MAX_RECONNECT_DELAY);
+        }
     }
+}
+
+enum SessionExit {
+    Closed,
+    Rotated,
 }
 
 const SOCKET_IDLE: Duration = Duration::from_secs(60);
@@ -92,16 +154,17 @@ async fn browser_session(
     fs: &ChatFs,
     recovered: bool,
     ready: &mut Option<oneshot::Sender<Result<()>>>,
-) -> Result<()> {
+    connected: &mut bool,
+) -> Result<SessionExit> {
     let api = &fs.inner.api;
     let browser = api.browser.as_ref().ok_or(Error::Authentication)?;
     let (sender, mut actions) = mpsc::channel::<crate::api::browser::Action>(1);
-    let mut socket = tokio::time::timeout(Duration::from_secs(10), api.open_socket(None))
+    let mut socket = tokio::time::timeout(CONNECT_TIMEOUT, api.open_socket(None))
         .await
         .map_err(|_| Error::unavailable("websocket connection timed out"))??;
     // A replacement snapshot gives every reconnect an authoritative baseline.
     let mut snapshot =
-        match tokio::time::timeout(Duration::from_secs(10), api.receive_frame(&mut socket)).await {
+        match tokio::time::timeout(CONNECT_TIMEOUT, api.receive_frame(&mut socket)).await {
             Ok(Ok(Some(Frame::Snapshot(snapshot)))) => snapshot,
             Ok(Ok(Some(Frame::Error { text, .. }))) => return Err(Error::unavailable(text)),
             Ok(Err(error)) => return Err(error),
@@ -123,6 +186,7 @@ async fn browser_session(
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sender);
     fs.set_connected(true);
+    *connected = true;
     if let Some(sender) = ready.take() {
         let _ = sender.send(Ok(()));
     }
@@ -146,7 +210,7 @@ async fn browser_session(
                 return Err(Error::unavailable("websocket acknowledgement timed out"));
             }
             action = actions.recv(), if pending.is_none() => {
-                let Some(mut action) = action else { return Ok(()); };
+                let Some(mut action) = action else { return Ok(SessionExit::Closed); };
                 if action.reply.is_closed() {
                     continue;
                 }
@@ -166,7 +230,7 @@ async fn browser_session(
             }
             received = tokio::time::timeout_at(idle_deadline, api.receive_frame(&mut socket)) => {
                 let Some(frame) = received.map_err(|_| Error::unavailable("websocket heartbeat timed out"))?? else {
-                    return Ok(());
+                    return Ok(SessionExit::Closed);
                 };
                 idle_deadline = Instant::now() + SOCKET_IDLE;
                 match frame {
@@ -175,8 +239,9 @@ async fn browser_session(
                         apply(fs, Frame::Snapshot(snapshot)).await?;
                     }
                     Frame::Notice { id, text } => acknowledge(&mut pending, id, Ok(text)),
-                    Frame::Error { id, text, .. } if id != 0 => {
-                        acknowledge(&mut pending, id, Err(Error::invalid(text)));
+                    Frame::Error { id, text, .. } if id.as_u64().is_some_and(|n| n != 0) => {
+                        let numeric = id.as_u64().unwrap_or(0);
+                        acknowledge(&mut pending, numeric, Err(Error::invalid(text)));
                     }
                     Frame::Error { text, .. } => return Err(Error::unavailable(text)),
                     frame => apply(fs, frame).await?,
@@ -199,77 +264,208 @@ async fn session(
     fs: &ChatFs,
     recovered: bool,
     ready: &mut Option<tokio::sync::oneshot::Sender<crate::error::Result<()>>>,
-) -> crate::error::Result<()> {
+    connected: &mut bool,
+) -> crate::error::Result<SessionExit> {
+    let bot = fs.inner.api.bot.as_ref().ok_or(Error::Authentication)?;
     let resume = if recovered {
         fs.snapshot().and_then(|snapshot| snapshot.resume.clone())
     } else {
         None
     };
-    let socket = match resume.as_deref() {
-        Some(token) => match fs.inner.api.open_socket(Some(token)).await {
-            Ok(socket) => socket,
-            Err(error) => {
-                tracing::warn!(%error, "websocket resume rejected; starting a fresh stream");
-                fs.inner.api.open_socket(None).await?
-            }
-        },
-        None => fs.inner.api.open_socket(None).await?,
-    };
-    let mut socket = socket;
-    // The upgrade can succeed before the server starts presence or validates
-    // the initial projection. Wait for that projection before opening FUSE.
-    if ready.is_some() {
-        match fs.inner.api.receive_frame(&mut socket).await? {
-            Some(Frame::Snapshot(snapshot)) => {
-                fs.install_snapshot(Arc::from(snapshot)).await;
-            }
-            Some(Frame::Error { error, .. }) => return Err(socket_error(error)),
-            _ => {
-                return Err(Error::unavailable(
-                    "event websocket closed or sent no initial snapshot",
-                ));
+    let mut socket = match resume.as_deref() {
+        Some(token) => {
+            match tokio::time::timeout(CONNECT_TIMEOUT, fs.inner.api.open_socket(Some(token))).await
+            {
+                Ok(Ok(socket)) => socket,
+                Ok(Err(Error::Authentication)) => return Err(Error::Authentication),
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "websocket resume rejected; starting a fresh stream");
+                    tokio::time::timeout(CONNECT_TIMEOUT, fs.inner.api.open_socket(None))
+                        .await
+                        .map_err(|_| Error::unavailable("websocket connection timed out"))??
+                }
+                Err(_) => {
+                    return Err(Error::unavailable("websocket connection timed out"));
+                }
             }
         }
-    }
-
-    let refreshed = if recovered {
-        let snapshot = fs.refresh_snapshot().await?;
-        fs.reset_history_cache().await;
-        Some(snapshot)
-    } else {
-        None
+        None => tokio::time::timeout(CONNECT_TIMEOUT, fs.inner.api.open_socket(None))
+            .await
+            .map_err(|_| Error::unavailable("websocket connection timed out"))??,
     };
-    let baseline = fs
-        .snapshot()
-        .map(|snapshot| {
-            snapshot
-                .conversations
-                .iter()
-                .filter(|conversation| recovered || conversation.unread.is_none())
-                .map(|conversation| conversation.id.clone())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+
+    // Read the first server frame before advertising readiness or deciding
+    // whether to reset cached history. A resumed stream keeps the local tail
+    // intact so queued deltas preserve edits and deletes accurately.
+    let first = tokio::time::timeout(CONNECT_TIMEOUT, fs.inner.api.receive_frame(&mut socket))
+        .await
+        .map_err(|_| Error::unavailable("timed out waiting for initial websocket frame"))??;
+    let (resumed_frame, replacement_snapshot) = match first {
+        Some(Frame::Snapshot(snapshot)) => {
+            if recovered {
+                fs.reset_history_cache().await;
+            }
+            let installed = fs.install_snapshot(Arc::from(snapshot)).await;
+            (None, recovered.then_some(installed))
+        }
+        Some(Frame::Resumed(resumed)) if recovered => (Some(resumed), None),
+        Some(Frame::Error { error, .. }) => return Err(socket_error(error)),
+        _ => {
+            return Err(Error::unavailable(
+                "event websocket closed or sent no initial snapshot",
+            ));
+        }
+    };
+
+    let baseline = if resumed_frame.is_some() {
+        Vec::new()
+    } else {
+        fs.snapshot()
+            .map(|snapshot| {
+                snapshot
+                    .conversations
+                    .iter()
+                    .filter(|conversation| recovered || conversation.unread.is_none())
+                    .map(|conversation| conversation.id.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
     fs.begin_event_session(baseline);
     fs.ensure_root().await?;
+
+    let (ws_tx, mut ws_rx) = mpsc::channel::<serde_json::Value>(64);
+    *bot.ws_tx
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ws_tx);
     fs.set_connected(true);
+    *connected = true;
     if let Some(sender) = ready.take() {
         let _ = sender.send(Ok(()));
     }
     fs.publish_event("ready\n".to_owned());
-    if let Some(snapshot) = refreshed {
+    if let Some(resumed) = resumed_frame {
+        fs.publish_event(format!("resumed\t{}\n", resumed.instance));
+    }
+    if let Some(snapshot) = replacement_snapshot {
         for conversation in &snapshot.conversations {
             if let Some(path) = fs.conversation_path(&conversation.id) {
                 fs.publish_event(format!("resync\t{}\n", path.trim_start_matches('/')));
             }
         }
     }
-    loop {
-        let Some(frame) = fs.inner.api.receive_frame(&mut socket).await? else {
-            return Ok(());
-        };
-        apply(fs, frame).await?;
+
+    // Re-register bot command discovery automatically across reconnects/rotations.
+    let should_register_commands = bot
+        .catalogue
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_ready();
+    if should_register_commands {
+        send_ws_frame(&mut socket, &serde_json::json!({"kind": "commands_ready"})).await?;
     }
+
+    let mut idle_deadline = Instant::now() + SOCKET_IDLE;
+    loop {
+        tokio::select! {
+            () = bot.revoked.cancelled() => return Err(Error::Authentication),
+            () = bot.rotated.notified() => return Ok(SessionExit::Rotated),
+            Some(outbound) = ws_rx.recv() => {
+                send_ws_frame(&mut socket, &outbound).await?;
+            }
+            received = tokio::time::timeout_at(idle_deadline, fs.inner.api.receive_frame(&mut socket)) => {
+                let Some(frame) = received.map_err(|_| Error::unavailable("websocket heartbeat timed out"))?? else {
+                    return Ok(SessionExit::Closed);
+                };
+                idle_deadline = Instant::now() + SOCKET_IDLE;
+                match frame {
+                    Frame::CommandsRequest(request) => {
+                        let managed = {
+                            let catalogue = bot
+                                .catalogue
+                                .read()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            catalogue
+                                .managed
+                                .then(|| catalogue.commands_for(&request.conversation_id))
+                        };
+                        if let Some(commands) = managed {
+                            let response = serde_json::json!({
+                                "kind": "commands_response",
+                                "id": request.id,
+                                "commands": commands,
+                            });
+                            send_ws_frame(&mut socket, &response).await?;
+                        } else {
+                            let path = fs
+                                .conversation_path(&request.conversation_id)
+                                .unwrap_or_else(|| request.conversation_id.clone());
+                            fs.publish_event(format!(
+                                "commands_request\t{}\t{}\t{}\n",
+                                request.id,
+                                path.trim_start_matches('/'),
+                                request.conversation_id
+                            ));
+                        }
+                    }
+                    Frame::ConfigAck { id } => {
+                        if let Some(id) = id {
+                            fs.publish_event(format!("control_ack\t{id}\n"));
+                        }
+                    }
+                    Frame::Error { error, id, .. } => {
+                        if let Some(id) = id.as_str() {
+                            fs.publish_event(format!(
+                                "control_error\t{id}\t{}\t{}\n",
+                                error.code,
+                                sanitize_event_field(&error.message)
+                            ));
+                        } else if error.code == "unauthorized" {
+                            return Err(Error::Authentication);
+                        } else if matches!(
+                            error.code.as_str(),
+                            "invalid_request" | "forbidden" | "not_found" | "rate_limited" | "runtime_rejected"
+                        ) {
+                            fs.publish_event(format!(
+                                "control_error\t-\t{}\t{}\n",
+                                error.code,
+                                sanitize_event_field(&error.message)
+                            ));
+                        } else {
+                            return Err(socket_error(error));
+                        }
+                    }
+                    other => apply(fs, other).await?,
+                }
+            }
+        }
+    }
+}
+
+async fn send_ws_frame(
+    socket: &mut crate::api::client::Socket,
+    frame: &serde_json::Value,
+) -> Result<()> {
+    tokio::time::timeout(
+        ACTION_DEADLINE,
+        socket.send(Message::Text(frame.to_string().into())),
+    )
+    .await
+    .map_err(|_| Error::unavailable("websocket write timed out"))?
+    .map_err(|_| Error::unavailable("websocket write failed"))
+}
+
+fn sanitize_event_field(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '\t' | '\n' | '\r') {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect()
 }
 
 fn socket_error(error: crate::api::types::ApiErrorBody) -> Error {
@@ -314,7 +510,10 @@ async fn apply(fs: &ChatFs, frame: Frame) -> Result<()> {
                 .events
                 .publish_upstream(format!("interrupt\t{conversation}\n"));
         }
-        Frame::Notice { .. } | Frame::Unknown => {}
+        Frame::Notice { .. }
+        | Frame::CommandsRequest(_)
+        | Frame::ConfigAck { .. }
+        | Frame::Unknown => {}
     }
     Ok(())
 }
@@ -406,6 +605,7 @@ async fn apply_conversation(fs: &ChatFs, frame: crate::api::types::ConversationF
         }
     }
     if let Some(unread) = frame.unread {
+        fs.set_tail_revision(&conversation, unread.revision).await;
         publish_unread(fs, &conversation, unread.count, baseline);
     }
     if fs.inner.api.is_user() {
@@ -428,6 +628,17 @@ async fn apply_delta(fs: &ChatFs, frame: crate::api::types::ConversationDeltaFra
     let Some(conversation) = resolve_frame_conversation(fs, &key).await else {
         return;
     };
+    if frame.base_revision != 0
+        && let Some(cached_revision) = fs.tail_revision(&conversation).await
+        && cached_revision != 0
+        && cached_revision != frame.base_revision
+    {
+        fs.invalidate_tail(&conversation).await;
+        let path = fs
+            .conversation_path(&conversation)
+            .unwrap_or_else(|| conversation.clone());
+        fs.publish_event(format!("resync\t{}\n", path.trim_start_matches('/')));
+    }
     // Deltas describe changes after a previously delivered baseline. They are
     // never used to replay that baseline, so their upserts are always events.
     let before = fs.tail_messages(&conversation).await;
@@ -467,6 +678,7 @@ async fn apply_delta(fs: &ChatFs, frame: crate::api::types::ConversationDeltaFra
         }
     }
     if let Some(unread) = frame.unread {
+        fs.set_tail_revision(&conversation, unread.revision).await;
         publish_unread(fs, &conversation, unread.count, false);
     }
     fs.inner

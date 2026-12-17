@@ -322,29 +322,83 @@ pub async fn run(config: Arc<Config>, credential: MountCredential) -> Result<()>
     refresh_task.abort();
     control_task.abort();
     events_task.abort();
+    fs.inner.api.revoke_current_worker_best_effort().await;
     result
 }
 
+const USER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+const BOT_RENEW_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 fn spawn_refresh(fs: ChatFs) -> tokio::task::JoinHandle<()> {
-    let interval = fs
-        .config()
-        .metadata_ttl
-        .max(std::time::Duration::from_secs(15));
     tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(interval).await;
-            let result = if let Some(browser) = &fs.inner.api.browser {
+        if let Some(browser) = &fs.inner.api.browser {
+            let mut expires = browser.expires.subscribe();
+            loop {
+                let remaining = (*expires.borrow_and_update())
+                    .saturating_sub(crate::api::types::unix_seconds());
+                let wait = if remaining <= 10 * 60 {
+                    std::time::Duration::from_secs(30)
+                } else {
+                    std::time::Duration::from_secs(remaining.saturating_sub(10 * 60))
+                        .min(USER_REFRESH_INTERVAL)
+                };
+                tokio::select! {
+                    () = browser.revoked.cancelled() => return,
+                    _ = expires.changed() => continue,
+                    () = tokio::time::sleep(wait) => {}
+                }
                 let mut saved = browser.saved.lock().await;
                 let result = browser.file.refresh(&fs.inner.api, &mut saved).await;
                 if matches!(result, Err(Error::Authentication)) {
                     browser.revoked.cancel();
+                    return;
                 }
-                result
-            } else {
-                fs.refresh_snapshot().await.map(|_| ())
-            };
-            if let Err(error) = result {
-                tracing::debug!(%error, "background account refresh failed");
+                if let Err(error) = result {
+                    tracing::debug!(%error, "background session refresh failed");
+                }
+            }
+        } else if let Some(bot) = &fs.inner.api.bot {
+            if !bot.has_issuer() {
+                return;
+            }
+            let mut expires = bot.expires.subscribe();
+            loop {
+                let current_expiry = *expires.borrow_and_update();
+                let wait = match current_expiry {
+                    Some(expiry) => {
+                        let remaining = expiry.saturating_sub(crate::api::types::unix_seconds());
+                        if remaining <= crate::api::auth::RENEW_BEFORE_EXPIRY_SECS {
+                            std::time::Duration::ZERO
+                        } else {
+                            std::time::Duration::from_secs(
+                                remaining - crate::api::auth::RENEW_BEFORE_EXPIRY_SECS,
+                            )
+                            .min(BOT_RENEW_CHECK_INTERVAL)
+                        }
+                    }
+                    None => BOT_RENEW_CHECK_INTERVAL,
+                };
+                if !wait.is_zero() {
+                    tokio::select! {
+                        () = bot.revoked.cancelled() => return,
+                        _ = expires.changed() => continue,
+                        () = tokio::time::sleep(wait) => {}
+                    }
+                }
+                if bot.revoked.is_cancelled() {
+                    return;
+                }
+                if let Err(error) = fs.inner.api.renew_bot_worker().await {
+                    if matches!(error, Error::Authentication | Error::Forbidden(_)) {
+                        tracing::error!(%error, "bot credential renewal rejected; ending mount");
+                        return;
+                    }
+                    tracing::warn!(%error, "bot credential renewal failed; retrying shortly");
+                    tokio::select! {
+                        () = bot.revoked.cancelled() => return,
+                        () = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+                    }
+                }
             }
         }
     })

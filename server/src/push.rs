@@ -133,6 +133,8 @@ pub(crate) struct Event {
     pub(crate) author_name: String,
     pub(crate) reply_author: Option<String>,
     pub(crate) text: String,
+    pub(crate) markdown: bool,
+    pub(crate) media_bases: Arc<[String]>,
     pub(crate) rendered: std::sync::OnceLock<Preview>,
     pub(crate) media: std::sync::OnceLock<bool>,
     pub(crate) sequence: u64,
@@ -148,10 +150,12 @@ impl Event {
     }
 
     pub(crate) fn preview(&self) -> &str {
-        &self
-            .rendered
-            .get_or_init(|| render_preview(&self.text))
-            .body
+        &self.rendered().body
+    }
+
+    fn rendered(&self) -> &Preview {
+        self.rendered
+            .get_or_init(|| render_preview(&self.text, self.markdown, &self.media_bases))
     }
 }
 
@@ -409,7 +413,7 @@ impl Sender {
         } else {
             format!("{} · #{view}", event.author_name)
         };
-        let preview = event.rendered.get_or_init(|| render_preview(&event.text));
+        let preview = event.rendered();
         let body = preview.body.as_str();
         let mut payload = serde_json::json!({
             "id": event.id,
@@ -735,6 +739,8 @@ mod tests {
             author_name: "author".into(),
             reply_author: None,
             text: format!("Hello there! {}", "🦀".repeat(250)),
+            markdown: true,
+            media_bases: Arc::from([]),
             rendered: Default::default(),
             media: Default::default(),
             sequence: 1,
@@ -816,11 +822,32 @@ mod tests {
             )
             .unwrap();
         assert_ne!(other.headers()[header::AUTHORIZATION], auth);
+        let plain_event = Event {
+            text: format!("**Literal** ![wave](/commonroom/api/media/{media_id}/file)"),
+            markdown: false,
+            rendered: Default::default(),
+            ..event
+        };
+        let plain = sender
+            .request(
+                subscription.builder().unwrap().1,
+                &plain_event,
+                "lobby".into(),
+                None,
+                None,
+            )
+            .unwrap();
+        let plain_payload: serde_json::Value = serde_json::from_slice(
+            &web_push_native::decrypt(plain.into_body(), &private, &Auth::from(ua_auth)).unwrap(),
+        )
+        .unwrap();
+        assert!(plain_payload.get("media_id").is_none());
+        assert_eq!(plain_payload["body"], plain_event.text);
     }
     #[test]
     fn preview_renders_markdown_as_plain_text() {
         let text = "**build failed** ![log](/chat/api/media/2b0f3c1a-1234-4abc-9def-0123456789ab/file) see [CI](https://ci.test)";
-        let preview = render_preview(text).body;
+        let preview = render_preview(text, true, &[]).body;
         assert!(preview.contains("build failed"), "{preview}");
         assert!(preview.contains("📷 log"), "{preview}");
         assert!(preview.contains("see CI"), "{preview}");
@@ -832,13 +859,13 @@ mod tests {
     #[test]
     fn preview_flattens_blocks_and_truncates() {
         assert_eq!(
-            render_preview("# Title\n\n- one\n- two").body,
+            render_preview("# Title\n\n- one\n- two", true, &[]).body,
             "Title • one • two"
         );
-        let boundary = render_preview(&"界".repeat(PREVIEW_CHARS + 1));
+        let boundary = render_preview(&"界".repeat(PREVIEW_CHARS + 1), true, &[]);
         assert!(boundary.body.ends_with('…'));
         let long = "🦀".repeat(300);
-        let preview = render_preview(&long).body;
+        let preview = render_preview(&long, true, &[]).body;
         assert_eq!(preview.chars().count(), PREVIEW_CHARS + 1);
         assert!(preview.ends_with('…'));
     }
@@ -854,9 +881,12 @@ mod tests {
             format!("![a](//other{path})"),
             format!("![a]({path}/extra)"),
         ] {
-            assert!(render_preview(&message).media_id.is_none(), "{message}");
+            assert!(
+                render_preview(&message, true, &[]).media_id.is_none(),
+                "{message}"
+            );
         }
-        let preview = render_preview(&format!("![happy][1]\n\n[1]: {path}?v=2"));
+        let preview = render_preview(&format!("![happy][1]\n\n[1]: {path}?v=2"), true, &[]);
         assert_eq!(preview.media_id.unwrap().to_string(), id);
         assert_eq!(preview.body, "📷 happy");
     }

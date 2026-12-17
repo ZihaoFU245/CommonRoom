@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Snapshot {
@@ -545,6 +545,37 @@ pub struct ApiErrorBody {
     pub retryable: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BotCommand {
+    pub name: String,
+    pub usage: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subcommands: Vec<BotCommand>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub operator_only: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CredentialSlots {
+    #[serde(default)]
+    pub used: usize,
+    #[serde(default)]
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CredentialCapabilities {
+    #[serde(default)]
+    pub operations: Vec<String>,
+    #[serde(default)]
+    pub credentials: CredentialSlots,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Frame {
@@ -553,7 +584,7 @@ pub enum Frame {
         #[serde(default)]
         error: ApiErrorBody,
         #[serde(default)]
-        id: u64,
+        id: serde_json::Value,
         #[serde(default)]
         text: String,
     },
@@ -569,8 +600,21 @@ pub enum Frame {
     Presence(PresenceFrame),
     Resumed(ResumedFrame),
     Interrupt(InterruptFrame),
+    CommandsRequest(CommandsRequestFrame),
+    ConfigAck {
+        #[serde(default)]
+        id: Option<String>,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CommandsRequestFrame {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub conversation_id: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -764,6 +764,7 @@ fn blocked_snapshot_reads_release_engine_and_never_deliver_revoked_authority() {
                         expires: crate::bots::now() + 600,
                         conversations: None,
                         operations: ["read".into()].into(),
+                        replace: None,
                     },
                 )
                 .unwrap();

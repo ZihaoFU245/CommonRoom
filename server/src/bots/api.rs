@@ -9,9 +9,10 @@ use crate::web::{App, Change};
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::State,
-    http::{HeaderMap, Method, StatusCode},
-    routing::{get, post},
+    extract::{Path, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post},
 };
 use serde_json::{Value, json};
 
@@ -23,6 +24,14 @@ pub(super) fn routes(registry: &mut crate::web::metrics::Registry) -> Router<App
         .route(
             route("/api/bot/credentials", &[Method::POST, Method::DELETE]),
             post(credential).delete(clear_credentials),
+        )
+        .route(
+            route("/api/bot/credentials/capabilities", &[Method::GET]),
+            get(credential_capabilities),
+        )
+        .route(
+            route("/api/bot/credentials/{id}", &[Method::DELETE]),
+            delete(revoke_credential),
         )
         .route(
             route("/api/bot/conversations", &[Method::POST]),
@@ -59,10 +68,7 @@ fn status_code(status: StatusCode) -> StatusCode {
     status
 }
 
-pub(super) fn admit(
-    engine: &mut crate::engine::Engine,
-    context: &Context,
-) -> Result<String, Error> {
+pub(super) fn admit(engine: &crate::engine::Engine, context: &Context) -> Result<String, Error> {
     let user = context.user(engine)?;
     engine
         .admit_bot_account(&context.account)
@@ -91,6 +97,23 @@ pub(super) fn idempotency_key(headers: &HeaderMap) -> Result<String, Error> {
 enum CredentialUpdate {
     Issue(models::CredentialInput),
     Clear,
+    Revoke(String),
+}
+
+async fn credential_capabilities(
+    State(app): State<App>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, Error> {
+    let permit = app.io_permit()?;
+    tokio::spawn(async move {
+        let _permit = permit;
+        let context = Context::authenticate_issuer_async(&app, &headers).await?;
+        app.inspect_engine(move |engine, _| engine.bot_issuer_capabilities(&context))
+            .await
+            .map(Json)
+    })
+    .await
+    .map_err(Error::storage)?
 }
 
 async fn credential(
@@ -113,6 +136,21 @@ async fn clear_credentials(
         ));
     }
     update_credentials(app, headers, CredentialUpdate::Clear).await
+}
+
+async fn revoke_credential(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, Error> {
+    if !body.is_empty() {
+        return Err(Error::new(
+            Code::InvalidRequest,
+            "Revoking a worker credential requires an empty request body.",
+        ));
+    }
+    update_credentials(app, headers, CredentialUpdate::Revoke(id)).await
 }
 
 async fn update_credentials(
@@ -138,6 +176,9 @@ async fn update_credentials(
                             .prepare_bot_credential(&context, input)
                             .map(|(result, pending)| (result, Some(pending))),
                         CredentialUpdate::Clear => engine.prepare_bot_clear(&context),
+                        CredentialUpdate::Revoke(id) => engine
+                            .prepare_bot_revoke(&context, &id)
+                            .map(|pending| (json!({"ok":true}), Some(pending))),
                     }
                 }
             })
@@ -211,14 +252,16 @@ async fn conversation(
     .map_err(Error::storage)?
 }
 
-async fn schema(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>, Error> {
+async fn schema(State(app): State<App>, headers: HeaderMap) -> Result<Response, Error> {
     let permit = app.io_permit()?;
     tokio::spawn(async move {
         let _permit = permit;
         let _context = Context::authenticate_async(&app, &headers).await?;
-        serde_json::from_str(include_str!("../../../docs/bot-v2.schema.json"))
-            .map(Json)
-            .map_err(Error::storage)
+        Ok((
+            [(header::CONTENT_TYPE, "application/json")],
+            Bytes::from_static(include_bytes!("../../../docs/bot-v2.schema.json")),
+        )
+            .into_response())
     })
     .await
     .map_err(Error::storage)?

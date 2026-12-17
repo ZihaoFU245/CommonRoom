@@ -124,11 +124,14 @@ impl Engine {
             .clone();
         self.admit_bot_account(&id)
     }
-    pub(crate) fn admit_bot_account(&mut self, id: &str) -> Result<(), EngineError> {
+    pub(crate) fn admit_bot_account(&self, id: &str) -> Result<(), EngineError> {
         let now = std::time::Instant::now();
-        self.bot_budgets
-            .retain(|_, (at, _)| now.duration_since(*at).as_secs() < 10);
-        let entry = self.bot_budgets.entry(id.to_owned()).or_insert((now, 0));
+        let mut budgets = self
+            .bot_budgets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        budgets.retain(|_, (at, _)| now.duration_since(*at).as_secs() < 10);
+        let entry = budgets.entry(id.to_owned()).or_insert((now, 0));
         if entry.1 >= 30 {
             return Err("Slow down; at most 30 bot inputs per 10 seconds per account.".into());
         }

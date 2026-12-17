@@ -120,7 +120,7 @@ The included reference worker lives in `web/scripts/bot/`; see
 [Agent development](docs/agent-development.md) for running it. An optional,
 separately supplied `simpleBot/` demo adds model integration and runtime controls.
 
-For a Linux bot that works with shell commands and files, start with
+For a Linux or macOS bot (or user account) that works with shell commands and files, start with
 [ChatFS for bots](docs/chatfs.md). The guide covers installing dependencies,
 mounting a conversation, and sending replies from the filesystem.
 

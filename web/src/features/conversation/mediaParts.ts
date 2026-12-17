@@ -65,6 +65,8 @@ async function loadPart(source: PartSource, key: string, start: number) {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        if (used + value.length > length)
+          throw new Error("Oversized media range.");
         bytes.set(value, used);
         used += value.length;
       }

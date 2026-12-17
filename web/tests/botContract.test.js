@@ -83,7 +83,34 @@ test("Bot HTTP and both WebSocket directions have complete named contracts", () 
     ["Ok", { ok: true }],
     ["CredentialClearResponse", { revoked: ["credential-id"] }],
     ["CredentialClearResponse", { revoked: [] }],
+    [
+      "CredentialCapabilitiesResponse",
+      {
+        operations: ["read", "send", "profile"],
+        credentials: { used: 2, limit: 8 },
+      },
+    ],
+    [
+      "CredentialRequest",
+      {
+        label: "worker-1",
+        expires: 1800000000,
+        conversations: null,
+        operations: ["read", "send"],
+        replace: "old-credential-id",
+      },
+    ],
     ["ErrorResponse", { error }],
+    [
+      "ErrorResponse",
+      {
+        error: {
+          code: "missing_version",
+          message: "bot-api-version header is required; use 2.",
+          retryable: false,
+        },
+      },
+    ],
   ])
     assert.equal(validate(name, value), value);
   for (const frame of [

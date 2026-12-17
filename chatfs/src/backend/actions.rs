@@ -406,6 +406,8 @@ async fn send(
     }
 }
 
+const RETRY_DELAYS_SECS: &[u64] = &[1, 2, 4, 8, 15, 30];
+
 fn spawn_send_retry(
     fs: &ChatFs,
     conversation: String,
@@ -417,14 +419,30 @@ fn spawn_send_retry(
     let api = fs.inner.api.clone();
     let fs = fs.clone();
     tokio::spawn(async move {
-        if let Err(error) = api
-            .send_message(&conversation, &text, reply_to.as_deref(), markdown, &key)
-            .await
-        {
-            tracing::warn!(%error, %key, "pending send could not be reconciled");
-        } else {
-            fs.remove_pending(&key);
+        for (attempt, &delay) in RETRY_DELAYS_SECS.iter().enumerate() {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+            }
+            match api
+                .send_message(&conversation, &text, reply_to.as_deref(), markdown, &key)
+                .await
+            {
+                Ok(sent) => {
+                    fs.remove_pending(&key);
+                    fs.insert_message(&conversation, sent.message).await;
+                    return;
+                }
+                Err(error) if !outcome_unknown(&error) => {
+                    fs.remove_pending(&key);
+                    tracing::warn!(%error, %key, "pending send rejected terminally");
+                    return;
+                }
+                Err(error) => {
+                    tracing::debug!(%error, %key, attempt = attempt + 1, "pending send retry deferred");
+                }
+            }
         }
+        tracing::warn!(%key, "pending send exhausted background retries; check chatctl status");
     });
 }
 
@@ -884,14 +902,29 @@ fn spawn_command_retry(fs: &ChatFs, conversation: Option<String>, command: Strin
     let api = fs.inner.api.clone();
     let fs = fs.clone();
     tokio::spawn(async move {
-        if let Err(error) = api
-            .execute_command(conversation.as_deref(), &command, &key)
-            .await
-        {
-            tracing::warn!(%error, %key, "pending command failed");
-        } else {
-            fs.remove_pending(&key);
+        for (attempt, &delay) in RETRY_DELAYS_SECS.iter().enumerate() {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+            }
+            match api
+                .execute_command(conversation.as_deref(), &command, &key)
+                .await
+            {
+                Ok(_) => {
+                    fs.remove_pending(&key);
+                    return;
+                }
+                Err(error) if !outcome_unknown(&error) => {
+                    fs.remove_pending(&key);
+                    tracing::warn!(%error, %key, "pending command failed terminally");
+                    return;
+                }
+                Err(error) => {
+                    tracing::debug!(%error, %key, attempt = attempt + 1, "pending command retry deferred");
+                }
+            }
         }
+        tracing::warn!(%key, "pending command exhausted background retries; check chatctl status");
     });
 }
 

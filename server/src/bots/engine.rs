@@ -113,6 +113,89 @@ impl Engine {
         }
         Ok(result)
     }
+    pub(crate) fn bot_issuer_capabilities(
+        &self,
+        context: &crate::bots::auth::Context,
+    ) -> Result<serde_json::Value, Error> {
+        let user = context.issuer(self)?;
+        let targets: Vec<_> = self
+            .bot_index
+            .conversations
+            .keys()
+            .filter_map(|id| self.bot_target(&user, id, Action::Read).ok())
+            .collect();
+        let global_commands = self
+            .commands_for(Some(&user), Some(crate::bots::GLOBAL_COMMAND_VIEW))
+            .iter()
+            .any(|command| crate::bots::supported_command(command.name));
+        let mut operations = std::collections::BTreeSet::new();
+        for &operation in models::OPERATIONS {
+            if self.worker_operation_permitted(&user, &targets, false, global_commands, operation) {
+                operations.insert(operation);
+            }
+        }
+        if !operations.contains("read") {
+            operations.remove("library");
+            operations.remove("media_upload");
+        }
+        if !operations.contains("send") {
+            operations.remove("media_upload");
+        }
+        let issued_at = now();
+        let used = self
+            .data
+            .bots
+            .get(&context.account)
+            .map_or(0, |registration| {
+                registration
+                    .tokens
+                    .values()
+                    .filter(|credential| {
+                        credential.kind != models::CredentialKind::Worker
+                            || credential.expires.is_none_or(|expires| expires > issued_at)
+                    })
+                    .count()
+            });
+        Ok(serde_json::json!({
+            "operations": operations,
+            "credentials": {"used": used, "limit": 8}
+        }))
+    }
+    pub(crate) fn prepare_bot_revoke(
+        &mut self,
+        context: &crate::bots::auth::Context,
+        id: &str,
+    ) -> Result<metadata_write::PendingMetadata, Error> {
+        context.issuer(self)?;
+        if !models::valid_id(id) {
+            return Err(Error::new(Code::InvalidRequest, "Invalid credential ID."));
+        }
+        let before = MetadataChange::keyed(
+            &self.data,
+            changes::DirtyKeys {
+                bots: [context.account.clone()].into(),
+                ..Default::default()
+            },
+        );
+        let registration = self
+            .data
+            .bots
+            .get_mut(&context.account)
+            .ok_or_else(|| Error::new(Code::Unauthorized, "Registration gone."))?;
+        let is_worker = registration
+            .tokens
+            .get(id)
+            .is_some_and(|credential| credential.kind == models::CredentialKind::Worker);
+        if !is_worker {
+            return Err(Error::new(Code::NotFound, "Worker credential not found."));
+        }
+        registration.tokens.remove(id);
+        let dirty = self.metadata_dirty;
+        let pending = self.capture_metadata(&before, vec![]);
+        before.restore(&mut self.data);
+        self.metadata_dirty = dirty;
+        pending.map_err(Error::storage)
+    }
     pub(crate) fn prepare_bot_clear(
         &mut self,
         context: &crate::bots::auth::Context,
@@ -204,76 +287,86 @@ impl Engine {
                 .commands_for(Some(user), Some(crate::bots::GLOBAL_COMMAND_VIEW))
                 .iter()
                 .any(|command| crate::bots::supported_command(command.name));
+        let require_all = input.conversations.is_some();
         for operation in &input.operations {
-            if global_commands && matches!(operation.as_str(), "commands" | "read") {
-                continue;
-            }
-            if matches!(operation.as_str(), "profile" | "library") {
-                continue;
-            } // Own appearance is self-service.
-            if operation == "create" {
-                let room = self.allows(Some(user), &Scope::Server, Action::CreateRoom)
-                    && self
-                        .require_target_command(Some(user), &Scope::Server, "/new")
-                        .is_ok();
-                let direct = self.allows(Some(user), &Scope::Server, Action::Direct)
-                    && self
-                        .data
-                        .users
-                        .keys()
-                        .filter(|peer| peer.as_str() != user)
-                        .any(|peer| {
-                            let scope = self.private_scope(&private_key(user, peer));
-                            self.allows(Some(user), &scope, Action::Send)
-                                && self
-                                    .require_target_command(Some(user), &scope, "/tell")
-                                    .is_ok()
-                        });
-                if room || direct {
-                    continue;
-                }
-                return Err(Error::new(
-                    Code::Forbidden,
-                    "Account cannot create conversations.",
-                ));
-            }
-            let allowed = |target: &Target| {
-                let rights = self.effective(Some(user), &target.scope);
-                match operation.as_str() {
-                    "read" | "read_ack" | "config" => rights.has(Action::Read),
-                    "send" | "activity" => rights.has(Action::Read) && rights.has(Action::Send),
-                    "react" => {
-                        rights.has(Action::Read)
-                            && rights.has(Action::React)
-                            && rights.command("/react")
-                    }
-                    "media_upload" => {
-                        rights.has(Action::Read)
-                            && rights.has(Action::Send)
-                            && rights.has(Action::MediaUpload)
-                    }
-                    "commands" => self
-                        .commands_for(Some(user), Some(&target.view))
-                        .iter()
-                        .any(|command| crate::bots::supported_command(command.name)),
-                    _ => false,
-                }
-            };
-            // Explicit scopes promise every requested operation on every listed
-            // conversation. Null delegates the account's live grants, so an
-            // operation must be possible somewhere, never broader than those grants.
-            let permitted = match &input.conversations {
-                Some(_) => targets.iter().all(allowed),
-                None => targets.iter().any(allowed),
-            };
-            if !permitted {
-                return Err(Error::new(
-                    Code::Forbidden,
-                    format!("Account permissions cannot satisfy worker operation {operation}."),
-                ));
+            if !self.worker_operation_permitted(
+                user,
+                &targets,
+                require_all,
+                global_commands,
+                operation,
+            ) {
+                let message = if operation == "create" {
+                    "Account cannot create conversations.".to_owned()
+                } else {
+                    format!("Account permissions cannot satisfy worker operation {operation}.")
+                };
+                return Err(Error::new(Code::Forbidden, message));
             }
         }
         Ok(())
+    }
+    fn worker_operation_permitted(
+        &self,
+        user: &str,
+        targets: &[Target],
+        require_all: bool,
+        global_commands: bool,
+        operation: &str,
+    ) -> bool {
+        if global_commands && matches!(operation, "commands" | "read") {
+            return true;
+        }
+        if matches!(operation, "profile" | "library") {
+            return true;
+        }
+        if operation == "create" {
+            let room = self.allows(Some(user), &Scope::Server, Action::CreateRoom)
+                && self
+                    .require_target_command(Some(user), &Scope::Server, "/new")
+                    .is_ok();
+            let direct = self.allows(Some(user), &Scope::Server, Action::Direct)
+                && self
+                    .data
+                    .users
+                    .keys()
+                    .filter(|peer| peer.as_str() != user)
+                    .any(|peer| {
+                        let scope = self.private_scope(&private_key(user, peer));
+                        self.allows(Some(user), &scope, Action::Send)
+                            && self
+                                .require_target_command(Some(user), &scope, "/tell")
+                                .is_ok()
+                    });
+            return room || direct;
+        }
+        let allowed = |target: &Target| {
+            let rights = self.effective(Some(user), &target.scope);
+            match operation {
+                "read" | "read_ack" | "config" => rights.has(Action::Read),
+                "send" | "activity" => rights.has(Action::Read) && rights.has(Action::Send),
+                "react" => {
+                    rights.has(Action::Read)
+                        && rights.has(Action::React)
+                        && rights.command("/react")
+                }
+                "media_upload" => {
+                    rights.has(Action::Read)
+                        && rights.has(Action::Send)
+                        && rights.has(Action::MediaUpload)
+                }
+                "commands" => self
+                    .commands_for(Some(user), Some(&target.view))
+                    .iter()
+                    .any(|command| crate::bots::supported_command(command.name)),
+                _ => false,
+            }
+        };
+        if require_all {
+            targets.iter().all(allowed)
+        } else {
+            targets.iter().any(allowed)
+        }
     }
     fn apply_bot_credential(
         &mut self,
@@ -294,6 +387,10 @@ impl Engine {
                 .conversations
                 .as_ref()
                 .is_some_and(|ids| ids.iter().any(|id| !models::valid_id(id)))
+            || input
+                .replace
+                .as_deref()
+                .is_some_and(|id| !models::valid_id(id))
         {
             return Err(Error::new(
                 Code::InvalidRequest,
@@ -313,6 +410,17 @@ impl Engine {
             .bots
             .get_mut(&context.account)
             .ok_or_else(|| Error::new(Code::Unauthorized, "Registration gone."))?;
+        if let Some(replace_id) = input.replace.as_deref() {
+            let is_worker = registration
+                .tokens
+                .get(replace_id)
+                .is_some_and(|credential| credential.kind == models::CredentialKind::Worker);
+            if !is_worker {
+                before.restore(&mut self.data);
+                return Err(Error::new(Code::NotFound, "Worker credential not found."));
+            }
+            registration.tokens.remove(replace_id);
+        }
         registration.remove_expired_workers(issued_at);
         if registration.tokens.len() >= 8
             || registration.tokens.values().any(|c| c.label == input.label)

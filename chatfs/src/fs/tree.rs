@@ -221,6 +221,7 @@ pub struct Node {
 #[derive(Debug)]
 pub struct Tree {
     nodes: HashMap<u64, Node>,
+    children: HashMap<u64, HashMap<String, u64>>,
     next: u64,
     room_roots: HashMap<String, u64>,
 }
@@ -229,6 +230,7 @@ impl Tree {
     pub fn new() -> Self {
         let mut tree = Self {
             nodes: HashMap::new(),
+            children: HashMap::new(),
             next: paths::FIRST_DYNAMIC,
             room_roots: HashMap::new(),
         };
@@ -269,30 +271,33 @@ impl Tree {
         tree.insert_fixed(paths::SERVER, paths::ROOT, "server", NodeKind::Server);
         tree.insert_fixed(paths::STATUS, paths::SERVER, "status", NodeKind::Status);
         tree.insert_fixed(paths::MEDIA, paths::SERVER, "media", NodeKind::MediaQuota);
-        tree.nodes.insert(
+        tree.insert_fixed(
             paths::COMMANDS,
-            Node {
-                ino: paths::COMMANDS,
-                parent: paths::SERVER,
-                name: "commands".to_owned(),
-                kind: NodeKind::Commands(None),
-                sort_key: 0,
-            },
+            paths::SERVER,
+            "commands",
+            NodeKind::Commands(None),
         );
         tree
     }
 
+    fn insert_node(&mut self, node: Node) {
+        if node.ino != node.parent {
+            self.children
+                .entry(node.parent)
+                .or_default()
+                .insert(node.name.clone(), node.ino);
+        }
+        self.nodes.insert(node.ino, node);
+    }
+
     fn insert_fixed(&mut self, ino: u64, parent: u64, name: &str, kind: NodeKind) {
-        self.nodes.insert(
+        self.insert_node(Node {
             ino,
-            Node {
-                ino,
-                parent,
-                name: name.to_owned(),
-                kind,
-                sort_key: 0,
-            },
-        );
+            parent,
+            name: name.to_owned(),
+            kind,
+            sort_key: 0,
+        });
     }
 
     pub fn node(&self, ino: u64) -> Option<&Node> {
@@ -302,30 +307,28 @@ impl Tree {
     pub fn alloc(&mut self, parent: u64, name: String, kind: NodeKind) -> u64 {
         let ino = self.next;
         self.next = self.next.saturating_add(1);
-        self.nodes.insert(
+        self.insert_node(Node {
             ino,
-            Node {
-                ino,
-                parent,
-                name: name.clone(),
-                kind,
-                sort_key: 0,
-            },
-        );
+            parent,
+            name,
+            kind,
+            sort_key: 0,
+        });
         ino
     }
 
     pub fn child(&self, parent: u64, name: &str) -> Option<&Node> {
-        self.nodes
-            .values()
-            .find(|node| node.ino != parent && node.parent == parent && node.name == name)
+        let ino = self.children.get(&parent)?.get(name)?;
+        self.nodes.get(ino)
     }
 
     pub fn children_of(&self, parent: u64) -> Vec<&Node> {
-        let mut children: Vec<&Node> = self
-            .nodes
+        let Some(entries) = self.children.get(&parent) else {
+            return Vec::new();
+        };
+        let mut children: Vec<&Node> = entries
             .values()
-            .filter(|node| node.ino != parent && node.parent == parent)
+            .filter_map(|ino| self.nodes.get(ino))
             .collect();
         children.sort_by(|left, right| left.name.cmp(&right.name));
         children
@@ -334,10 +337,12 @@ impl Tree {
     /// Children in allocation order. Directory listings use this so entries
     /// appended newest-first stay newest-first instead of being name-sorted.
     pub fn children_in_order(&self, parent: u64) -> Vec<&Node> {
-        let mut children: Vec<&Node> = self
-            .nodes
+        let Some(entries) = self.children.get(&parent) else {
+            return Vec::new();
+        };
+        let mut children: Vec<&Node> = entries
             .values()
-            .filter(|node| node.ino != parent && node.parent == parent)
+            .filter_map(|ino| self.nodes.get(ino))
             .collect();
         children.sort_by(|left, right| {
             left.sort_key
@@ -354,18 +359,23 @@ impl Tree {
     }
 
     pub fn remove_subtree(&mut self, ino: u64) {
+        if let Some(node) = self.nodes.get(&ino)
+            && node.ino != node.parent
+            && let Some(siblings) = self.children.get_mut(&node.parent)
+        {
+            siblings.remove(&node.name);
+            if siblings.is_empty() {
+                self.children.remove(&node.parent);
+            }
+        }
         let mut doomed = vec![ino];
         let mut index = 0usize;
         while index < doomed.len() {
             let parent = doomed[index];
             index += 1;
-            let mut children: Vec<u64> = self
-                .nodes
-                .values()
-                .filter(|node| node.ino != parent && node.parent == parent)
-                .map(|node| node.ino)
-                .collect();
-            doomed.append(&mut children);
+            if let Some(entries) = self.children.remove(&parent) {
+                doomed.extend(entries.into_values());
+            }
         }
         for ino in doomed {
             if let Some(node) = self.nodes.remove(&ino)
@@ -409,13 +419,12 @@ impl Tree {
 
     pub fn remove_children(&mut self, parent: u64) {
         let doomed: Vec<u64> = self
-            .nodes
-            .values()
-            .filter(|node| node.ino != parent && node.parent == parent)
-            .map(|node| node.ino)
-            .collect();
+            .children
+            .get(&parent)
+            .map(|entries| entries.values().copied().collect())
+            .unwrap_or_default();
         for ino in doomed {
-            self.nodes.remove(&ino);
+            self.remove_subtree(ino);
         }
     }
 
@@ -484,5 +493,38 @@ mod tests {
             Some(FileType::RegularFile)
         );
         assert_eq!(node.map(|node| node.parent), Some(paths::SERVER));
+    }
+
+    #[test]
+    fn child_index_tracks_alloc_and_subtree_removal() {
+        let mut tree = Tree::new();
+        let room = tree.alloc(
+            paths::ROOT,
+            "lobby".to_owned(),
+            NodeKind::Room("room-1".to_owned()),
+        );
+        tree.set_room_root("room-1", room);
+        let messages = tree.alloc(
+            room,
+            "messages".to_owned(),
+            NodeKind::Messages("room-1".to_owned()),
+        );
+        let body = tree.alloc(
+            messages,
+            "body".to_owned(),
+            NodeKind::RoomFile {
+                conversation: "room-1".to_owned(),
+                file: RoomFile::Info,
+            },
+        );
+        assert_eq!(tree.child(paths::ROOT, "lobby").map(|n| n.ino), Some(room));
+        assert_eq!(tree.child(room, "messages").map(|n| n.ino), Some(messages));
+        assert_eq!(tree.child(messages, "body").map(|n| n.ino), Some(body));
+        tree.remove_subtree(room);
+        assert!(tree.child(paths::ROOT, "lobby").is_none());
+        assert!(tree.node(room).is_none());
+        assert!(tree.node(messages).is_none());
+        assert!(tree.node(body).is_none());
+        assert!(tree.room_root("room-1").is_none());
     }
 }

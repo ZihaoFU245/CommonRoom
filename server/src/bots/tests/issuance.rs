@@ -332,3 +332,156 @@ async fn issuer_clear_serializes_with_worker_issuance() {
         },
     );
 }
+
+#[tokio::test]
+async fn issuer_capabilities_single_revoke_and_atomic_replace_at_capacity() {
+    let (app, worker) = fixture();
+    let issuer = issuer(&app);
+    let issuer_id = {
+        let engine = app.engine_read().unwrap();
+        let account = &engine.data.users["helper"].id;
+        engine.data.bots[account]
+            .tokens
+            .iter()
+            .find(|(_, c)| c.kind == models::CredentialKind::Issuer)
+            .map(|(id, _)| id.clone())
+            .unwrap()
+    };
+
+    // Workers cannot read capabilities or revoke credentials.
+    assert_eq!(
+        request(
+            &app,
+            Some(&worker),
+            "GET",
+            "/api/bot/credentials/capabilities",
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let worker_id = context(&app, &worker).credential;
+    assert_eq!(
+        request_body(
+            &app,
+            Some(&worker),
+            "DELETE",
+            &format!("/api/bot/credentials/{worker_id}"),
+            Body::empty()
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // Issuer sees account-wide permitted operations and current active slot count.
+    let (status, caps) = request(
+        &app,
+        Some(&issuer),
+        "GET",
+        "/api/bot/credentials/capabilities",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{caps}");
+    let ops: Vec<&str> = caps["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(ops.contains(&"read"));
+    assert!(ops.contains(&"send"));
+    assert!(ops.contains(&"profile"));
+    assert!(ops.contains(&"library"));
+    assert!(!ops.contains(&"media_upload"));
+    assert!(!ops.contains(&"create"));
+    assert_eq!(caps["credentials"], json!({"used": 2, "limit": 8}));
+
+    // Fill remaining 6 slots so the account sits at 8/8 capacity.
+    let expires = crate::bots::now() + 600;
+    let mut extra_ids = Vec::new();
+    for index in 0..6 {
+        let (status, issued) = request(
+            &app,
+            Some(&issuer),
+            "POST",
+            "/api/bot/credentials",
+            json!({
+                "label": format!("slot-{index}"),
+                "expires": expires,
+                "conversations": null,
+                "operations": ["read"],
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{issued}");
+        extra_ids.push(issued["id"].as_str().unwrap().to_owned());
+    }
+
+    // Cannot revoke an issuer token or a missing ID.
+    assert_eq!(
+        request_body(
+            &app,
+            Some(&issuer),
+            "DELETE",
+            &format!("/api/bot/credentials/{issuer_id}"),
+            Body::empty()
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Atomic replacement succeeds at 8/8 capacity and can even reuse the old label.
+    let target_id = extra_ids[0].clone();
+    let (status, rotated) = request(
+        &app,
+        Some(&issuer),
+        "POST",
+        "/api/bot/credentials",
+        json!({
+            "label": "slot-0",
+            "expires": expires + 60,
+            "conversations": null,
+            "operations": ["read", "send"],
+            "replace": target_id,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rotated}");
+    let rotated_id = rotated["id"].as_str().unwrap().to_owned();
+    let rotated_token = rotated["token"].as_str().unwrap().to_owned();
+    assert_ne!(rotated_id, target_id);
+    assert_eq!(
+        request(&app, Some(&rotated_token), "GET", "/api/me", json!({}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    // Revoking one worker leaves other workers untouched.
+    let (status, revoked) = request_body(
+        &app,
+        Some(&issuer),
+        "DELETE",
+        &format!("/api/bot/credentials/{rotated_id}"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{revoked}");
+    assert_eq!(revoked, json!({"ok": true}));
+    assert_eq!(
+        request(&app, Some(&rotated_token), "GET", "/api/me", json!({}))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(&app, Some(&worker), "GET", "/api/me", json!({}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
