@@ -1696,10 +1696,10 @@ try {
     });
     assert.equal(removed.status, 404);
   }
-  assert.equal(
-    (await botFetch("commands", { command: "/whoami" })).status,
-    422,
-  );
+  const missingKey = await botFetch("commands", { command: "/whoami" });
+  assert.equal(missingKey.status, 400);
+  assert.equal(missingKey.value.error.code, "invalid_request");
+  assert.match(missingKey.value.error.message, /Idempotency-Key/);
   const scoped = await botFetch("credentials", {
     label: "reader",
     expires: Math.floor(Date.now() / 1000) + 600,
