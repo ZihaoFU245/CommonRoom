@@ -1,0 +1,3 @@
+[submodule "translatorBot"]
+	path = translatorBot
+	url = https://github.com/ZihaoFU245/translatorBot.git
