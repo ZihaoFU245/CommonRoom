@@ -10,7 +10,7 @@ mod entities;
 #[cfg(test)]
 mod maintenance;
 mod offline;
-pub(crate) use offline::{check_database, require_current_schema, transfer_sqlite};
+pub(crate) use offline::{check_database, export_sqlite, require_current_schema, transfer_sqlite};
 #[cfg(test)]
 mod receipts;
 #[cfg(test)]

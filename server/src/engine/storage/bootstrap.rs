@@ -12,9 +12,7 @@ impl Engine {
     ) -> Result<Self, EngineError> {
         let path = data.join("chat.sqlite");
         let lock = database::lock_database_file(&path)?;
-        prepared
-            .ensure_unchanged(data)
-            .map_err(EngineError::Conflict)?;
+        prepared.ensure_unchanged().map_err(EngineError::Conflict)?;
         match postgres_url {
             Some(url) => Self::open_postgres_locked(
                 url,

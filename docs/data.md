@@ -34,13 +34,14 @@ restores still require integrity checks and operator repair.
 ## Database maintenance
 
 ```sh
-./chatd migrate --data-dir /srv/commonroom/data
-./chatd check --data-dir /srv/commonroom/data
+./chatd migrate --data-dir /var/lib/chatd --config /etc/chat/config.json
+./chatd check --data-dir /var/lib/chatd --config /etc/chat/config.json
+./chatd export --data-dir /var/lib/chatd --config /etc/chat/config.json /path/to/backup
 ```
 
-Both commands use the backend selected in the data directory's `config.json`.
-Without `--data-dir`, they use `CHAT_DATA`, then `data/`. PostgreSQL connections
-use `CHAT_DATABASE_URL`.
+All three commands read the configuration file selected by `--config` (or `CHAT_CONFIG`,
+defaulting to `<data-dir>/config.json`). Without `--data-dir`, they use `CHAT_DATA`, then
+`data/`. PostgreSQL connections use `CHAT_DATABASE_URL`.
 
 `chatd migrate` validates the existing schema. SQLite v22 and PostgreSQL v1 have
 no pending schema migrations, so it reports that the schema is current and
@@ -51,7 +52,16 @@ under the same ownership locks used by the server, validates schema and stored
 metadata, and checks retained message records, the global message counter, read cursors,
 and retention summaries. SQLite also runs its native integrity and foreign-key checks.
 PostgreSQL checks application data. A failed check exits with a nonzero status
-and leaves the database unchanged. For cross-backend copies, see
+and leaves the database unchanged.
+
+Stop the server before running `chatd export [DIRECTORY]`. It acquires the data
+folder lock, validates the SQLite snapshot, and writes `config.json` plus a
+compacted single-file `chat.sqlite` (`VACUUM INTO`) into an empty destination
+directory (or a timestamped `chatd-export-YYYYMMDD-HHMMSS` folder when omitted),
+matching the self-contained `data/` layout so backups can be inspected with
+`chatd check --data-dir` or started directly with `chatd --data-dir`. PostgreSQL
+deployments should back up the database with `pg_dump` alongside `config.json`.
+For cross-backend copies, see
 [`chatd transfer`](postgresql.md#transfer-an-existing-head-sqlite-database).
 
 Session keys are domain-separated Blake2s digests. Root-path production sessions

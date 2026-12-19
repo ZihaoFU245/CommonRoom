@@ -2,7 +2,9 @@
 //! Live operations use the typed async dispatcher. Synchronous connection utilities
 //! serve bootstrap, offline transfer and test fixtures; backend SQL is independent.
 mod maintenance;
-pub(crate) use maintenance::{check_database, lock_database_file, require_current_schema};
+pub(crate) use maintenance::{
+    check_database, export_sqlite, lock_database_file, require_current_schema,
+};
 mod transfer;
 pub(crate) use transfer::{TransferReport, transfer_sqlite};
 mod bootstrap;
@@ -348,6 +350,27 @@ impl Connection {
             self.changes.set(count);
         }
         Ok(())
+    }
+    pub(crate) fn vacuum_into(&self, destination: &Path) -> Result<()> {
+        self.ensure_available()?;
+        let target = destination
+            .to_str()
+            .ok_or(Error::Conversion("Export path must be valid UTF-8."))?;
+        let mut backend = self.backend.borrow_mut();
+        let result = match &mut *backend {
+            Backend::Sqlite(db) => runtime::run(async {
+                sqlx::query("VACUUM INTO ?")
+                    .bind(target)
+                    .execute(&mut **db)
+                    .await?;
+                Ok(())
+            }),
+            Backend::Postgres(_) => Err(Error::InvalidData(
+                "SQLite export is not supported for PostgreSQL databases.".into(),
+            )),
+            Backend::Closed => Err(Error::Conversion("Database closed")),
+        };
+        self.checked(result)
     }
     #[cfg(test)]
     pub(crate) fn total_changes(&self) -> u64 {

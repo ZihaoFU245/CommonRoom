@@ -1,0 +1,22 @@
+[Unit]
+Description=CommonRoom chat server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=chat
+Group=chat
+UMask=0077
+EnvironmentFile=/etc/chat/chatd.env
+ExecStart=/usr/local/bin/chatd serve --config /etc/chat/config.json --data-dir /var/lib/chatd
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/etc/chat /var/lib/chatd
+
+[Install]
+WantedBy=multi-user.target

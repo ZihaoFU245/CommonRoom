@@ -113,10 +113,14 @@ persists effective server settings in `config.json`. Configuration that fails
 validation is rejected before the server opens the database. Provide PostgreSQL
 and object-storage credentials through the environment.
 
-The listener defaults to `127.0.0.1:3000` and serves only `/api/` and `/ws`. Data lives
-in `./data` unless `CHAT_DATA` says otherwise. The directory is created on first start,
-set to mode `0700` on Unix, and holds `config.json` and `chat.sqlite`. Only one process
-may use a data folder at a time.
+The listener defaults to `127.0.0.1:3000` and serves only `/api/` and `/ws`. For
+development or a self-contained local install, both `config.json` and `chat.sqlite` live
+in `./data` unless `--data-dir` (`CHAT_DATA`) or `--config` (`CHAT_CONFIG`) says
+otherwise. On Linux production hosts, separate configuration from runtime state by placing
+`config.json` and `chatd.env` in `/etc/chat` and the database in `/var/lib/chatd`. The
+data directory is created on first start, set to mode `0700` on Unix, and holds
+`chat.sqlite` (and `config.json` when `--config`/`CHAT_CONFIG` is not set). Only one
+process may use a data folder at a time.
 
 Release binaries always run with production security (HTTPS origins, secure cookies,
 forwarded-header checks). Reusing an existing development data folder therefore requires
@@ -203,7 +207,8 @@ rejected at startup.
 
 | Variable | Purpose |
 | --- | --- |
-| `CHAT_DATA` | Data folder. Default `./data`. |
+| `CHAT_DATA` | Data/database folder. Default `./data` (use `/var/lib/chatd` on Linux servers). |
+| `CHAT_CONFIG` | Configuration file path. Default `<CHAT_DATA>/config.json` (use `/etc/chat/config.json` on Linux servers). |
 | `CHAT_DATABASE_URL` | PostgreSQL connection secret, required only when the selected config sets `database.backend=postgres`; never saved. |
 | `CHAT_ORIGIN` | One HTTPS origin or `*`. Required on first production start; replaces and saves the complete `origins` list. |
 | `CHAT_BIND` | Listener address. Saved when overridden. |
@@ -235,41 +240,70 @@ IP addresses and usernames; see [Protocol](protocol.md).
 
 ## Run as a service
 
-Example systemd unit; run the binary as its own unprivileged user, with the working
-directory set to the install root so `data/` resolves there:
+On Linux, separate server configuration (`/etc/chat`) from variable database state
+(`/var/lib/chatd`). A sample unit is provided in `deploy/chatd.service`:
 
 ```ini
 [Unit]
-Description=Chat server
-After=network.target
+Description=CommonRoom chat server
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 User=chat
 Group=chat
-WorkingDirectory=/srv/commonroom
-EnvironmentFile=/etc/chat.env
-ExecStart=/srv/commonroom/chatd
+UMask=0077
+EnvironmentFile=/etc/chat/chatd.env
+ExecStart=/usr/local/bin/chatd serve --config /etc/chat/config.json --data-dir /var/lib/chatd
 Restart=on-failure
 RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/etc/chat /var/lib/chatd
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-`/etc/chat.env`, owned by root with mode `0600`:
+Create the directories with appropriate ownership (`/etc/chat` writable by `chat` so
+`chatd` can atomically persist normalized `config.json` updates; `/etc/chat/chatd.env`
+root-owned `0600` for secrets read by systemd):
+
+```sh
+install -d -o chat -g chat -m 0750 /etc/chat
+install -d -o chat -g chat -m 0700 /var/lib/chatd
+```
+
+`/etc/chat/chatd.env`, owned by root with mode `0600`:
 
 ```sh
 CHAT_ORIGIN=https://chat.example.com
-CHAT_DATA=/srv/commonroom/data
+CHAT_CONFIG=/etc/chat/config.json
+CHAT_DATA=/var/lib/chatd
+# CHAT_DATABASE_URL=...
 # CHAT_S3_ACCESS_KEY=...
 # CHAT_S3_SECRET_KEY=...
+# CHAT_VAPID_PRIVATE_KEY=...
+# CHAT_VAPID_SUBJECT=...
 ```
 
-Create the environment file before enabling the unit. Under systemd stdin is `/dev/null`,
+Create `/etc/chat/chatd.env` before enabling the unit. To migrate an existing
+self-contained `data/` deployment into this layout, stop `chatd`, move
+`data/config.json` into `/etc/chat/config.json` (alongside `/etc/chat/chatd.env`), and
+move the remaining files (`chat.sqlite` and any `-wal`/`-shm` files) into
+`/var/lib/chatd/`. Under systemd stdin is `/dev/null`,
 so the console is unavailable: provision accounts and bot tokens during an interactive
-run, or after stopping the service, start the binary once with the same `CHAT_DATA` to
-use the console. `systemctl stop` sends `SIGTERM`, which performs the graceful shutdown.
+run, or after stopping the service, start the binary once with the same `--config` and
+`--data-dir` to use the console. `systemctl stop` sends `SIGTERM`, which performs the
+graceful shutdown. To export an offline backup into a self-contained `data/`-format
+directory, stop the service and run:
+
+```sh
+chatd export --config /etc/chat/config.json --data-dir /var/lib/chatd /path/to/backup
+```
 
 ## Nginx
 

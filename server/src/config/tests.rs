@@ -191,7 +191,7 @@ fn database_selection_defaults_legacy_configs_and_rejects_secrets_without_rewrit
     let prepared = Config::prepare_startup(dir.path(), Default::default()).unwrap();
     assert_eq!(prepared.config.database.backend, DatabaseBackend::Sqlite);
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    let config = prepared.persist(dir.path()).unwrap();
+    let config = prepared.persist().unwrap();
     assert_eq!(config.max_messages, 42);
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["database"], serde_json::json!({"backend":"sqlite"}));
@@ -226,7 +226,7 @@ fn database_selection_change_during_startup_is_rejected_before_saving() {
             .contains("Configuration changed during startup")
     );
     assert!(!dir.path().join("chat.sqlite").exists());
-    assert!(prepared.persist(dir.path()).is_err());
+    assert!(prepared.persist().is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     let config = Config::load(dir.path()).unwrap();
     assert_eq!(config.database.backend, DatabaseBackend::Postgres);

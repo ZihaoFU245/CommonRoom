@@ -420,32 +420,65 @@ impl Config {
                 .iter()
                 .any(|allowed| allowed == "*" || allowed == origin)
     }
+    #[cfg(test)]
     pub(crate) fn read_database(data: &std::path::Path) -> Result<DatabaseConfig, String> {
-        let (_, config) = Self::read_saved(data)?;
+        Self::read_database_file(&data.join("config.json"))
+    }
+
+    pub(crate) fn read_database_file(
+        config_path: &std::path::Path,
+    ) -> Result<DatabaseConfig, String> {
+        let (_, config) = Self::read_saved(config_path)?;
         config.database.validate()?;
         config.server.validate()?;
         Ok(config.database)
     }
 
-    fn read_saved(data: &std::path::Path) -> Result<(Option<Vec<u8>>, Self), String> {
-        let raw = read_config_file(&data.join("config.json"))?;
+    pub(crate) fn read_existing_file(
+        config_path: &std::path::Path,
+    ) -> Result<(Vec<u8>, Self), String> {
+        let (raw, config) = Self::read_saved(config_path)?;
+        let Some(bytes) = raw else {
+            return Err(format!(
+                "Configuration file {} does not exist.",
+                config_path.display()
+            ));
+        };
+        config.validate()?;
+        Ok((bytes, config))
+    }
+
+    fn read_saved(config_path: &std::path::Path) -> Result<(Option<Vec<u8>>, Self), String> {
+        let raw = read_config_file(config_path)?;
         let config = raw
             .as_deref()
             .map(Self::parse)
             .transpose()
-            .map_err(|error| format!("Invalid data/config.json: {error}"))?
+            .map_err(|error| format!("Invalid {}: {error}", config_path.display()))?
             .unwrap_or_default();
         Ok((raw, config))
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare_startup(
         data: &std::path::Path,
         overrides: StartupOverrides,
     ) -> Result<PreparedConfig, String> {
-        let (raw, mut config) = Self::read_saved(data)?;
+        Self::prepare_startup_file(&data.join("config.json"), overrides)
+    }
+
+    pub(crate) fn prepare_startup_file(
+        config_path: &std::path::Path,
+        overrides: StartupOverrides,
+    ) -> Result<PreparedConfig, String> {
+        let (raw, mut config) = Self::read_saved(config_path)?;
         config.apply_overrides(overrides)?;
         config.validate()?;
-        Ok(PreparedConfig { raw, config })
+        Ok(PreparedConfig {
+            path: config_path.to_path_buf(),
+            raw,
+            config,
+        })
     }
 
     pub(crate) fn client_metrics_sample_percent(&self) -> u8 {
@@ -462,7 +495,7 @@ impl Config {
     }
     #[cfg(test)]
     pub fn load(data: &std::path::Path) -> Result<Self, String> {
-        Self::prepare_startup(data, Default::default())?.persist(data)
+        Self::prepare_startup_file(&data.join("config.json"), Default::default())?.persist()
     }
 
     fn apply_overrides(&mut self, overrides: StartupOverrides) -> Result<(), String> {
@@ -567,13 +600,14 @@ pub(crate) struct StartupOverrides {
 }
 
 pub(crate) struct PreparedConfig {
+    path: std::path::PathBuf,
     raw: Option<Vec<u8>>,
     pub(crate) config: Config,
 }
 
 impl PreparedConfig {
-    pub(crate) fn ensure_unchanged(&self, data: &std::path::Path) -> Result<(), String> {
-        if read_config_file(&data.join("config.json"))? != self.raw {
+    pub(crate) fn ensure_unchanged(&self) -> Result<(), String> {
+        if read_config_file(&self.path)? != self.raw {
             return Err(
                 "Configuration changed during startup; restart to use the new settings.".into(),
             );
@@ -581,9 +615,8 @@ impl PreparedConfig {
         Ok(())
     }
 
-    pub(crate) fn persist(self, data: &std::path::Path) -> Result<Config, String> {
-        self.ensure_unchanged(data)?;
-        let path = data.join("config.json");
+    pub(crate) fn persist(self) -> Result<Config, String> {
+        self.ensure_unchanged()?;
         let normalized = serde_json::to_value(&self.config).map_err(|error| error.to_string())?;
         let unchanged = self.raw.as_deref().is_some_and(|bytes| {
             serde_json::from_slice::<serde_json::Value>(bytes)
@@ -592,15 +625,22 @@ impl PreparedConfig {
                 == Some(&normalized)
         });
         if !unchanged {
-            let bytes =
+            let mut bytes =
                 serde_json::to_vec_pretty(&self.config).map_err(|error| error.to_string())?;
-            persist_config(data, &path, &bytes)?;
+            bytes.push(b'\n');
+            persist_config(&self.path, &bytes)?;
         }
         Ok(self.config)
     }
 }
 
 fn read_config_file(path: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+    if path.is_dir() {
+        return Err(format!(
+            "Configuration path {} is a directory.",
+            path.display()
+        ));
+    }
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -608,14 +648,15 @@ fn read_config_file(path: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-fn persist_config(
-    data: &std::path::Path,
-    path: &std::path::Path,
-    bytes: &[u8],
-) -> Result<(), String> {
+fn persist_config(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => std::path::Path::new("."),
+    };
+    std::fs::create_dir_all(parent).map_err(|e| format!("Could not save configuration: {e}"))?;
     // A unique, exclusive sibling avoids following a stale temporary symlink.
-    let temp = data.join(format!("config.{}.tmp", uuid::Uuid::new_v4()));
+    let temp = parent.join(format!("config.{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| -> std::io::Result<()> {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -630,7 +671,7 @@ fn persist_config(
         drop(file);
         std::fs::rename(&temp, path)?;
         #[cfg(unix)]
-        std::fs::File::open(data)?.sync_all()?;
+        std::fs::File::open(parent)?.sync_all()?;
         Ok(())
     })();
     if result.is_err() {

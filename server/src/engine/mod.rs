@@ -76,7 +76,9 @@ pub(crate) use read_model::ViewEpoch;
 mod rooms;
 pub(crate) mod snapshot;
 mod storage;
-pub(crate) use storage::{PendingCommand, check_database, require_current_schema, transfer_sqlite};
+pub(crate) use storage::{
+    PendingCommand, check_database, export_sqlite, require_current_schema, transfer_sqlite,
+};
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)] // Test assertions fail the test on purpose.
 mod tests;

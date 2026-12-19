@@ -2,18 +2,21 @@ use crate::config::StartupOverrides;
 use std::{ffi::OsString, path::PathBuf};
 
 const HELP: &str = "Usage: chatd [serve] [OPTIONS]
-       chatd migrate [--data-dir DIR]
-       chatd check [--data-dir DIR]
+       chatd migrate [--data-dir DIR] [--config FILE]
+       chatd check [--data-dir DIR] [--config FILE]
+       chatd export [--data-dir DIR] [--config FILE] [DIRECTORY]
        chatd transfer --source FILE
 
 Commands:
   serve                       Start the server (default)
   migrate                     Apply pending database schema migrations
   check                       Check database integrity offline
+  export                      Export an offline backup into a data directory
   transfer                    Copy SQLite v22 into an empty PostgreSQL schema
 
 Server options:
-  --data-dir DIR              Data directory (CHAT_DATA, defaults to data)
+  --data-dir DIR              Data/database directory (CHAT_DATA, defaults to data)
+  --config FILE               Configuration file (CHAT_CONFIG, defaults to <data-dir>/config.json)
   --bind ADDRESS              Listen address (CHAT_BIND)
   --origin URL                Browser origin (CHAT_ORIGIN)
   --base-url PATH             URL prefix (CHAT_BASE_URL)
@@ -25,10 +28,16 @@ Server options:
 
 PostgreSQL connections use CHAT_DATABASE_URL. See each command's --help.";
 
+pub(crate) struct StoragePaths {
+    pub(crate) data_dir: PathBuf,
+    pub(crate) config_path: PathBuf,
+}
+
 pub(crate) enum Command {
-    Serve(PathBuf, StartupOverrides),
-    Migrate(PathBuf),
-    Check(PathBuf),
+    Serve(StoragePaths, StartupOverrides),
+    Migrate(StoragePaths),
+    Check(StoragePaths),
+    Export(StoragePaths, Option<PathBuf>),
     Transfer(PathBuf),
     Help(&'static str),
     Version,
@@ -42,6 +51,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         Some("serve") => "serve",
         Some("migrate") => "migrate",
         Some("check") => "check",
+        Some("export") => "export",
         Some("transfer") => "transfer",
         Some("--version" | "-V") => "version",
         Some("--command-reference") => "reference",
@@ -53,10 +63,13 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
     }
     let usage = match mode {
         "migrate" => {
-            "Usage: chatd migrate [--data-dir DIR]\nValidates the current schema. No schema migrations are pending for SQLite v22 or PostgreSQL v1."
+            "Usage: chatd migrate [--data-dir DIR] [--config FILE]\nValidates the current schema. No schema migrations are pending for SQLite v22 or PostgreSQL v1."
         }
         "check" => {
-            "Usage: chatd check [--data-dir DIR]\nChecks an existing database offline. Stop the server first."
+            "Usage: chatd check [--data-dir DIR] [--config FILE]\nChecks an existing database offline. Stop the server first."
+        }
+        "export" => {
+            "Usage: chatd export [--data-dir DIR] [--config FILE] [DIRECTORY]\nExports config.json and a compacted chat.sqlite into a self-contained data directory. Stop the server first."
         }
         "transfer" => {
             "Usage: chatd transfer --source FILE\nCopies an offline SQLite v22 database into the empty PostgreSQL schema selected by CHAT_DATABASE_URL."
@@ -85,12 +98,24 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
 
     let mut overrides = StartupOverrides::default();
     let mut data_dir = None;
+    let mut config_path = None;
+    let mut export_dir = None;
     let mut source = None;
     while let Some(argument) = args.next() {
-        let argument = argument.to_str().ok_or("Expected a UTF-8 option name.")?;
-        let (flag, inline) = argument
+        let Some(flag_text) = argument.to_str() else {
+            if mode == "export" {
+                set(&mut export_dir, PathBuf::from(argument), "export directory")?;
+                continue;
+            }
+            return Err("Expected a UTF-8 option name.".into());
+        };
+        if mode == "export" && !flag_text.starts_with('-') {
+            set(&mut export_dir, PathBuf::from(argument), "export directory")?;
+            continue;
+        }
+        let (flag, inline) = flag_text
             .split_once('=')
-            .map_or((argument, None), |(key, value)| (key, Some(value)));
+            .map_or((flag_text, None), |(key, value)| (key, Some(value)));
         let mut value = || {
             inline
                 .map(OsString::from)
@@ -105,8 +130,11 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         };
         match (mode, flag) {
             ("transfer", "--source") => set(&mut source, value()?.into(), flag)?,
-            ("" | "serve" | "check" | "migrate", "--data-dir") => {
+            ("" | "serve" | "check" | "migrate" | "export", "--data-dir") => {
                 set(&mut data_dir, value()?.into(), flag)?
+            }
+            ("" | "serve" | "check" | "migrate" | "export", "--config") => {
+                set(&mut config_path, value()?.into(), flag)?
             }
             ("" | "serve", "--bind") => set(&mut overrides.bind, string()?, flag)?,
             ("" | "serve", "--origin") => set(&mut overrides.origin, string()?, flag)?,
@@ -133,10 +161,23 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
     if data_dir.as_os_str().is_empty() {
         return Err("The data directory cannot be empty.".into());
     }
+    let config_path =
+        match config_path.or_else(|| std::env::var_os("CHAT_CONFIG").map(PathBuf::from)) {
+            Some(path) if path.as_os_str().is_empty() => {
+                return Err("The configuration path cannot be empty.".into());
+            }
+            Some(path) => path,
+            None => data_dir.join("config.json"),
+        };
+    let paths = StoragePaths {
+        data_dir,
+        config_path,
+    };
     Ok(match mode {
-        "migrate" => Command::Migrate(data_dir),
-        "check" => Command::Check(data_dir),
-        _ => Command::Serve(data_dir, overrides),
+        "migrate" => Command::Migrate(paths),
+        "check" => Command::Check(paths),
+        "export" => Command::Export(paths, export_dir),
+        _ => Command::Serve(paths, overrides),
     })
 }
 

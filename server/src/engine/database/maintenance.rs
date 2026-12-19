@@ -66,6 +66,26 @@ pub(crate) fn check_database(
     Ok(())
 }
 
+pub(crate) fn export_sqlite(
+    source: &Path,
+    destination: &Path,
+    validate_metadata: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<()> {
+    let source = std::path::absolute(source)?;
+    if !source.is_file() {
+        return Err(Error::InvalidData(format!(
+            "No SQLite database at {}.",
+            source.display()
+        )));
+    }
+    let _lock = lock_database_file(&source)?;
+    let connection = Connection::open_with_access(&source, SqliteAccess::ReadOnly)?;
+    let snapshot = connection.unchecked_transaction()?;
+    validate_snapshot(&snapshot, validate_metadata)?;
+    drop(snapshot);
+    connection.vacuum_into(destination)
+}
+
 pub(super) fn validate_snapshot(
     db: &Connection,
     validate_metadata: impl FnOnce(&Connection) -> Result<()>,
