@@ -4,6 +4,7 @@ import { disconnectPreferences } from "./features/preferences/account.ts";
 import {
   connectAccountPreferences,
   loadInitialAccount,
+  openStartupSession,
 } from "./api/bootstrap.ts";
 import mediaWorkerUrl from "virtual:media-worker-url";
 import { startMediaCache } from "./features/conversation/mediaController.ts";
@@ -13,14 +14,19 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { Snapshot } from "./api/protocol.ts";
 import { errorMessage } from "./api/protocol.ts";
 import { api, isUnauthorized } from "./api/client.ts";
-import { isNetworkFailure } from "./api/networkError.ts";
 import {
   backgroundSessionEnded,
   clearOfflineAccount,
   readOfflineAccount,
   readOfflineSessionEnd,
 } from "./api/offlineAccount.ts";
-import { serverBaseUrl } from "./api/server.ts";
+import {
+  hasRememberedServerUrl,
+  hasSavedServerUrl,
+  loadDefaultServerUrl,
+  rememberServerUrl,
+  serverBaseUrl,
+} from "./api/server.ts";
 import { Login } from "./components/Login.tsx";
 import { useTheme } from "./hooks/useTheme.ts";
 import "./style.css";
@@ -181,43 +187,33 @@ function App() {
   }, [accountId]);
   useEffect(() => {
     let active = true;
-    const server = serverBaseUrl();
-    const openSaved = async () => {
-      const saved = await readOfflineAccount(server);
-      if (!active || !saved) return false;
-      await connectAccountPreferences(saved, true);
-      if (!active) return false;
-      setCached(true);
-      setAccount(saved);
-      return true;
-    };
-    const showSavedSignout = async () => {
-      const ended = await readOfflineSessionEnd(server);
-      if (!active || !ended) return false;
-      endSession(ended);
-      return true;
-    };
-    const open = async () => {
-      if (await openSaved()) return;
-      if (!active) return;
-      if (!navigator.onLine && (await showSavedSignout())) return;
-      if (!active) return;
-      try {
-        const snapshot = await loadInitialAccount();
-        if (active) setAccount(snapshot);
-      } catch (error) {
-        if (isNetworkFailure(error)) {
-          if (await showSavedSignout()) return;
-          if (await openSaved()) return;
+    const controller = new AbortController();
+    openStartupSession({
+      signal: controller.signal,
+      isOnline: () => navigator.onLine,
+      readOfflineAccount,
+      readOfflineSessionEnd,
+      connectAccountPreferences,
+      loadInitialAccount,
+      loadDefaultServerUrl,
+      serverBaseUrl,
+      hasSavedServerUrl,
+      hasRememberedServerUrl,
+      rememberServerUrl,
+    })
+      .then((outcome) => {
+        if (!active) return;
+        if (outcome.kind === "signed_out") {
+          endSession(outcome.reason);
+        } else {
+          if (outcome.kind === "cached") setCached(true);
+          setAccount(outcome.account);
         }
-        throw error;
-      }
-    };
-    open()
+      })
       .catch(async (error: unknown) => {
         if (!active) return;
         if (isUnauthorized(error)) {
-          await clearOfflineAccount(server);
+          await clearOfflineAccount(serverBaseUrl());
           if (active) {
             if (error.code === "session_revoked") setLogoutReason("remote");
             setAccount(null);
@@ -232,6 +228,7 @@ function App() {
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [attempt, endSession]);
   const loading = <StartupStatus />;

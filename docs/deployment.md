@@ -757,9 +757,20 @@ references. Do not copy `data/` while the server is running.
 
 ## Connecting a separately hosted web client
 
-The login page’s gear button saves a server URL such as
-`chat.example.com/server` and connects from the current page. The server must use
-`base_url: "/server/"`. To permit a UI at `https://ui.example.com`, include the
+The UI build artifact (`ui.tar.xz`) includes an empty `dist/SERVER.txt`. When
+empty, the web client defaults to its own origin and base path. To set a default
+remote server for fresh browsers without rebuilding the UI, edit
+`dist/SERVER.txt` to contain the server URL (for example
+`https://chat.example.com/server`; blank lines and `#` comments are ignored).
+`SERVER.txt` is only fetched when a browser has no cached session, prior login,
+or manual server setting, so warm cached starts open immediately with zero
+network wait and users who have signed in before keep their previously used
+server even if `SERVER.txt` changes later. The login page’s gear button saves a
+manual per-browser server URL override that always takes precedence; clearing
+that field and saving resets the saved server so the next fresh load uses
+`SERVER.txt` (or same origin when empty). The
+server must use matching `base_url` (for example `base_url: "/server/"`). To
+permit a UI at `https://ui.example.com`, include the
 UI in `"origins": ["https://chat.example.com", "https://ui.example.com"]` in the
 backend configuration and restart. This is an explicit credentialed browser access grant; use origins you
 control. To accept any HTTPS web client, set `"origins": ["*"]` instead

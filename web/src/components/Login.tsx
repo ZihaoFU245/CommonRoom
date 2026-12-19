@@ -1,6 +1,6 @@
 import { markClientSignIn, recordClientMetric } from "../api/clientMetrics.ts";
 import { metric } from "../api/clientMetricSchema.ts";
-import { serverBaseUrl } from "../api/server.ts";
+import { rememberServerUrl, serverBaseUrl } from "../api/server.ts";
 import { loadInitialAccount } from "../api/bootstrap.ts";
 import type { JSX } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -83,8 +83,10 @@ export function Login({
     setRegistered(false);
     setError("");
     try {
-      markClientSignIn(serverBaseUrl());
+      const server = serverBaseUrl();
+      markClientSignIn(server);
       await api.login(username, password);
+      rememberServerUrl(server);
       setPassword("");
       let snapshot;
       try {

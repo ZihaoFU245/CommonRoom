@@ -34,6 +34,21 @@ export function writeStorage(
   }
 }
 
+export function removeStorage(
+  key: string,
+  storage?: Pick<Storage, "removeItem">,
+): boolean {
+  try {
+    const target = storage ?? globalThis.localStorage;
+    if (!target || typeof target.removeItem !== "function") return false;
+    target.removeItem(key);
+    return true;
+  } catch (error) {
+    if (!unavailable(error)) throw error;
+    return false;
+  }
+}
+
 export function readStorageJson(
   key: string,
   storage?: Pick<Storage, "getItem">,
